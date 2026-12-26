@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/github.png" width="800" alt="Bloodio — a bitten cherry with one drop of juice beside the lowercase wordmark">
+  <img src="assets/branding/logo.png" width="560" alt="Bloodio — a bitten cherry with one drop of juice beside the lowercase wordmark">
 </p>
 
 **Bloodio** brings native streaming to macOS on Apple Silicon and Intel. Built with
