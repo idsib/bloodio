@@ -2,6 +2,7 @@
 set -euo pipefail
 app=${1:?Pass the path to Bloodio.app}
 contents="$app/Contents"
+cmp "$contents/Info.plist" Resources/Info.plist
 codesign --verify --deep --strict --verbose=2 "$app"
 for file in "$contents/MacOS/Bloodio" "$contents/Frameworks/libBloodioCore.dylib"; do
   [[ $(lipo -archs "$file") == "$(uname -m)" ]]
