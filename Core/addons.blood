@@ -1,0 +1,164 @@
+/// Match a request to an installed addon before disclosing the user's query.
+namespace bloodio
+
+priv fn contains(list: std.json.Cursor, value: str, prefix: bool) -> bool fails { std.json.Bad } {
+    let items = list
+    loop {
+        let .Some(item) = items.next_elem()? else { return false }
+        let s = item.as_str()?
+        if (prefix && value.starts_with(s)) || (!prefix && value == s) { return true }
+    }
+}
+
+priv fn supports(manifest: std.json.Cursor, resource: str, kind: str, id: str) -> bool fails { std.json.Bad } {
+    let resources = manifest.field("resources")?
+    loop {
+        let .Some(entry) = resources.next_elem()? else { return false }
+        let short = entry.kind()? == .Str
+        let name = if short { entry.as_str()? } else { entry.field("name")?.as_str()? }
+        if name != resource { continue }
+        let spec = if short { manifest } else { entry }
+        let types = spec.field("types") ?? manifest.field("types")?
+        if !contains(types, kind, false)? { continue }
+        if spec.opt_field("idPrefixes")? is .Some(prefixes) {
+            if !contains(prefixes, id, true)? { continue }
+        }
+        return true
+    }
+}
+
+/// Same byte set as encodeURIComponent, including UTF-8 byte escaping.
+priv fn encode(mut out: std.bytes.Bytes, value: str) {
+    let digits = "0123456789ABCDEF"
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '_' || b == '.' || b == '!' || b == '~' || b == '*' || b == 39 || b == '(' || b == ')' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(digits.byte((b / 16).to_u64()))
+            out.push_byte(digits.byte((b % 16).to_u64()))
+        }
+    }
+}
+
+priv fn extra(mut out: std.bytes.Bytes, key: str, value: str) {
+    if value.is_empty() { return }
+    if out.len() > 0 { out.push_byte('&') }
+    out.push_str(key)
+    out.push_byte('=')
+    encode(mut out, value)
+}
+
+priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.Cursor, mut args: std.bytes.Bytes) -> bool fails { std.json.Bad } {
+    let catalogs = manifest.field("catalogs")?
+    loop {
+        let .Some(cat) = catalogs.next_elem()? else { return false }
+        if cat.str_or("type", "")? != kind || cat.str_or("id", "")? != id { continue }
+        let search = q.str_or("search", "")?
+        let genre = q.str_or("genre", "")?
+        let skip = q.str_or("skip", "")?
+        let accepts_search = false
+        let accepts_genre = false
+        let accepts_skip = false
+        let extras = cat.opt_field("extra")?
+        if extras.is_none() { extras = cat.opt_field("extraSupported")? }
+        if extras is .Some(list) {
+            let entries = list
+            loop {
+                let .Some(e) = entries.next_elem()? else { break }
+                let short = e.kind()? == .Str
+                let name = if short { e.as_str()? } else { e.field("name")?.as_str()? }
+                let required = if short {
+                    if cat.opt_field("extraRequired")? is .Some(req) { contains(req, name, false)? } else { false }
+                } else { e.bool_or("isRequired", false)? }
+                if name == "search" { accepts_search = true }
+                if name == "genre" { accepts_genre = true }
+                if name == "skip" { accepts_skip = true }
+                if required && q.str_or(name, "")?.is_empty() { return false }
+            }
+        }
+        if !search.is_empty() && !accepts_search { return false }
+        if !genre.is_empty() && !accepts_genre { return false }
+        if !skip.is_empty() && !accepts_skip { return false }
+        extra(mut args, "search", search)
+        extra(mut args, "genre", genre)
+        extra(mut args, "skip", skip)
+        return true
+    }
+}
+
+priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    docs.skip_value()?
+    if !docs.at_end() { return "" }
+    let manifest = std.json.Cursor.new(data)
+    let q = std.json.Cursor.new(query)
+    let resource = q.field("resource")?.as_str()?
+    let kind = q.field("type")?.as_str()?
+    let id = q.field("id")?.as_str()?
+    if kind.is_empty() || kind == "." || kind == ".." || id.is_empty() || id == "." || id == ".." { return "" }
+    let args = std.bytes.Bytes.new()
+    if resource == "catalog" {
+        if !catalog_args(manifest, kind, id, q, mut args)? { return "" }
+    } else {
+        if resource != "stream" && resource != "meta" && resource != "subtitles" { return "" }
+        if !supports(manifest, resource, kind, id)? { return "" }
+        if resource == "subtitles" {
+            extra(mut args, "videoHash", q.str_or("videoHash", "")?)
+            extra(mut args, "videoSize", q.str_or("videoSize", "")?)
+            extra(mut args, "filename", q.str_or("filename", "")?)
+        }
+    }
+    let path = std.bytes.Bytes.new()
+    path.push_str(resource)
+    path.push_byte('/')
+    encode(mut path, kind)
+    path.push_byte('/')
+    encode(mut path, id)
+    if args.len() > 0 {
+        path.push_byte('/')
+        path.push_bytes(args.view_of())
+    }
+    path.push_str(".json")
+    path.to_str() ?? ""
+}
+
+/// An empty result means unsupported or invalid. Never return borrowed memory.
+@export("bloodio_path")
+pub fn path(data: [u8], query: [u8], mut out: [u8]) -> u64 {
+    if data.len() > 524288 || query.len() > 8192 { return 0 }
+    let result = plan(data, query) ?? ""
+    if result.len() > out.len() { return 0 }
+    let _ = std.slice.copy_bytes(mut out, result)
+    result.len()
+}
+
+test "search is a catalog path segment, encoded exactly once" {
+    let m = r#"{"catalogs":[{"type":"movie","id":"a/b","extra":[{"name":"search","isRequired":true},{"name":"skip"}]}]}"#
+    assert plan(m, r#"{"resource":"catalog","type":"movie","id":"a/b","search":"café & +","skip":"100"}"#)? == "catalog/movie/a%2Fb/search=caf%C3%A9%20%26%20%2B&skip=100.json"
+    assert plan(m, r#"{"resource":"catalog","type":"movie","id":"a/b"}"#)? == ""
+}
+
+test "long resource descriptors override top level prefixes, episodes use video ids" {
+    let m = r#"{"types":["movie"],"idPrefixes":["tt"],"resources":["meta",{"name":"stream","types":["series"],"idPrefixes":["show:"]}]}"#
+    assert plan(m, r#"{"resource":"stream","type":"series","id":"show:1:2"}"#)? == "stream/series/show%3A1%3A2.json"
+    assert plan(m, r#"{"resource":"stream","type":"series","id":"tt999"}"#)? == ""
+    assert plan(m, r#"{"resource":"meta","type":"movie","id":"tt999"}"#)? == "meta/movie/tt999.json"
+    assert plan(m, r#"{"resource":"meta","type":"series","id":"tt999"}"#)? == ""
+}
+
+test "subtitle hints stay inside the extra path segment" {
+    let m = r#"{"types":["movie"],"resources":["subtitles"]}"#
+    assert plan(m, r#"{"resource":"subtitles","type":"movie","id":"tt1","videoSize":"40","filename":"A/B?.mp4"}"#)? == "subtitles/movie/tt1/videoSize=40&filename=A%2FB%3F.mp4.json"
+}
+
+test "malformed and unsupported data never writes past the caller buffer" {
+    let out: [u8; 1] = [42]
+    let q = r#"{"resource":"meta","type":"movie","id":"tt1"}"#
+    assert path("{", q, mut out) == 0
+    assert plan(r#"{"types":["movie"],"resources":["meta"]}{}"#, q)? == ""
+    assert path(r#"{"types":["movie"],"resources":["meta"]}"#, q, mut out) == 0
+    assert out[0] == 42
+}

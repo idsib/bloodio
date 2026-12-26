@@ -26,3 +26,13 @@ independently reviewable. Follow Semantic Versioning and update the
 Before submitting, run the checks relevant to your changes. Attach a
 screenshot for UI changes and paired measurements for performance claims.
 Do not submit media, private addon configuration or personal information.
+
+## Local checks
+
+On macOS 15+ install Xcode Command Line Tools and follow
+[the compiler guide](docs/adr/001-blood.md). Run `bash scripts/test.sh`
+for Blood checks, release-mode tests, a generated C header, and native
+Swift integration tests against offline URL fixtures. `bash scripts/test.sh --live`
+also sends fixed public queries to Cinemeta, OpenSubtitles and Stremio's
+static example addon. It retrieves descriptors only. Use
+`xcrun swift-format format --in-place --recursive Sources Tests` for Swift.
