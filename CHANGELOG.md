@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.0 — 2026-12-26
+
+### Fixed
+
+- Restored Cinemeta movie and series catalogs and redirected posters
+  ([#13](https://github.com/idsib/bloodio/issues/13)). Only matching public
+  catalog and poster requests can cross to the verified HTTPS hosts.
+- Kept the scroll position and loaded titles when requesting another page.
+  Pagination counts provider rows, respects the final page and allows a
+  failed request to be retried at the same offset.
+- Kept searches separate from unsubmitted edits and distinguished provider
+  failures from genuinely empty results.
+
+### Changed
+
+- Moved manifest validation, catalog capabilities, page decoding and
+  redirect rules into the Blood core. AppKit inserts new cards in place.
+- Added live Cinemeta browsing, filters, search, metadata, poster rendering
+  and recovery tests to both native installer jobs.
+- Updated the app to build 2. Apps and libraries are ad-hoc signed. The DMGs
+  are unsigned and have no Apple notarization.
+
 ## 0.1.0-alpha.1 — 2026-12-26
 
 ### Added
