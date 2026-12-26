@@ -47,6 +47,9 @@ def png(name, width, height, path=None):
         clean = Image.new("RGBA", (width, height), red)
         clean.putalpha(mask)
         clean.save(dest, optimize=True)
+        with Image.open(dest) as saved:
+            assert saved.getextrema() == ((158, 158), (23, 23), (59, 59), (0, 255)), name
+            assert all(saved.getpixel((x, y))[3] == 0 for x in (0, width - 1) for y in (0, height - 1)), name
 
 
 cherry = master("symbol")

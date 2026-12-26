@@ -36,7 +36,7 @@ def contours(name):
             assert not node.tag.endswith("rect"), name
         if node.get("fill") == "#9E173B":
             paths.append(node.attrib["d"])
-        assert not any(key in node.attrib for key in ("style", "filter", "opacity")), name
+        assert not any(key in node.attrib for key in ("style", "filter", "opacity", "fill-opacity", "stroke-opacity")), name
         if "transform" in node.attrib:
             assert re.fullmatch(r"translate\([-\d.]+ [-\d.]+\) scale\([\d.]+\)", node.get("transform")), name
     return paths
@@ -45,7 +45,7 @@ def contours(name):
 symbol = contours("symbol")
 wordmark = contours("wordmark")
 assert len(symbol) == len(wordmark) == 1
-assert symbol[0].count("M") == 4  # fruit, socket, cut and drop
+assert re.findall("[MmZz]", symbol[0]) == ["M", "Z", "M", "Z"]  # one silhouette and one drop
 assert wordmark[0].count("M") == 13  # seven letters, five counters and the dot
 assert 'src="assets/branding/logo.png"' in (root.parents[1] / "README.md").read_text()
 for name, dimensions in sizes.items():
