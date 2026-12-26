@@ -1,0 +1,27 @@
+name: Blood toolchain
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      installers:
+        type: boolean
+  pull_request:
+    branches-ignore: [main]
+    paths:
+      - scripts/bootstrap-blood.sh
+      - .github/workflows/toolchain.yml
+      - .github/workflows/native.yml
+permissions:
+  contents: read
+jobs:
+  arm64:
+    uses: ./.github/workflows/native.yml
+    with:
+      arch: arm64
+      installers: ${{ inputs.installers || false }}
+  x86_64:
+    needs: arm64
+    uses: ./.github/workflows/native.yml
+    with:
+      arch: x86_64
+      installers: ${{ inputs.installers || false }}

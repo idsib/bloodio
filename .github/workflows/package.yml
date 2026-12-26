@@ -1,0 +1,17 @@
+name: macOS installers
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  toolchain:
+    uses: ./.github/workflows/toolchain.yml
+    with:
+      installers: true

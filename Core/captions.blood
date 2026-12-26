@@ -1,0 +1,78 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct Cue {
+    start: u64,
+    end: u64,
+    text: str,
+}
+
+/// SubRip uses a comma; WebVTT permits an omitted hour and a period.
+priv fn timestamp(raw: str) -> u64 {
+    let bad = std.u64.MAX
+    let trimmed = raw.trim()
+    let limit = trimmed.find(" ") ?? trimmed.len()
+    if limit < 9 || limit > 13 { return bad }
+    let parts = trimmed[0..limit].clone().replace(",", ".").split(":")
+    let n = parts.len()
+    if n != 2 && n != 3 { return bad }
+    let hour = if n == 3 { std.num.parse_u64(parts[0]) ?? bad } else { 0u64 }
+    let minute = std.num.parse_u64(parts[n - 2]) ?? bad
+    let last = parts[n - 1].split(".")
+    if last.len() != 2 || last[1].len() != 3 { return bad }
+    let second = std.num.parse_u64(last[0]) ?? bad
+    let ms = std.num.parse_u64(last[1]) ?? bad
+    if hour > 999 || minute > 59 || second > 59 || ms > 999 { return bad }
+    ((hour * 60 + minute) * 60 + second) * 1000 + ms
+}
+
+priv fn cues(source: str) -> Vec<Cue> {
+    let result: Vec<Cue> = []
+    let pos = 0u64
+    while pos < source.len() && result.len() < 20000 {
+        let line = std.text.next_field(source, "\n", mut pos) ?? ""
+        if line.len() > 256 || !line.contains("-->") { continue }
+        let times = line.split("-->")
+        if times.len() != 2 { continue }
+        let start = timestamp(times[0])
+        let end = timestamp(times[1])
+        if end == std.u64.MAX || start >= end { continue }
+        let text = ""
+        while pos < source.len() {
+            let row = std.text.next_field(source, "\n", mut pos) ?? ""
+            let value = row.trim()
+            if value.is_empty() { break }
+            if text.len() + value.len() > 4096 { continue }
+            if !text.is_empty() { text.push("\n") }
+            text.push(value)
+        }
+        if !text.is_empty() { result.push(Cue { start, end, text: move text }) }
+    }
+    move result
+}
+
+@export("bloodio_captions")
+pub fn captions(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() > 2097152 { return 0 }
+    let source = std.text.from_utf8_slice(data) ?? ""
+    let list = cues(source)
+    if list.is_empty() { return 0 }
+    let encoded = std.json.encode(list)
+    if encoded.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, encoded) }
+    encoded.len()
+}
+
+test "WebVTT cue settings and CRLF SubRip blocks" {
+    let list = cues("WEBVTT\n\n00:01.100 --> 00:02.500 align:start\nA\nB\n\n2\r\n01:00:00,000 --> 01:00:01,040\r\nHola")
+    assert list.len() == 2
+    assert list[0].start == 1100 && list[0].end == 2500
+    assert list[0].text == "A\nB"
+    assert list[1].start == 3600000 && list[1].end == 3601040
+    assert list[1].text == "Hola"
+}
+
+test "invalid, reversed and out-of-range timestamps" {
+    assert cues("00:02.000 --> 00:01.000\nA\n\n00:00.000 --> 00:60.000\nB").is_empty()
+    assert timestamp("123456789:00:00.000") == std.u64.MAX
+    assert timestamp("00:00.000") == 0
+}

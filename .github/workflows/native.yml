@@ -1,0 +1,85 @@
+name: Native macOS build
+on:
+  workflow_call:
+    inputs:
+      arch:
+        required: true
+        type: string
+      installers:
+        required: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ${{ inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: ${{ inputs.arch == 'arm64' && 45 || 15 }}
+    env:
+      ARCH: ${{ inputs.arch }}
+      BLOOD_TOOLCHAIN_AUTO: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: test "$(uname -m)" = "$ARCH"
+      - name: Bootstrap Blood and stage the Intel compiler
+        if: inputs.arch == 'arm64'
+        run: |
+          bash scripts/bootstrap-blood.sh --with-intel
+          cd .build/toolchain
+          mkdir intel
+          mv blood-x86_64 intel/blood
+          COPYFILE_DISABLE=1 tar czf "$GITHUB_WORKSPACE/blood-x86_64.tgz" LICENSE REVISION -C intel blood
+          shasum -a 256 "$GITHUB_WORKSPACE/blood-x86_64.tgz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.arch == 'arm64'
+        with:
+          name: bootstrap-macos
+          path: blood-x86_64.tgz
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.arch == 'x86_64'
+        with:
+          name: bootstrap-macos
+      - name: Seal the Intel standard library
+        if: inputs.arch == 'x86_64'
+        run: |
+          mkdir -p .build/toolchain
+          tar xzf blood-x86_64.tgz -C .build/toolchain
+          bash scripts/bootstrap-blood.sh --native-store
+      - name: Compile and run on the native CPU
+        run: |
+          cd .build/toolchain
+          ./blood --version
+          ./blood new smoke
+          cd smoke
+          ../blood test
+          ../blood run
+          cd ..
+          COPYFILE_DISABLE=1 tar czf "$GITHUB_WORKSPACE/blood-$ARCH.tgz" blood std-store LICENSE REVISION
+          shasum -a 256 "$GITHUB_WORKSPACE/blood-$ARCH.tgz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blood-${{ inputs.arch }}
+          path: blood-${{ inputs.arch }}.tgz
+          compression-level: 0
+          if-no-files-found: error
+      - name: Test, package and launch from a read-only mount
+        if: inputs.installers
+        run: |
+          sw_vers
+          xcrun swiftc --version
+          bash scripts/package.sh
+          cd dist
+          shasum -a 256 "Bloodio-macOS-$ARCH.dmg" > "SHA256-$ARCH.txt"
+          shasum -a 256 -c "SHA256-$ARCH.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.installers
+        with:
+          name: Bloodio-macOS-${{ inputs.arch }}
+          path: |
+            dist/Bloodio-macOS-${{ inputs.arch }}.dmg
+            dist/SHA256-${{ inputs.arch }}.txt
+          compression-level: 0
+          if-no-files-found: error
