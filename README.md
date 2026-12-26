@@ -1,6 +1,8 @@
-# Bloodio
+<p align="center">
+  <img src="assets/branding/github.png" width="640" alt="Bloodio">
+</p>
 
-Native streaming for macOS on Apple Silicon and Intel. Built with
+**Bloodio** brings native streaming to macOS on Apple Silicon and Intel. Built with
 [Blood](https://github.com/anomalyco/blood) and Apple's system frameworks.
 
 Bloodio is an independent open-source client for the
@@ -8,6 +10,9 @@ Bloodio is an independent open-source client for the
 It is unaffiliated with Stremio or Anomaly. Users supply their own lawful sources.
 
 **Status:** in development. See the [roadmap](ROADMAP.md) and [contributing guide](CONTRIBUTING.md).
+
+The [visual identity](docs/branding.md) includes the original cherry and
+custom wordmark, app icon and installer artwork.
 
 ## License
 

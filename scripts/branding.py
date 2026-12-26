@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Reproduce the two-color artwork with the macOS command line tools."""
+from pathlib import Path
+from subprocess import run, DEVNULL
+from tempfile import TemporaryDirectory
+import re
+import xml.etree.ElementTree as ET
+
+root = Path(__file__).resolve().parents[1] / "assets" / "branding"
+red = "#9E173B"
+black = "#000000"
+
+
+def master(name):
+    svg = (root / f"{name}.svg").read_text()
+    paths = re.findall(r"<path [^>]+/>", svg)
+    assert len(paths) == 1 and f'fill="{red}"' in paths[0]
+    return paths[0]
+
+
+def art(name, width, height, paths):
+    # CoreSVG treats "100%" as 100 points for SVGs opened by sips.
+    if name in ("github", "avatar", "installer"):
+        paths = f'<rect width="{width}" height="{height}" fill="{black}"/>' + paths
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+           f'viewBox="0 0 {width} {height}" role="img" aria-label="bloodio">\n'
+           f'  {paths}\n</svg>\n')
+    ET.fromstring(svg)
+    assert set(re.findall(r"#[a-fA-F0-9]{6}", svg)) <= {red, black}
+    (root / f"{name}.svg").write_text(svg)
+
+
+def placed(x, y, scale, shape):
+    return f'<g transform="translate({x} {y}) scale({scale})">{shape}</g>'
+
+
+def png(name, width, height, path=None):
+    run(["sips", "-s", "format", "png", "-z", str(height), str(width),
+         root / f"{name}.svg", "--out", path or root / f"{name}.png"],
+        check=True, stdout=DEVNULL)
+
+
+cherry = master("symbol")
+letters = master("wordmark")
+lockup = placed(-5, 1, 0.58, cherry) + placed(146, 26, 1, letters)
+art("logo", 610, 152, lockup)
+art("github", 1280, 640, placed(213, 203, 1.4, lockup))
+art("avatar", 512, 512, placed(82, 57, 1.55, cherry))
+art("installer", 640, 396, placed(207, 32, 0.37, lockup) +
+    f'<path fill="none" stroke="{red}" stroke-width="3" stroke-linecap="round" '
+    'stroke-linejoin="round" d="M286 210H354M339 195L354 210L339 225"/>')
+tile = (f'<path fill="{black}" d="M394 100H630C721 100 767 100 816 125'
+        'C852 143 881 172 899 208C924 257 924 303 924 394V630'
+        'C924 721 924 767 899 816C881 852 852 881 816 899C767 924 721 924 630 924H394'
+        'C303 924 257 924 208 899C172 881 143 852 125 816C100 767 100 721 100 630V394'
+        'C100 303 100 257 125 208C143 172 172 143 208 125C257 100 303 100 394 100Z"/>')
+art("app-icon", 1024, 1024, tile + placed(213, 176, 2.55, cherry))
+for name, w, h in [("symbol", 1024, 1024), ("wordmark", 1836, 424), ("logo", 1830, 456),
+                   ("github", 1280, 640), ("avatar", 512, 512), ("installer", 1280, 792),
+                   ("app-icon", 1024, 1024)]:
+    png(name, w, h)
+run(["sips", "-s", "dpiHeight", "144", "-s", "dpiWidth", "144", root / "installer.png"],
+    check=True, stdout=DEVNULL)
+
+with TemporaryDirectory() as temp:
+    icons = Path(temp) / "Bloodio.iconset"
+    icons.mkdir()
+    for size in (16, 32, 128, 256, 512):
+        for scale, suffix in [(1, ""), (2, "@2x")]:
+            png("app-icon", size * scale, size * scale, icons / f"icon_{size}x{size}{suffix}.png")
+    run(["iconutil", "-c", "icns", icons, "-o", root / "Bloodio.icns"], check=True)
