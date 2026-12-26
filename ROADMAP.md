@@ -12,7 +12,8 @@
 
 - [x] Addon installation and removal, catalogs, search, metadata and episodes.
 - [x] Stream selection, native playback, subtitles and error recovery.
-- [ ] Compare against Stremio using matched inputs and account for helper processes.
+- [x] Compare [Intel launches](Benchmarks/README.md) with Stremio and report WebKit helpers separately.
+- [ ] Measure browsing and playback with matching catalogs and media on both CPUs.
 - [ ] Expand compatibility using tested addons; track unsupported sources explicitly.
 
 ## Handoff
@@ -26,6 +27,6 @@
 - `Benchmarks/` holds the paired launch harness, Intel measurements, raw JSON
   and limitations. Measure on Apple Silicon hardware before making claims
   about arm64 performance; the hosted arm64 job validates each installer.
-- No Developer ID identity is available on the current Intel build host.
-  Package output stays ad-hoc signed and not notarized until credentials are
-  configured as described in [docs/releasing.md](docs/releasing.md).
+- The alpha apps and libraries are ad-hoc signed. Their disk images are
+  unsigned. Developer ID signing and notarization require credentials on
+  a trusted build host; see [the release guide](docs/releasing.md).

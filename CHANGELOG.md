@@ -19,5 +19,10 @@
   controls, subtitle discovery and timed SubRip and WebVTT tracks.
 - Added per-CPU disk images with a Finder layout, read-only mount tests,
   checksums and optional Developer ID signing and notarization.
-- Added paired Intel cold-launch measurements against Stremio with raw JSON,
-  machine details and limitations in `Benchmarks/`.
+- Recorded paired Intel launches against Stremio, including raw samples,
+  machine details and [measurement limits](Benchmarks/README.md).
+
+### Distribution
+
+- The apps and embedded libraries are ad-hoc signed. The DMGs are unsigned.
+  This alpha has no Developer ID signature or Apple notarization.

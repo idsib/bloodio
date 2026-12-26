@@ -13,11 +13,14 @@ It is unaffiliated with Stremio or Anomaly. Users supply their own lawful source
 
 ## Download
 
-Download the [0.1.0-alpha.1 installers](https://github.com/idsib/bloodio/releases/tag/v0.1.0-alpha.1)
-for Apple Silicon or Intel. These alpha disk images are ad-hoc signed and
-not notarized. Verify the SHA-256 checksums before opening them, and read the
-[release notes](https://github.com/idsib/bloodio/releases/tag/v0.1.0-alpha.1)
-for signing and compatibility details.
+Choose `arm64` for Apple Silicon or `x86_64` for Intel on the
+[0.1.0-alpha.1 release page](https://github.com/idsib/bloodio/releases/tag/v0.1.0-alpha.1).
+Verify your download against `SHA256SUMS` before opening the disk image.
+Drag **Bloodio** to **Applications**.
+
+The app and its Blood library are ad-hoc signed. The disk images are
+unsigned. This alpha has no Developer ID signature or Apple notarization,
+so Gatekeeper may block it.
 
 ## Get started
 
