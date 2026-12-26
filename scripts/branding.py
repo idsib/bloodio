@@ -42,11 +42,11 @@ def png(name, width, height, path=None):
 
 cherry = master("symbol")
 letters = master("wordmark")
-lockup = placed(-5, 1, 0.58, cherry) + placed(146, 26, 1, letters)
-art("logo", 610, 152, lockup)
-art("github", 1280, 640, placed(213, 203, 1.4, lockup))
-art("avatar", 512, 512, placed(82, 57, 1.55, cherry))
-art("installer", 640, 396, placed(207, 32, 0.37, lockup) +
+lockup = placed(-4, 1, 0.57, cherry) + placed(150, 30, 1, letters)
+art("logo", 822, 148, lockup)
+art("github", 1280, 640, placed(175, 221, 1.13, lockup))
+art("avatar", 512, 512, placed(60, 53, 1.58, cherry))
+art("installer", 640, 396, placed(188.5, 36, 0.32, lockup) +
     f'<path fill="none" stroke="{red}" stroke-width="3" stroke-linecap="round" '
     'stroke-linejoin="round" d="M286 210H354M339 195L354 210L339 225"/>')
 tile = (f'<path fill="{black}" d="M394 100H630C721 100 767 100 816 125'
@@ -54,8 +54,8 @@ tile = (f'<path fill="{black}" d="M394 100H630C721 100 767 100 816 125'
         'C924 721 924 767 899 816C881 852 852 881 816 899C767 924 721 924 630 924H394'
         'C303 924 257 924 208 899C172 881 143 852 125 816C100 767 100 721 100 630V394'
         'C100 303 100 257 125 208C143 172 172 143 208 125C257 100 303 100 394 100Z"/>')
-art("app-icon", 1024, 1024, tile + placed(213, 176, 2.55, cherry))
-for name, w, h in [("symbol", 1024, 1024), ("wordmark", 1836, 424), ("logo", 1830, 456),
+art("app-icon", 1024, 1024, tile + placed(192, 166, 2.58, cherry))
+for name, w, h in [("symbol", 1024, 1024), ("wordmark", 2664, 400), ("logo", 2466, 444),
                    ("github", 1280, 640), ("avatar", 512, 512), ("installer", 1280, 792),
                    ("app-icon", 1024, 1024)]:
     png(name, w, h)

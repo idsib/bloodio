@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Verify artwork and ICNS representations without third-party packages."""
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+root = Path(__file__).resolve().parents[1] / "assets" / "branding"
+sizes = {"symbol": (1024, 1024), "wordmark": (2664, 400), "logo": (2466, 444),
+         "app-icon": (1024, 1024), "avatar": (512, 512), "github": (1280, 640),
+         "installer": (1280, 792)}
+
+
+def check_png(path, size):
+    with path.open("rb") as f:
+        header = f.read(24)
+    assert header[:8] == b"\x89PNG\r\n\x1a\n", path
+    assert struct.unpack(">II", header[16:24]) == size, path
+
+
+def contours(name):
+    svg = ET.parse(root / f"{name}.svg").getroot()
+    paths = []
+    for node in svg.iter():
+        assert node.tag.split("}")[-1] in {"svg", "path", "g", "rect"}, name
+        for key in ("stroke", "fill"):
+            assert node.get(key) in (None, "none", "#9E173B", "#000000"), name
+        if node.get("fill") == "#9E173B":
+            paths.append(node.attrib["d"])
+        assert not any(key in node.attrib for key in ("style", "filter", "opacity")), name
+        if "transform" in node.attrib:
+            assert re.fullmatch(r"translate\([-\d.]+ [-\d.]+\) scale\([\d.]+\)", node.get("transform")), name
+    return paths
+
+
+symbol = contours("symbol")
+wordmark = contours("wordmark")
+assert len(symbol) == len(wordmark) == 1
+for name, dimensions in sizes.items():
+    check_png(root / f"{name}.png", dimensions)
+    expected = wordmark if name == "wordmark" else symbol
+    if name in ("logo", "github", "installer"):
+        expected = symbol + wordmark
+    assert contours(name) == expected, name
+
+dpi = subprocess.check_output(["sips", "-g", "dpiHeight", "-g", "dpiWidth", root / "installer.png"], text=True)
+assert dpi.count("144.000") == 2, dpi
+with tempfile.TemporaryDirectory() as tmp:
+    icons = Path(tmp) / "Bloodio.iconset"
+    subprocess.run(["iconutil", "-c", "iconset", root / "Bloodio.icns", "-o", icons], check=True)
+    for n in (16, 32, 128, 256, 512):
+        for scale, suffix in ((1, ""), (2, "@2x")):
+            check_png(icons / f"icon_{n}x{n}{suffix}.png", (n * scale, n * scale))
+print("Verified 7 SVGs, 7 PNGs, 144 dpi installer background and 10 icon representations.")

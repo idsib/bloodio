@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/github.png" width="640" alt="Bloodio">
+  <img src="assets/branding/github.png" width="800" alt="Bloodio — a bitten cherry beside the lowercase wordmark">
 </p>
 
 **Bloodio** brings native streaming to macOS on Apple Silicon and Intel. Built with
