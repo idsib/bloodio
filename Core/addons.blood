@@ -91,8 +91,9 @@ priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.
 
 priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
     let docs = std.json.Cursor.new(data)
-    let .Some(manifest) = docs.next_doc()? else { return "" }
+    docs.skip_value()?
     if !docs.at_end() { return "" }
+    let manifest = std.json.Cursor.new(data)
     let q = std.json.Cursor.new(query)
     let resource = q.field("resource")?.as_str()?
     let kind = q.field("type")?.as_str()?
