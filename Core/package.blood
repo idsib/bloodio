@@ -1,0 +1,4 @@
+Package {
+    name: "bloodio"
+    ffi: Ffi { symbols: ["bloodio_*"] }
+}
