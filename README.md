@@ -38,7 +38,8 @@ privacy and unsupported transports. [Report an issue](https://github.com/idsib/b
 without sharing personal links or viewing history.
 
 The [visual identity](docs/branding.md) pairs an original cherry with a
-wide lowercase wordmark set in [Anton](docs/licenses/Anton.OFL).
+wide lowercase wordmark set in [Anton](docs/licenses/Anton.OFL). The
+transparent logo, app accents and installer share the same red, `#DC1F3A`.
 
 ## License
 

@@ -1,7 +1,7 @@
 import AppKit
 
 extension NSColor {
-    static let cherry = NSColor(srgbRed: 158 / 255, green: 23 / 255, blue: 59 / 255, alpha: 1)
+    static let cherry = NSColor(srgbRed: 220 / 255, green: 31 / 255, blue: 58 / 255, alpha: 1)
 }
 
 @MainActor

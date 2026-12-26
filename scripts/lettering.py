@@ -28,5 +28,5 @@ wordmark = Path(__file__).resolve().parents[1] / "assets/branding/wordmark.svg"
 wordmark.write_text(
     '<svg xmlns="http://www.w3.org/2000/svg" width="2664" height="400" '
     'viewBox="0 0 666 100" role="img" aria-label="bloodio">\n'
-    f'  <path fill="#9E173B" fill-rule="evenodd" d="{pen.getCommands()}"/>\n</svg>\n'
+    f'  <path fill="#DC1F3A" fill-rule="evenodd" d="{pen.getCommands()}"/>\n</svg>\n'
 )

@@ -42,7 +42,7 @@ enum MediaFixture {
             for y in 0..<height {
                 let row = ptr.advanced(by: y * stride).assumingMemoryBound(to: UInt32.self)
                 for x in 0..<width {
-                    row[x] = (x + i * 6) % width < 100 ? 0xFF9E_173B : 0xFF00_0000
+                    row[x] = (x + i * 6) % width < 100 ? 0xFFDC_1F3A : 0xFF00_0000
                 }
             }
             CVPixelBufferUnlockBaseAddress(pixel, [])

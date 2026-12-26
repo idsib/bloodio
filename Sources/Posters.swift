@@ -95,7 +95,7 @@ private final class PosterItem: NSCollectionViewItem {
     override var isSelected: Bool {
         didSet {
             poster.layer?.borderWidth = isSelected ? 3 : 0.6
-            poster.layer?.borderColor = (isSelected ? NSColor.white : .separatorColor).cgColor
+            poster.layer?.borderColor = (isSelected ? NSColor.cherry : .separatorColor).cgColor
         }
     }
 
