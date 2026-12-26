@@ -17,9 +17,11 @@ sizes = {"symbol": (1024, 1024), "wordmark": (2664, 400), "logo": (2466, 444),
 
 def check_png(path, size):
     with path.open("rb") as f:
-        header = f.read(24)
+        header = f.read(26)
     assert header[:8] == b"\x89PNG\r\n\x1a\n", path
     assert struct.unpack(">II", header[16:24]) == size, path
+    if path.stem in ("logo", "wordmark", "symbol"):
+        assert header[25] == 6, "Expected RGBA: " + path.name
 
 
 def contours(name):
@@ -29,6 +31,9 @@ def contours(name):
         assert node.tag.split("}")[-1] in {"svg", "path", "g", "rect"}, name
         for key in ("stroke", "fill"):
             assert node.get(key) in (None, "none", "#9E173B", "#000000"), name
+        if name in ("symbol", "wordmark", "logo"):
+            assert node.get("fill") in (None, "#9E173B") and "stroke" not in node.attrib, name
+            assert not node.tag.endswith("rect"), name
         if node.get("fill") == "#9E173B":
             paths.append(node.attrib["d"])
         assert not any(key in node.attrib for key in ("style", "filter", "opacity")), name
@@ -42,6 +47,7 @@ wordmark = contours("wordmark")
 assert len(symbol) == len(wordmark) == 1
 assert symbol[0].count("M") == 4  # fruit, socket, cut and drop
 assert wordmark[0].count("M") == 13  # seven letters, five counters and the dot
+assert 'src="assets/branding/logo.png"' in (root.parents[1] / "README.md").read_text()
 for name, dimensions in sizes.items():
     check_png(root / f"{name}.png", dimensions)
     expected = wordmark if name == "wordmark" else symbol

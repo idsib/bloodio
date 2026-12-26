@@ -5,6 +5,7 @@ from subprocess import run, DEVNULL
 from tempfile import TemporaryDirectory
 import re
 import xml.etree.ElementTree as ET
+from PIL import Image
 
 root = Path(__file__).resolve().parents[1] / "assets" / "branding"
 red = "#9E173B"
@@ -35,9 +36,17 @@ def placed(x, y, scale, shape):
 
 
 def png(name, width, height, path=None):
+    dest = path or root / f"{name}.png"
     run(["sips", "-s", "format", "png", "-z", str(height), str(width),
-         root / f"{name}.svg", "--out", path or root / f"{name}.png"],
+         root / f"{name}.svg", "--out", dest],
         check=True, stdout=DEVNULL)
+    if name in ("symbol", "wordmark", "logo"):
+        # Keep red constant even on subpixel edges where CoreSVG rounds RGB to black.
+        with Image.open(dest) as rendered:
+            mask = rendered.getchannel("A")
+        clean = Image.new("RGBA", (width, height), red)
+        clean.putalpha(mask)
+        clean.save(dest, optimize=True)
 
 
 cherry = master("symbol")

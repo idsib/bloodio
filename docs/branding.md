@@ -1,12 +1,12 @@
 # Bloodio visual identity
 
-![Bloodio logo on black](../assets/branding/github.png)
+![Bloodio](../assets/branding/logo.png)
 
-The stem widens toward its cut tip and joins the fruit just left of center.
-Three unequal curves form the bite. A thin crescent separates the skin from
-the exposed flesh, leaving room for one drop of juice inside the silhouette.
-Both the stem socket and the cut are negative space. The 256-unit drawing
-uses the surrounding black surface for depth.
+The stem widens toward its cut tip and joins the cleft just left of center.
+The shoulders rise to different heights. The lower curves taper to a soft
+point just right of center. Three unequal curves form the bite; a narrow
+cut follows its edge to suggest exposed flesh. One drop sits inside the
+bite. The stem socket and cut are transparent on the 256-unit drawing.
 
 The [Blood website](https://blood-lang.org/) sets `BLOOD` in Anton 2.116.
 Bloodio uses that typeface in lowercase. The five distinct letter outlines
@@ -19,8 +19,8 @@ survive the conversion to paths. Use **Bloodio** in prose.
 | Asset under `assets/branding/` | Use |
 | --- | --- |
 | `symbol.svg` and `wordmark.svg` | Editable masters, also available as transparent PNGs |
-| `logo.svg` and `logo.png` | Horizontal lockup on a plain surface |
-| `github.png` | 1280 × 640 social preview and repository banner |
+| `logo.svg` and `logo.png` | Horizontal signature, transparent 2466 × 444 PNG for GitHub light and dark themes and AppKit |
+| `github.png` | 1280 × 640 black-backed social preview |
 | `avatar.png` | 512 × 512 square profile art |
 | `app-icon.svg`, `app-icon.png`, `Bloodio.icns` | Dock, Finder and application bundle |
 | `installer.png` | 640 × 396 pt Finder background at 2×, with a drag direction cue |
@@ -30,12 +30,15 @@ for artwork and accents; use light neutral text for readable labels and
 pair selection with shape, text or an accessibility state. Keep at least one
 `o` counter of clear space around the lockup. Below 120 pt of width, prefer
 the symbol. Do not recolor, skew, outline, animate the bite, add effects or
-set substitute type over the lettering.
+set substitute type over the lettering. The README uses the transparent
+PNG directly, with no background, border or shadow.
 
 ## Reproduction
 
-Edit `symbol.svg` and run `python3 scripts/branding.py` on macOS.
-It exports the artwork through `sips` and builds ten icon representations
+Edit `symbol.svg` and run `python3 scripts/branding.py` on macOS with
+Pillow installed (tested with 11.3.0). `sips` rasterizes the paths. Pillow
+keeps the original edge coverage as the alpha channel and the exact red in
+every RGB sample in the three transparent exports. The script builds ten icon representations
 from the vector at their actual sizes using `iconutil`. Inspect 16, 32 and
 128 pt icons and both appearances of Finder before changing the silhouette.
 Run `python3 scripts/check-branding.py` to verify the vector palette, PNG
