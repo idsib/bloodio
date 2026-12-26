@@ -2,11 +2,12 @@
 
 ![Bloodio](../assets/branding/logo.png)
 
-The stem widens toward its cut tip and joins the cleft just left of center.
-The shoulders rise to different heights. The lower curves taper to a soft
-point just right of center. Three unequal curves form the bite; a narrow
-cut follows its edge to suggest exposed flesh. One drop sits inside the
-bite. The stem socket and cut are transparent on the 256-unit drawing.
+The cherry has two closed contours on a 256-unit grid. The first draws
+the curved stem, both shoulders and the fruit as one solid silhouette.
+The stem meets the cleft just left of center. The base tapers to a soft
+point just right of center. Three arcs cut into the right edge to form
+the bite. The second contour is a single 24-unit-wide drop inside it.
+Keep the fruit solid, with no internal cuts, shading or highlights.
 
 The [Blood website](https://blood-lang.org/) sets `BLOOD` in Anton 2.116.
 Bloodio uses that typeface in lowercase. The five distinct letter outlines
@@ -38,8 +39,9 @@ PNG directly, with no background, border or shadow.
 Edit `symbol.svg` and run `python3 scripts/branding.py` on macOS with
 Pillow installed (tested with 11.3.0). `sips` rasterizes the paths. Pillow
 keeps the original edge coverage as the alpha channel and the exact red in
-every RGB sample in the three transparent exports. The script builds ten icon representations
-from the vector at their actual sizes using `iconutil`. Inspect 16, 32 and
+every RGB sample in the three transparent exports. It checks the saved
+pixels and builds ten icon representations from the vector at their
+actual sizes using `iconutil`. Inspect 16, 32 and
 128 pt icons and both appearances of Finder before changing the silhouette.
 Run `python3 scripts/check-branding.py` to verify the vector palette, PNG
 dimensions, installer resolution and all ten ICNS representations.
