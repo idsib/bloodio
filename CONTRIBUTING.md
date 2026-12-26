@@ -48,3 +48,6 @@ both Mach-O architectures against the host, artwork and launch.
 
 Use `xcrun swift-format format --in-place --recursive Sources Tests Benchmarks`
 for Swift. See [branding](docs/branding.md) for export and artwork checks.
+
+Run `bash scripts/package.sh` for the tests, app and a verified native DMG
+in `dist/`. See [releasing](docs/releasing.md) for signing and validation.

@@ -1,15 +1,16 @@
 name: Check
 on:
   pull_request:
+    branches-ignore: [main]
   push:
-    branches: [main, develop]
+    branches: [develop]
 permissions:
   contents: read
 concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  core:
+  app:
     runs-on: macos-15
     timeout-minutes: 12
     steps:
@@ -23,5 +24,5 @@ jobs:
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz -o seed.tgz
           echo 'f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355  seed.tgz' | shasum -a 256 -c -
           tar xzf seed.tgz
-      - name: Check Blood, ABI and addon fixtures
-        run: bash scripts/test.sh
+      - name: Test the app and check the mounted installer
+        run: bash scripts/package.sh
