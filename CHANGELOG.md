@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1 — 2026-12-26
 
 ### Added
 
@@ -19,3 +19,5 @@
   controls, subtitle discovery and timed SubRip and WebVTT tracks.
 - Added per-CPU disk images with a Finder layout, read-only mount tests,
   checksums and optional Developer ID signing and notarization.
+- Added paired Intel cold-launch measurements against Stremio with raw JSON,
+  machine details and limitations in `Benchmarks/`.

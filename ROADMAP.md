@@ -5,8 +5,8 @@
 - [x] Independent public repository, MIT license and contribution policy.
 - [x] Blood core and native macOS interface.
 - [x] Original identity, app icon and installer artwork.
-- [ ] Separate Apple Silicon and Intel builds, tests and packaging.
-- [ ] Reproducible measurements, checksums and a validated prerelease.
+- [x] Separate Apple Silicon and Intel builds, tests and packaging.
+- [x] Reproducible measurements, checksums and a validated prerelease.
 
 ## Streaming and reliability
 
@@ -17,16 +17,15 @@
 
 ## Handoff
 
-- Integration branch: `develop`. The first prerelease is tracked in
+- Integration branch: `develop`; stable validated releases live on `main`.
+  The first prerelease is tracked in
   [milestone 1](https://github.com/idsib/bloodio/milestone/1).
-- Work in progress: [compiler #6](https://github.com/idsib/bloodio/pull/6),
-  [artwork #7](https://github.com/idsib/bloodio/pull/7),
-  [addon engine #8](https://github.com/idsib/bloodio/pull/8) and `feature/native-app`.
-- The Intel compiler needs its own sealed `std-store`. See the
-  [compiler guide](docs/adr/001-blood.md) before rebuilding. The Intel Mac
-  passed local H.264 playback, live provider requests and launch from a
-  mounted disk image. The arm64 seed passed the core and protocol tests.
-- Next: verify the native app and disk image on both CPU families, record
-  benchmark results, review release notes, then merge through `release/*`.
-  Publish only artifacts from the validated tree, with SHA-256 checksums.
-  No Developer ID identity is available on the current Intel build host.
+- Compiler bootstrap, artwork, addon engine and native app landed through
+  PRs #6–#10. The Intel compiler needs its own sealed `std-store`; see the
+  [compiler guide](docs/adr/001-blood.md) before rebuilding.
+- `Benchmarks/` holds the paired launch harness, Intel measurements, raw JSON
+  and limitations. Measure on Apple Silicon hardware before making claims
+  about arm64 performance; the hosted arm64 job validates each installer.
+- No Developer ID identity is available on the current Intel build host.
+  Package output stays ad-hoc signed and not notarized until credentials are
+  configured as described in [docs/releasing.md](docs/releasing.md).

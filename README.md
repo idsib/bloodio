@@ -11,6 +11,14 @@ It is unaffiliated with Stremio or Anomaly. Users supply their own lawful source
 
 **macOS 15 or later** · Apple Silicon and Intel · [Roadmap](ROADMAP.md) · [Build from source](CONTRIBUTING.md)
 
+## Download
+
+Download the [0.1.0-alpha.1 installers](https://github.com/idsib/bloodio/releases/tag/v0.1.0-alpha.1)
+for Apple Silicon or Intel. These alpha disk images are ad-hoc signed and
+not notarized. Verify the SHA-256 checksums before opening them, and read the
+[release notes](https://github.com/idsib/bloodio/releases/tag/v0.1.0-alpha.1)
+for signing and compatibility details.
+
 ## Get started
 
 - Choose **Browse Cinemeta** to install a catalog for movies and series.
