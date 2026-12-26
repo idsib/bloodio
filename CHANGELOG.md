@@ -13,3 +13,7 @@
 - Drew a flat bitten cherry with a tapered base, exposed flesh and a drop
   of juice. Set the wordmark in Anton. Added transparent README artwork,
   SVG, PNG, ICNS and installer assets with export and verification scripts.
+- Added AppKit catalog browsing, search, genre filters, episode and source
+  selection, opt-in providers, and Keychain storage for custom manifest links.
+- Added AVKit playback for local files and direct HTTPS media, system
+  controls, subtitle discovery and timed SubRip and WebVTT tracks.
