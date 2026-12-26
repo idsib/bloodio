@@ -1,0 +1,15 @@
+.DS_Store
+.work
+.build/
+.blood/
+build/
+dist/
+*.xcuserstate
+xcuserdata/
+__pycache__/
+.venv/
+.env
+*.p12
+*.p8
+*.key
+*.mobileprovision
