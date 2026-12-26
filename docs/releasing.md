@@ -42,9 +42,12 @@ details out of the repository, logs, pull requests and untrusted builds.
    screenshots, raw measurements and known limitations on `develop`.
 2. Cut `release/<version>` and open a PR to `main`. Development checks use
    the checksum-pinned Apple Silicon seed. The [installer workflow](../.github/workflows/package.yml)
-   builds both compilers from the pinned revision and tests the resulting
-   apps and images on their native CPUs. GitHub-hosted jobs are ad-hoc
-   only, have read-only permissions and never publish releases.
+   builds both compilers from the pinned revision. Each CPU uses one
+   [native job](../.github/workflows/native.yml) for the compiler test,
+   app tests, packaging and mounted launch. The Apple Silicon job stages
+   the Intel compiler; the Intel job builds its own standard library.
+   GitHub-hosted jobs use ad-hoc app signatures, have read-only repository
+   permissions and never publish releases.
 3. Merge only after both native jobs pass. Check the `main` run and its
    commit. Download the two `Bloodio-macOS-*` artifacts from that run.
    In their common directory, combine `SHA256-arm64.txt` and

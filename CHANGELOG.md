@@ -18,7 +18,8 @@
 - Added AVKit playback for local files and direct HTTPS media, system
   controls, subtitle discovery and timed SubRip and WebVTT tracks.
 - Added per-CPU disk images with a Finder layout, read-only mount tests,
-  checksums and optional Developer ID signing and notarization.
+  checksums and optional Developer ID signing and notarization. Each CPU
+  runs the compiler, application and installer checks on a single runner.
 - Recorded paired Intel launches against Stremio, including raw samples,
   machine details and [measurement limits](Benchmarks/README.md).
 

@@ -2,74 +2,26 @@ name: Blood toolchain
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      installers:
+        type: boolean
   pull_request:
     branches-ignore: [main]
     paths:
       - scripts/bootstrap-blood.sh
       - .github/workflows/toolchain.yml
+      - .github/workflows/native.yml
 permissions:
   contents: read
 jobs:
-  bootstrap:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: bash scripts/bootstrap-blood.sh --with-intel
-      - name: Stage compilers for native verification
-        run: |
-          cd .build/toolchain
-          tar czf ../blood-arm64.tgz blood std-store LICENSE REVISION
-          mv blood-x86_64 blood
-          tar czf ../blood-x86_64.tgz blood LICENSE REVISION
-          cd ..
-          shasum -a 256 blood-*.tgz
-          mv blood-*.tgz "$GITHUB_WORKSPACE/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: bootstrap-macos
-          path: blood-*.tgz
-          compression-level: 0
-          if-no-files-found: error
-  verify:
-    needs: bootstrap
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: bootstrap-macos
-      - name: Compile and run on the native CPU
-        id: native
-        env:
-          BLOOD_TOOLCHAIN_AUTO: "0"
-        run: |
-          arch=$(uname -m)
-          echo "arch=$arch" >> "$GITHUB_OUTPUT"
-          mkdir -p .build/toolchain
-          tar xzf "blood-$arch.tgz" -C .build/toolchain
-          if [[ $arch == x86_64 ]]; then bash scripts/bootstrap-blood.sh --native-store; fi
-          cd .build/toolchain
-          ./blood --version
-          ./blood new smoke
-          cd smoke
-          ../blood test
-          ../blood run
-          cd ..
-          tar czf "$GITHUB_WORKSPACE/blood-$arch.tgz" blood std-store LICENSE REVISION
-          shasum -a 256 "$GITHUB_WORKSPACE/blood-$arch.tgz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: blood-${{ steps.native.outputs.arch }}
-          path: blood-${{ steps.native.outputs.arch }}.tgz
-          compression-level: 0
-          if-no-files-found: error
+  arm64:
+    uses: ./.github/workflows/native.yml
+    with:
+      arch: arm64
+      installers: ${{ inputs.installers || false }}
+  x86_64:
+    needs: arm64
+    uses: ./.github/workflows/native.yml
+    with:
+      arch: x86_64
+      installers: ${{ inputs.installers || false }}

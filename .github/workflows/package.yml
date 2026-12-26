@@ -13,39 +13,5 @@ concurrency:
 jobs:
   toolchain:
     uses: ./.github/workflows/toolchain.yml
-  installer:
-    needs: toolchain
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {runner: macos-15, arch: arm64}
-          - {runner: macos-15-intel, arch: x86_64}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: blood-${{ matrix.arch }}
-      - name: Test, package and launch from a read-only mount
-        run: |
-          test "$(uname -m)" = "${{ matrix.arch }}"
-          mkdir -p .build/toolchain
-          tar xzf "blood-$(uname -m).tgz" -C .build/toolchain
-          sw_vers
-          xcrun swiftc --version
-          bash scripts/package.sh
-          cd dist
-          shasum -a 256 "Bloodio-macOS-$(uname -m).dmg" > "SHA256-$(uname -m).txt"
-          shasum -a 256 -c "SHA256-$(uname -m).txt"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Bloodio-macOS-${{ matrix.arch }}
-          path: |
-            dist/Bloodio-macOS-${{ matrix.arch }}.dmg
-            dist/SHA256-${{ matrix.arch }}.txt
-          compression-level: 0
-          if-no-files-found: error
+    with:
+      installers: true
