@@ -154,9 +154,14 @@ final class PosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionVi
     }
 
     func display(_ media: [Media], reset: Bool = true) {
+        let previous = items.count
         items = media
-        cards.reloadData()
-        if reset { cards.scroll(.zero) }
+        if reset {
+            cards.reloadData()
+            cards.scroll(.zero)
+        } else {
+            cards.insertItems(at: Set((previous..<items.count).map { IndexPath(item: $0, section: 0) }))
+        }
     }
 
     private func show(_ index: Int) {

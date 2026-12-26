@@ -9,11 +9,15 @@ MainActor.assumeIsolated {
             try await testClient()
             try await testPlayback()
             try await testWindows()
-            if CommandLine.arguments.contains("--live") { try await testPublicAddons() }
+            if CommandLine.arguments.contains("--live") {
+                try await testPublicAddons()
+                try await testCinemetaWindow()
+            }
             print("All native tests passed")
             exit(0)
         } catch {
-            print("Test failed: \(type(of: error))")
+            print(
+                "Test failed: \((error as? ClientError)?.localizedDescription ?? String(describing: type(of: error)))")
             exit(1)
         }
     }

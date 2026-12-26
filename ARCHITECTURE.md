@@ -7,18 +7,27 @@ compiler and [ADR 002](docs/adr/002-addons.md) for the protocol boundary.
 ## Request path
 
 1. The native client validates a manifest URL and fetches at most 512 KiB.
-2. `Core/addons.blood` matches each request against that provider's types,
-   resource descriptors, ID prefixes and catalog extras. It emits a relative
-   path. Unsupported combinations produce no request.
+2. `Core/manifest.blood` validates the manifest and derives the catalog
+   menu, filters, search and pagination capabilities. `Core/addons.blood`
+   uses the same rules for required and supported extras. It checks types,
+   resource descriptors and ID prefixes and emits a relative path.
+   Unsupported combinations produce no request.
 3. `Sources/Engine.swift` owns the input and result buffers across the C
    ABI. The generated header and dynamic library come from the same build.
    The caller checks the thread-local trap code before using a result.
 4. `Sources/Addon.swift` preserves the configured prefix and query string.
-   `Sources/Client.swift` uses a cookie-free, ephemeral URLSession. Redirection
-   is limited to the original HTTPS host and port. Responses are bounded
-   while downloading. Provider order determines result order, independent
-   of completion time. One bad catalog card does not discard its siblings.
-5. `Core/captions.blood` parses bounded UTF-8 WebVTT and SubRip files into
+   `Sources/Client.swift` uses a cookie-free, ephemeral URLSession with
+   system TLS. Responses are bounded while downloading. Redirects normally
+   stay on the original HTTPS host and port. `Core/redirects.blood` matches
+   the complete source and destination for two public HTTPS exceptions:
+   Cinemeta's catalog server and MetaHub's small poster server. Neither
+   exception permits a configured prefix, search text, query or fragment.
+5. `Core/catalogs.blood` reads `metas` or `metasDetailed`, filters incomplete
+   cards and honors `hasMore`. The next `skip` counts all provider rows,
+   including duplicates and rejected entries. An empty array ends paging;
+   a missing array or entirely invalid page reports a provider error.
+   The interface merges cards by type and ID, keeping provider order.
+6. `Core/captions.blood` parses bounded UTF-8 WebVTT and SubRip files into
    timed plain text. The application owns the resulting cue list.
 
 No addon code executes in the app. Each provider sees the queries and IDs
@@ -28,7 +37,8 @@ search text. Network peers are still a trust decision for the user.
 ## Native interface and playback
 
 `Sources/App/main.swift` starts AppKit. `Browser` owns the current request
-and cancels it when navigation changes. Reusable collection items fetch
+and cancels it when navigation changes. The collection view inserts new
+cards on pagination and keeps its scroll position. Reusable items fetch
 thumbnails as they become visible. ImageIO decodes thumbnails up to 480
 pixels, with a 24 MiB cache cost limit. Poster input is capped at 5 MiB and
 36 megapixels. Custom installation links go in Keychain.

@@ -1,0 +1,126 @@
+namespace bloodio
+
+priv struct Filters {
+    search: bool = false,
+    genre: bool = false,
+    skip: bool = false,
+    required: Vec<str> = [],
+    genres: Vec<str> = [],
+}
+
+/// Read both SDK descriptors and the legacy string lists for the picker and request planner.
+priv fn filters(cat: std.json.Cursor) -> Filters fails { std.json.Bad } {
+    let result = Filters {}
+    let extras = cat.opt_field("extra")?
+    if extras.is_none() { extras = cat.opt_field("extraSupported")? }
+    if cat.opt_field("extraRequired")? is .Some(required) {
+        result.required = required.decode<Vec<str>>()?
+    }
+    let .Some(list) = extras else { return move result }
+    let entries = list
+    loop {
+        let .Some(e) = entries.next_elem()? else { break }
+        let short = e.kind()? == .Str
+        let name = if short { e.as_str()? } else { e.field("name")?.as_str()? }
+        if !short && e.bool_or("isRequired", false)? { result.required.push(name.clone()) }
+        if name == "search" { result.search = true }
+        if name == "skip" { result.skip = true }
+        if name == "genre" {
+            result.genre = true
+            if !short {
+                if e.opt_field("options")? is .Some(options) { result.genres = options.decode<Vec<str>>()? }
+            }
+        }
+    }
+    move result
+}
+
+priv fn permits(f: Filters, search: bool, genre: bool, skip: bool) -> bool {
+    if (search && !f.search) || (genre && !f.genre) || (skip && !f.skip) { return false }
+    for name in f.required {
+        if !((name == "search" && search) || (name == "genre" && genre) || (name == "skip" && skip)) {
+            return false
+        }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Catalog {
+    @std.Json(rename: "type") kind: str,
+    id: str,
+    name: Option<str>,
+    genres: Vec<str>,
+    @std.Json(rename: "genreRequired") genre_required: bool,
+    browsable: bool,
+    searchable: bool,
+    paged: bool,
+}
+
+@derive(std.Json)
+priv struct Manifest {
+    id: str,
+    name: str,
+    configure: bool,
+    catalogs: Vec<Catalog>,
+}
+
+priv fn manifest_info(data: [u8]) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { return "" }
+    let id = root.field("id")?.as_str()?
+    let name = root.field("name")?.as_str()?
+    if id.is_empty() || name.is_empty() || id.len() > 256 || name.len() > 256 || root.str_or("version", "")?.is_empty() { return "" }
+    let resources = root.field("resources")?
+    let found = false
+    loop {
+        let .Some(entry) = resources.next_elem()? else { break }
+        let resource = if entry.kind()? == .Str { entry.as_str()? } else { entry.field("name")?.as_str()? }
+        if resource.is_empty() { return "" }
+        found = true
+    }
+    if !found { return "" }
+    let configure = false
+    if root.opt_field("behaviorHints")? is .Some(hints) { configure = hints.bool_or("configurationRequired", false)? }
+    let catalogs: Vec<Catalog> = []
+    if root.opt_field("catalogs")? is .Some(list) {
+        let entries = list
+        loop {
+            let .Some(cat) = entries.next_elem()? else { break }
+            if catalogs.len() >= 500 { return "" }
+            let f = filters(cat)?
+            let browsable = permits(f, false, !f.genres.is_empty(), false)
+            let searchable = permits(f, true, false, false)
+            catalogs.push(Catalog {
+                kind: cat.field("type")?.as_str()?,
+                id: cat.field("id")?.as_str()?,
+                name: cat.opt_str("name")?,
+                genre_required: f.required.contains("genre"),
+                browsable, searchable, paged: f.skip, genres: move f.genres,
+            })
+        }
+    }
+    if !docs.at_end() { return "" }
+    std.json.encode(Manifest { id: move id, name: move name, configure, catalogs: move catalogs })
+}
+
+@export("bloodio_manifest")
+pub fn manifest(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() > 524288 { return 0 }
+    let info = manifest_info(data) ?? ""
+    if info.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, info) }
+    info.len()
+}
+
+test "browsing and search follow the same required extras as the wire requests" {
+    let data = r#"{"id":"a","version":"1","name":"A","resources":["catalog",{"name":"meta"}],"catalogs":[{"type":"movie","id":"year","extra":[{"name":"genre","isRequired":true,"options":["2026"]},{"name":"skip"}]},{"type":"series","id":"top","extraSupported":["search","skip"],"extraRequired":["search"]},{"type":"series","id":"calendar","extra":[{"name":"calendarVideosIds","isRequired":true}]}]}"#
+    let m = std.json.decode<Manifest>(manifest_info(data)?)?
+    assert m.catalogs.len() == 3
+    assert m.catalogs[0].browsable && m.catalogs[0].genre_required && m.catalogs[0].paged
+    assert !m.catalogs[0].searchable
+    assert !m.catalogs[1].browsable && m.catalogs[1].searchable
+    assert !m.catalogs[2].browsable && !m.catalogs[2].searchable
+    assert plan(data, r#"{"resource":"catalog","type":"movie","id":"year"}"#)? == ""
+    assert plan(data, r#"{"resource":"catalog","type":"movie","id":"year","genre":"2026","skip":"50"}"#)? == "catalog/movie/year/genre=2026&skip=50.json"
+    assert plan(data, r#"{"resource":"catalog","type":"series","id":"top","search":"A B"}"#)? == "catalog/series/top/search=A%20B.json"
+}

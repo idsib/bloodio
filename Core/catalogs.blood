@@ -1,0 +1,80 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct Card.Hints {
+    @std.Json(rename: "defaultVideoId") default_id: Option<str> = .None,
+}
+
+/// Keep fields used by the grid and the detail fallback, including inline episodes and streams.
+@derive(std.Json)
+priv struct Card {
+    id: str,
+    @std.Json(rename: "type") kind: str,
+    name: str,
+    poster: Option<str> = .None,
+    @std.Json(rename: "releaseInfo") release: Option<str> = .None,
+    description: Option<str> = .None,
+    runtime: Option<str> = .None,
+    genres: Option<Vec<str>> = .None,
+    @std.Json(raw: true) videos: str = "null",
+    @std.Json(rename: "behaviorHints") hints: Option<Card.Hints> = .None,
+}
+
+@derive(std.Json)
+priv struct Page {
+    items: Vec<Card>,
+    received: u64,
+    @std.Json(rename: "nextSkip") next_skip: Option<u64>,
+}
+
+priv fn page(data: [u8], skip: u64) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { return "" }
+    let rows = root.opt_field("metas")? ?? root.field("metasDetailed")?
+    let more = root.bool_or("hasMore", true)?
+    let items: Vec<Card> = []
+    let received = 0u64
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        // The provider offset counts all rows, even rejected or repeated titles.
+        received += 1
+        if received > 10000 { return "" }
+        let .Ok(card) = try row.decode<Card>() else { continue }
+        if card.id.is_empty() || card.kind.is_empty() || card.name.is_empty() { continue }
+        if !card.videos.starts_with("[") { card.videos = "null" }
+        items.push(move card)
+    }
+    if !docs.at_end() || (received > 0 && items.is_empty()) || skip > std.u64.MAX - received { return "" }
+    let next: Option<u64> = if more && received > 0 { .Some(skip + received) } else { .None }
+    std.json.encode(Page { items: move items, received, next_skip: next })
+}
+
+@export("bloodio_catalog")
+pub fn catalog(data: [u8], skip: u64, mut out: [u8]) -> u64 {
+    if data.len() > 6291456 { return 0 }
+    let result = page(data, skip) ?? ""
+    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
+    result.len()
+}
+
+test "page offsets count rejected and duplicate rows, and preserve inline episodes" {
+    let data = r#"{"metas":[null,{"type":"series","id":"tt1","name":"A","videos":[{"id":"s1"}]},{"type":"series","id":"tt1","name":"A"},{"name":"partial"}]}"#
+    let first = std.json.decode<Page>(page(data, 50)?)?
+    assert first.received == 4
+    assert first.next_skip == .Some(54)
+    assert first.items[0].videos == r#"[{"id":"s1"}]"#
+    let last = std.json.decode<Page>(page(r#"{"metasDetailed":[{"id":"tt2","type":"movie","name":"Café"}],"hasMore":false}"#, 54)?)?
+    assert last.items[0].name == "Café"
+    assert last.next_skip.is_none()
+    let empty = std.json.decode<Page>(page(r#"{"metas":[],"hasMore":true}"#, 0)?)?
+    assert empty.items.is_empty() && empty.next_skip.is_none()
+}
+
+test "malformed catalogs cannot masquerade as an empty page or overrun the output" {
+    let out: [u8; 1] = [42]
+    for data in ["{}", r#"{"error":"offline"}"#, r#"{"metas":[null,{}]}"#, r#"{"metas":[]}{}"#, r#"{"metas":{},"hasMore":false}"#] {
+        assert catalog(data, 0, mut out) == 0
+    }
+    assert catalog(r#"{"metas":[]}"#, 0, mut out) > out.len()
+    assert out[0] == 42
+}

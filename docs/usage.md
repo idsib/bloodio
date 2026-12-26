@@ -13,11 +13,26 @@ or choose **Add addon** and paste a provider's complete manifest link. Use
 link uses the same path over HTTPS. Configure providers that need accounts
 on their own websites before installing them.
 
-Choose a catalog and, if offered, a genre. **Load more** requests another
-page from a provider that advertises pagination. Press ⌘F, type a title and
-press Return to query searchable catalogs. Select a result, choose an
-episode if available, then a source. Press ⌘[ to return. A metadata provider
-alone does not supply playback rights or a stream.
+## Browse and search
+
+1. Use the catalog menu to switch between **Movie** and **Series**. Cinemeta
+   offers **Popular** and **Featured** with genre filters. **New** uses a
+   year instead and starts with the first year offered by the provider.
+2. **Load more** appends the next page without moving your place. If that
+   request fails, the current titles stay visible. Click **Load more** again
+   to retry. **Refresh** starts over at the first page. The grid holds up
+   to 2,000 titles and stops when the provider runs out of new results.
+3. Press ⌘F, enter a title and press Return. Search covers installed
+   searchable catalogs across movies and series. **Clear** returns to the
+   selected catalog and filter. “No titles found” means the search returned
+   no matches. A request failure shows an error instead.
+4. Select a result, choose an episode if available, then a source. Press
+   ⌘[ to return. Cinemeta supplies metadata. Playback requires a compatible
+   source and permission to watch it.
+
+If a first page fails, check your connection and click **Refresh**.
+Bloodio blocks unexpected redirects. Report a repeatable error with the
+provider name and HTTP status if available. Omit private links and searches.
 
 The app supports up to 16 installations. If one fails to load, use
 **Addons → Reload** to try again, or **Remove** to forget its configuration.
@@ -52,6 +67,9 @@ deletes its saved link. Ad-hoc builds can trigger Keychain prompts after
 upgrades. Keep a separate copy of the provider's setup instructions.
 
 Bloodio maintains an in-memory poster cache. It sends no player events or
-library updates to addons. macOS, the browser, providers and media hosts
+library updates to addons. Cinemeta can redirect public catalog pages to
+`cinemeta-catalogs.strem.io` and small posters to `live.metahub.space`.
+These hosts can see your IP address and the requested page or poster.
+macOS, the browser, providers and media hosts
 have their own network and history policies. Never share configured links
 or media addresses in screenshots or diagnostics.

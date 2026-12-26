@@ -1,12 +1,13 @@
 import Foundation
 
 enum ClientError: LocalizedError {
-    case url, manifest, configure, unsupported, response, limit, unavailable, captions, storage
+    case url, redirect, manifest, configure, unsupported, response, limit, unavailable, captions, storage
     case status(Int)
 
     var errorDescription: String? {
         switch self {
         case .url: return "Use a public HTTPS address without embedded credentials."
+        case .redirect: return "The provider redirected to an untrusted address."
         case .manifest: return "This address did not return a valid addon manifest."
         case .configure: return "Configure this addon on its website, then paste the configured manifest link."
         case .unsupported: return "No installed addon supports this request."
@@ -46,37 +47,32 @@ enum Address {
         else { throw ClientError.manifest }
         return url
     }
+
+    static func allowsRedirect(from source: URL, to target: URL) -> Bool {
+        guard publicURL(source.absoluteString) != nil, publicURL(target.absoluteString) != nil,
+            source.port == target.port
+        else { return false }
+        return source.host == target.host || Engine.redirect(from: source, to: target)
+    }
 }
 
 struct Catalog: Decodable {
-    struct Extra: Decodable {
-        let name: String
-        let options: [String]?
-        let isRequired: Bool?
-    }
     let type: String
     let id: String
     let name: String?
-    let extra: [Extra]?
-    let extraSupported: [String]?
-    let extraRequired: [String]?
-
-    var genres: [String] { extra?.first { $0.name == "genre" }?.options ?? [] }
-    var required: [String] { extra?.filter { $0.isRequired == true }.map(\.name) ?? extraRequired ?? [] }
-    var browsable: Bool { required.allSatisfy { $0 == "genre" && !genres.isEmpty } }
-    func accepts(_ name: String) -> Bool {
-        extra?.contains { $0.name == name } ?? extraSupported?.contains(name) ?? false
-    }
+    let genres: [String]
+    let genreRequired: Bool
+    let browsable: Bool
+    let searchable: Bool
+    let paged: Bool
 }
 
 struct Addon {
-    private struct Manifest: Decodable {
-        struct Hints: Decodable { let configurationRequired: Bool? }
+    struct Manifest: Decodable {
         let id: String
-        let version: String
         let name: String
-        let catalogs: [Catalog]?
-        let behaviorHints: Hints?
+        let catalogs: [Catalog]
+        let configure: Bool
     }
 
     static let cinemeta = "https://v3-cinemeta.strem.io/manifest.json"
@@ -88,20 +84,13 @@ struct Addon {
     let catalogs: [Catalog]
 
     init(url: URL, data: Data) throws {
-        guard data.count <= 524288, let model = try? JSONDecoder().decode(Manifest.self, from: data),
-            !model.id.isEmpty, !model.name.isEmpty, !model.version.isEmpty,
-            model.id.utf8.count <= 256, model.name.utf8.count <= 256,
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let resources = json["resources"] as? [Any], !resources.isEmpty,
-            resources.allSatisfy({ $0 is String || ($0 as? [String: Any])?["name"] is String }),
-            (model.catalogs?.count ?? 0) <= 500
-        else { throw ClientError.manifest }
-        guard model.behaviorHints?.configurationRequired != true else { throw ClientError.configure }
+        guard let model = Engine.manifest(data) else { throw ClientError.manifest }
+        guard !model.configure else { throw ClientError.configure }
         self.url = url
         self.data = data
         id = model.id
         name = model.name
-        catalogs = model.catalogs ?? []
+        catalogs = model.catalogs
     }
 
     func endpoint(_ resource: String, _ type: String, _ id: String, extras: [String: String] = [:]) -> URL? {
@@ -202,11 +191,9 @@ struct Subtitle: Decodable {
 }
 
 struct CatalogResult: Decodable {
-    let metas: [Entry<Media>]?
-    let metasDetailed: [Entry<Media>]?
-    var items: [Media] {
-        (metas ?? metasDetailed ?? []).compactMap(\.value).filter { !$0.id.isEmpty && !$0.name.isEmpty }
-    }
+    let items: [Media]
+    let received: Int
+    let nextSkip: Int?
 }
 struct MetaResult: Decodable { let meta: Media }
 struct StreamResult: Decodable { let streams: [Entry<Stream>] }

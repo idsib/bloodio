@@ -5,6 +5,16 @@ defines percent-encoded resource paths and query-style extras inside a path
 segment. We follow those conventions, including episode video IDs, search
 and subtitle hints, and test them against fixtures and public addons.
 
+Cinemeta 3.0.14 returns HTTP 307 for ordinary movie and series catalogs
+while search can return HTTP 200 directly. The original host restriction
+blocked browsing even though search passed. For requests from
+`v3-cinemeta.strem.io`, Blood accepts the corresponding path on
+`cinemeta-catalogs.strem.io` prefixed by its own catalog ID (`top`, `year`
+or `imdbRating`). It checks the media type, genre and numeric offset.
+For `images.metahub.space`, only a matching small IMDb poster path on
+`live.metahub.space` may cross hosts. Both rules match public HTTPS URLs
+in full. Other cross-host redirects fail closed.
+
 The full Rust crate also includes accounts, a library, events, models,
 notifications, runtime and platform environment contracts. Bloodio needs
 the addon protocol and native playback. A focused implementation keeps
