@@ -62,7 +62,8 @@ priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.
         let accepts_search = false
         let accepts_genre = false
         let accepts_skip = false
-        let extras = cat.opt_field("extra")? ?? cat.opt_field("extraSupported")?
+        let extras = cat.opt_field("extra")?
+        if extras.is_none() { extras = cat.opt_field("extraSupported")? }
         if extras is .Some(list) {
             let entries = list
             loop {

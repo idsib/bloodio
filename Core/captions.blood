@@ -13,7 +13,7 @@ priv fn timestamp(raw: str) -> u64 {
     let trimmed = raw.trim()
     let limit = trimmed.find(" ") ?? trimmed.len()
     if limit < 9 || limit > 13 { return bad }
-    let parts = trimmed[0..limit].replace(",", ".").split(":")
+    let parts = trimmed[0..limit].clone().replace(",", ".").split(":")
     let n = parts.len()
     if n != 2 && n != 3 { return bad }
     let hour = if n == 3 { std.num.parse_u64(parts[0]) ?? bad } else { 0u64 }
