@@ -7,4 +7,4 @@
 - Established the independent macOS project, upstream attribution, security
   reporting policy and branch conventions.
 - Added a checksum-pinned Blood compiler bootstrap and native compiler
-  checks for both Mac architectures.
+  checks for both Mac architectures. Each CPU seals its own standard library.

@@ -12,9 +12,16 @@ stages an isolated workspace from the upstream sources, builds a compiler
 and matching standard library, then cross-compiles the Intel compiler.
 The [toolchain workflow](../../.github/workflows/toolchain.yml) also runs
 a new project on each native CPU. Intel developers can unpack the
-`blood-x86_64.tgz` from the `blood-macos` artifact of a verified run into
-`.build/toolchain/`. Check its SHA-256 against the archive step log. Keep
-`blood` and `std-store` together. These compilers are development tools
+`blood-x86_64.tgz` from the `blood-x86_64` artifact of a verified run into
+`.build/toolchain/`. Apple Silicon uses `blood-arm64` in the same way.
+Check the archive SHA-256 against the native verification step log.
+
+The sealed standard library is CPU-specific. When building manually, copy
+`blood-x86_64` (renamed `blood`), `LICENSE` and `REVISION` into a fresh
+`.build/toolchain/` on the Intel Mac. Run `bash scripts/bootstrap-blood.sh
+--native-store` there. An arm64 `std-store` causes the Intel compiler to
+reject the sysroot. Keep the native `blood` and `std-store` together.
+These compilers are development tools
 and must never be embedded in the application.
 
 Use the C ABI shared-library output for both CPUs. Intel currently lacks
