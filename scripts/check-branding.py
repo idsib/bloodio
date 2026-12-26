@@ -8,6 +8,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 root = Path(__file__).resolve().parents[1] / "assets" / "branding"
+if not __debug__:
+    raise SystemExit("Run with assertions enabled.")
 sizes = {"symbol": (1024, 1024), "wordmark": (2664, 400), "logo": (2466, 444),
          "app-icon": (1024, 1024), "avatar": (512, 512), "github": (1280, 640),
          "installer": (1280, 792)}
@@ -38,6 +40,8 @@ def contours(name):
 symbol = contours("symbol")
 wordmark = contours("wordmark")
 assert len(symbol) == len(wordmark) == 1
+assert symbol[0].count("M") == 4  # fruit, socket, cut and drop
+assert wordmark[0].count("M") == 13  # seven letters, five counters and the dot
 for name, dimensions in sizes.items():
     check_png(root / f"{name}.png", dimensions)
     expected = wordmark if name == "wordmark" else symbol

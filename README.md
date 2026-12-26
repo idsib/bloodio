@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/github.png" width="800" alt="Bloodio — a bitten cherry beside the lowercase wordmark">
+  <img src="assets/branding/github.png" width="800" alt="Bloodio — a bitten cherry with one drop of juice beside the lowercase wordmark">
 </p>
 
 **Bloodio** brings native streaming to macOS on Apple Silicon and Intel. Built with
@@ -11,8 +11,8 @@ It is unaffiliated with Stremio or Anomaly. Users supply their own lawful source
 
 **Status:** in development. See the [roadmap](ROADMAP.md) and [contributing guide](CONTRIBUTING.md).
 
-The [visual identity](docs/branding.md) includes the original cherry and
-custom wordmark, app icon and installer artwork.
+The [visual identity](docs/branding.md) pairs an original cherry with a
+wide lowercase wordmark set in [Anton](docs/licenses/Anton.OFL).
 
 ## License
 
