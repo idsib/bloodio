@@ -1,6 +1,6 @@
 import Foundation
 
-private final class Fixture: URLProtocol {
+final class Fixture: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -9,9 +9,10 @@ private final class Fixture: URLProtocol {
         guard let url = request.url else { return }
         let body: String
         let status: Int
+        let configured = url.pathComponents.dropFirst().first == "token"
         switch url.pathComponents.dropFirst().first {
-        case "token":
-            switch url.pathComponents.dropFirst(2).first {
+        case "token", "manifest.json", "catalog", "meta", "stream", "subtitles":
+            switch url.pathComponents.dropFirst(configured ? 2 : 1).first {
             case "manifest.json":
                 body = """
                     {"id":"test","name":"Example","version":"1.0.0","types":["movie","series"],
@@ -21,7 +22,10 @@ private final class Fixture: URLProtocol {
             case "catalog":
                 body = #"{"metas":[null,{"type":"movie","id":"a","name":"Motion"},{"id":7}]}"#
             case "meta":
-                body = #"{"meta":{"type":"movie","id":"a","name":"Motion","videos":[{"id":"a:1","title":"One"}]}}"#
+                body = """
+                    {"meta":{"type":"movie","id":"a","name":"Motion",
+                    "videos":[{"id":"a:1","title":"One"},{"id":"a:2","title":"Two"}]}}
+                    """
             case "stream":
                 body = """
                     {"streams":[{"name":"HD","url":"https://video.example.org/1.mp4",

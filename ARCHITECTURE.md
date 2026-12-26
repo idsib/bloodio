@@ -24,3 +24,22 @@ compiler and [ADR 002](docs/adr/002-addons.md) for the protocol boundary.
 No addon code executes in the app. Each provider sees the queries and IDs
 sent to it. Manifest matching prevents a non-search catalog from receiving
 search text. Network peers are still a trust decision for the user.
+
+## Native interface and playback
+
+`Sources/App/main.swift` starts AppKit. `Browser` owns the current request
+and cancels it when navigation changes. Reusable collection items fetch
+thumbnails as they become visible. ImageIO decodes thumbnails up to 480
+pixels, with a 24 MiB cache cost limit. Poster input is capped at 5 MiB and
+36 megapixels. Custom installation links go in Keychain.
+
+`PlayerWindow` owns one `AVPlayer` and `AVPlayerView`. AVFoundation chooses
+the decoder and handles media networking. Cross-references between local
+and remote media are blocked. The URLSession redirect policy above applies
+to addon requests, posters and sidecars; AVFoundation handles its own media
+redirects and HLS segments. Host syntax validation cannot prevent a domain
+from resolving to a private address. Install trusted providers only.
+
+Blood parses sidecars. Native boundary callbacks and time-jump notifications
+update the caption overlay without a periodic polling timer. Closing the
+window cancels subtitle tasks, removes observers and detaches the player.

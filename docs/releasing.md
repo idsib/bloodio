@@ -1,0 +1,58 @@
+# Releasing Bloodio
+
+## Build and test
+
+Use a logged-in macOS 15+ session and Xcode command line tools. Install a
+[native Blood compiler](adr/001-blood.md) and run `bash scripts/package.sh`.
+The script checks Blood and the generated ABI, tests the native windows and
+playback, builds the app and creates `dist/Bloodio-macOS-$(uname -m).dmg`.
+The two pinned Python wheels are build tools for the Finder layout only.
+
+The image is compressed, mounted read-only and checked for the Applications
+link, window layout, artwork, volume icon, license files, app signature and
+CPU and deployment target of both binaries. The mounted executable must
+load the native library and display its welcome window. To repeat the
+mount test on the matching Mac, run:
+
+```sh
+.build/packaging/bin/python scripts/dmg.py --verify "dist/Bloodio-macOS-$(uname -m).dmg"
+```
+
+Only run that command on trusted builds: it launches the mounted app.
+
+## Signing
+
+By default the library and app have ad-hoc signatures. The disk image has
+no Developer ID signature or notarization. Disclose this prominently with
+the downloads. An ad-hoc signature checks integrity without establishing
+the developer's identity. Gatekeeper can block downloaded builds.
+
+For a Developer ID distribution, use a trusted Mac with a Developer ID
+Application identity and a `notarytool` Keychain profile. Set
+`BLOODIO_IDENTITY` and `BLOODIO_NOTARY_PROFILE` privately in that shell
+before running the package script. The build signs the library and app
+with hardened runtime and timestamps, signs the DMG, submits it to Apple
+and requires acceptance and a valid stapled ticket. Repeat the mount and
+Gatekeeper checks on each CPU after signing. Keep credentials and profile
+details out of the repository, logs, pull requests and untrusted builds.
+
+## Publish
+
+1. Review the changelog, version in `Resources/Info.plist`, user guide,
+   screenshots, raw measurements and known limitations on `develop`.
+2. Cut `release/<version>` and open a PR to `main`. Development checks use
+   the checksum-pinned Apple Silicon seed. The [installer workflow](../.github/workflows/package.yml)
+   builds both compilers from the pinned revision and tests the resulting
+   apps and images on their native CPUs. GitHub-hosted jobs are ad-hoc
+   only, have read-only permissions and never publish releases.
+3. Merge only after both native jobs pass. Check the `main` run and its
+   commit. Download the two `Bloodio-macOS-*` artifacts from that run.
+   In their common directory, combine `SHA256-arm64.txt` and
+   `SHA256-x86_64.txt` into `SHA256SUMS` and verify `shasum -a 256 -c SHA256SUMS`.
+   If signing locally, generate fresh checksums from the final stapled
+   images after the same tests. Never mix revisions or signing modes.
+4. Tag the tested `main` commit. Attach both images and `SHA256SUMS` to a
+   draft with the release notes, signing status, minimum OS, known gaps
+   and verification instructions. Mark alpha builds as prereleases.
+   Verify the uploaded files against the local hashes before publishing,
+   then check the public downloads and synchronize `develop`.
