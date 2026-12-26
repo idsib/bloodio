@@ -12,7 +12,8 @@ stages an isolated workspace from the upstream sources, builds a compiler
 and matching standard library, then cross-compiles the Intel compiler.
 The [toolchain workflow](../../.github/workflows/toolchain.yml) also runs
 a new project on each native CPU. Intel developers can unpack the
-`blood-x86_64.tgz` from a verified run into `.build/toolchain/`. Keep
+`blood-x86_64.tgz` from the `blood-macos` artifact of a verified run into
+`.build/toolchain/`. Check its SHA-256 against the archive step log. Keep
 `blood` and `std-store` together. These compilers are development tools
 and must never be embedded in the application.
 
