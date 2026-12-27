@@ -26,9 +26,15 @@ on their own websites before installing them.
    searchable catalogs across movies and series. **Clear** returns to the
    selected catalog and filter. “No titles found” means the search returned
    no matches. A request failure shows an error instead.
-4. Select a result, choose an episode if available, then a source. Press
-   ⌘[ to return. Cinemeta supplies metadata. Playback requires a compatible
-   source and permission to watch it.
+4. Open a title for its poster, synopsis, runtime, genres, IMDb score and
+   credits when available. Choose a season, then an episode to see its
+   release date, summary and available sources. Specials follow numbered
+   seasons. Selecting another episode cancels the previous lookup.
+5. Choose a source and **Play**. A trailer is separate from the title.
+   Bloodio asks before opening an external site. Use **Retry details** or
+   **Retry streams** after a provider failure. Press ⌘[ to return.
+   Cinemeta supplies metadata. Playback requires a compatible source and
+   permission to watch it.
 
 If a first page fails, check your connection and click **Refresh**.
 Bloodio blocks unexpected redirects. Report a repeatable error with the
@@ -43,12 +49,16 @@ the filename, size and video hash supplied by a stream provider.
 ## Playback
 
 Use ⌘O to open a local file or ⌘L to paste a direct HTTPS media link.
-AVKit provides transport controls, full screen and picture in picture.
+AVKit provides floating controls, a scrubber and picture in picture.
+With the video focused, press Space to play or pause and ←/→ to move
+ten seconds within the available range. Use ⌃⌘F for full screen.
+For live HLS the server determines how far back you can seek.
 Available containers, codecs, hardware acceleration and HDR depend on
 macOS and the Mac's hardware. H.264 MP4 is a useful starting point.
 An HTTPS HLS playlist also needs compatible tracks and accessible segments.
 
-Use the player window's **Subtitles off** menu to select a provider track
+The **Audio** menu appears for alternate audio tracks. Use the player
+window's **Subtitles off** menu to select an embedded or provider track,
 or **Open subtitle file** for a UTF-8 `.srt` or `.vtt` sidecar up to 2 MiB.
 External text is rendered in the player overlay. Rich formatting, subtitle
 archives and sidecar overlays in picture in picture are unsupported.
@@ -59,9 +69,24 @@ IPFS, archive, legacy JSON-RPC, DRM and insecure HTTP transports are outside
 the initial release. When a provider has no compatible source, try another
 provider or open a supported file.
 
+### Optional mpv
+
+The built-in player is the default. Choose **Player…** or **Bloodio →
+Default Player…**, select **mpv**, then **Save**. Bloodio checks for the
+registered `io.mpv` application, `mpv.app` in Applications or your own
+Applications folder, and the standard Homebrew and MacPorts locations.
+Reopen the dialog after installing mpv. Bloodio does not bundle it.
+
+The preference applies to files, direct streams and compatible addon
+sources. The external process receives the selected address, including any
+access parameters, over a private pipe. Only select a trusted installation.
+mpv manages its own tracks, controls, media requests and redirects. Bloodio's
+subtitle discovery and sidecar overlay stay in the built-in player. If mpv
+is missing or reports a playback error, you can retry in Bloodio.
+
 ## Local data
 
-The app saves public presets and addon names and hosts in preferences.
+The app saves the default player, public presets and addon names and hosts in preferences.
 It stores custom manifest links in macOS Keychain. Removing an addon
 deletes its saved link. Ad-hoc builds can trigger Keychain prompts after
 upgrades. Keep a separate copy of the provider's setup instructions.

@@ -1,0 +1,9 @@
+{"cpuMS":56.88622,"elapsedMS":0.011422991519793868,"footprintBytes":3735552,"idleWakeups":0,"residentBytes":14196736,"stage":"baseline","titles":0,"visiblePosters":0}
+{"cpuMS":148.42268,"elapsedMS":1130.3678739932366,"footprintBytes":13410304,"idleWakeups":6,"residentBytes":32378880,"stage":"welcome","titles":0,"visiblePosters":0}
+{"cpuMS":337.079022,"elapsedMS":1563.0587699997704,"footprintBytes":22564864,"idleWakeups":8,"residentBytes":44773376,"stage":"movies","titles":50,"visiblePosters":1}
+{"cpuMS":438.99011,"elapsedMS":1711.1636420013383,"footprintBytes":30715904,"idleWakeups":10,"residentBytes":57982976,"stage":"movies-appended","titles":100,"visiblePosters":10}
+{"cpuMS":569.754486,"elapsedMS":1850.2284470014274,"footprintBytes":40525824,"idleWakeups":11,"residentBytes":69111808,"stage":"series","titles":50,"visiblePosters":1}
+{"cpuMS":631.000242,"elapsedMS":3975.06153897848,"footprintBytes":44376064,"idleWakeups":14,"residentBytes":77807616,"stage":"series-settled","titles":50,"visiblePosters":10}
+{"cpuMS":853.968999,"elapsedMS":4384.801909996895,"footprintBytes":47280128,"idleWakeups":16,"mediaSeconds":0.104605896,"residentBytes":84295680,"stage":"playing","titles":50,"visiblePosters":10}
+{"cpuMS":1011.695627,"elapsedMS":10418.333765002899,"footprintBytes":46800896,"idleWakeups":152,"mediaSeconds":6.138137176,"residentBytes":83816448,"stage":"playing-6s","titles":50,"visiblePosters":10}
+{"cpuMS":1051.869832,"elapsedMS":11514.158545003738,"footprintBytes":46985216,"idleWakeups":152,"residentBytes":84017152,"stage":"closed","titles":50,"visiblePosters":10}

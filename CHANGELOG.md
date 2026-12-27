@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.0 — 2026-12-26
+## 0.1.0 — 2026-12-27
+
+### Added
+
+- Season and episode menus, release dates, overviews, ratings, credits,
+  trailer links, inline streams and per-episode source selection.
+- Alternate audio and embedded caption menus, keyboard pause and seek,
+  full screen and sidecar synchronization across HLS seeks.
+- Optional mpv detection and a saved default player for files and direct
+  streams. A single-entry playlist goes through stdin.
+- Tests with generated HLS fragments and two silent AAC tracks, plus a
+  [browsing and playback benchmark](Benchmarks/README.md).
 
 ### Fixed
 
@@ -16,7 +27,10 @@
 ### Changed
 
 - Moved manifest validation, catalog capabilities, page decoding and
-  redirect rules into the Blood core. AppKit inserts new cards in place.
+  redirect rules into the Blood core, alongside metadata, stream and
+  episode handling. AppKit inserts new cards in place.
+- Updated the cherry, wordmark, icons, app controls and DMG artwork to
+  `#DC1F3A`. Preserved the geometry and transparent README logo.
 - Added live Cinemeta browsing, filters, search, metadata, poster rendering
   and recovery tests to both native installer jobs.
 - Updated the app to build 2. Apps and libraries are ad-hoc signed. The DMGs

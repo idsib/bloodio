@@ -41,11 +41,19 @@ static example addon. It checks live movie and series pages, metadata,
 poster images, search, pagination, retry and native rendering. It retrieves
 stream and subtitle descriptors without playing remote media. The offline suite
 generates a short silent H.264 clip, checks playback and exercises AppKit
-with synthetic provider responses and isolated preferences. Run in a
+with synthetic provider responses and isolated preferences. It also serves
+generated HLS fragments and WebVTT on loopback, switches two silent AAC
+tracks and verifies sidecars after seeking. Add `--fullscreen` for actual
+full-screen transitions and `--mpv` to decode a generated clip in the
+detected mpv installation. Run in a
 logged-in macOS session. `bash scripts/test.sh --screenshots` also captures
 the fresh welcome window in `.build/welcome.png`. With `--live --screenshots`
 the test also captures `.build/movie.png` and `.build/series.png` locally.
 Keep provider artwork out of commits.
+
+After building the tests, `bash scripts/benchmark.sh` writes resource
+samples as JSON lines. It contacts Cinemeta. See the
+[benchmark notes](Benchmarks/README.md) for what the samples cover.
 
 Run `bash scripts/app.sh` for an optimized application. After the tests
 pass, `bash scripts/app.sh --tested-core` can reuse the tested library and

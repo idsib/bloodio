@@ -8,6 +8,10 @@ The script checks Blood and the generated ABI, tests the native windows and
 playback, verifies live Cinemeta browsing, builds the app and creates
 `dist/Bloodio-macOS-$(uname -m).dmg`. Repeat provider failures after
 diagnosing the cause. A release needs successful live tests on both CPUs.
+Each native job also records `workload-<arch>.jsonl` for the live catalog
+and generated 1080p playback test. Keep these separate from the DMG assets.
+Use `bash scripts/package.sh --live --mpv --fullscreen` on a Mac with mpv
+and a desktop session to exercise external playback and full-screen transitions.
 The two pinned Python wheels are build tools for the Finder layout only.
 
 The image is compressed, mounted read-only and checked for the Applications
