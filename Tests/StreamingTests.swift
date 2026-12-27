@@ -73,8 +73,19 @@ private func serve(_ fragments: [Data]) throws -> NWListener {
     try await waitFor("Loopback HLS server") { (server.port?.rawValue ?? 0) > 0 }
     let url = URL(string: "http://127.0.0.1:\(server.port!.rawValue)/master.m3u8")!
     precondition((try? Playback.item(url)) == nil)
+    let suite = "io.github.idsib.bloodio.hls." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(false, forKey: LanguagePreferences.forcedKey)
+    defaults.set("en", forKey: LanguagePreferences.subtitleKey)
+    let library = try Library(addons: [SubtitleFixture.provider("fast")], client: SubtitleFixture.client())
+    let context = PlaybackContext(
+        library: library, type: "series", videoID: "show:1", season: 1, episode: 1,
+        original: nil, hints: ["videoHash": "fixture"])
+    SubtitleFixture.requests.withLock { $0.removeAll() }
     let item = AVPlayerItem(url: url)
-    let controller = PlayerWindow(item: item, name: "Streaming fixture")
+    let controller = PlayerWindow(
+        item: item, name: "Streaming fixture", options: PlayerOptions(defaults), context: context)
     defer { controller.close() }
     let root = NSApp.windows.first { $0.title == "Streaming fixture" }!.contentView!
     let surface = views(root).compactMap { $0 as? AVPlayerView }.first!
@@ -86,7 +97,17 @@ private func serve(_ fragments: [Data]) throws -> NWListener {
     }
     let menu = views(root).compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.contains("Subtitles off") }!
     let group = try await item.asset.loadMediaSelectionGroup(for: .legible)!
-    menu.selectItem(at: 2)
+    try await waitFor("Automatic embedded HLS captions alongside provider results") {
+        item.currentMediaSelection.selectedMediaOption(in: group) != nil
+            && menu.titleOfSelectedItem?.hasPrefix("Embedded") == true
+            && menu.itemTitles.contains { $0.hasPrefix("Spanish (fast)") }
+    }
+    menu.selectItem(at: menu.itemTitles.firstIndex { $0.hasPrefix("Spanish (fast)") }!)
+    menu.sendAction(menu.action, to: menu.target)
+    try await waitFor("Provider sidecar replaces automatic captions") {
+        item.currentMediaSelection.selectedMediaOption(in: group) == nil && caption("Manual caption")
+    }
+    menu.selectItem(at: menu.itemTitles.firstIndex { $0.hasPrefix("Embedded") }!)
     menu.sendAction(menu.action, to: menu.target)
     try await waitFor("Enable embedded HLS subtitles") {
         item.currentMediaSelection.selectedMediaOption(in: group) != nil
@@ -123,5 +144,17 @@ private func serve(_ fragments: [Data]) throws -> NWListener {
     menu.selectItem(at: 0)
     menu.sendAction(menu.action, to: menu.target)
     precondition(!caption("After the jump"))
+    let requests = SubtitleFixture.requests.withLock { $0 }
+    precondition(requests.count == 2 && requests.last == "GET/es.srt")
+    defaults.set(true, forKey: "disableSubtitleSearch")
+    let offlineItem = AVPlayerItem(url: url)
+    let offline = PlayerWindow(
+        item: offlineItem, name: "Local tracks only", options: PlayerOptions(defaults), context: context)
+    defer { offline.close() }
+    let embedded = try await offlineItem.asset.loadMediaSelectionGroup(for: .legible)!
+    try await waitFor("Embedded selection with discovery disabled", timeout: 20) {
+        offlineItem.currentMediaSelection.selectedMediaOption(in: embedded) != nil
+    }
+    precondition(SubtitleFixture.requests.withLock { $0 } == requests)
     print("HLS: loopback playback, embedded WebVTT selection and seek across generated fragments passed")
 }

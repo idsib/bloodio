@@ -72,7 +72,7 @@ jobs:
           xcrun swiftc --version
           bash scripts/package.sh --live
           cd dist
-          shasum -a 256 "Bloodio-macOS-$ARCH.dmg" > "SHA256-$ARCH.txt"
+          shasum -a 256 "Bloodio-macOS-$ARCH.dmg" "Bloodio-macOS-$ARCH.zip" > "SHA256-$ARCH.txt"
           shasum -a 256 -c "SHA256-$ARCH.txt"
       - name: Measure catalog browsing and 1080p playback
         if: inputs.installers
@@ -89,6 +89,7 @@ jobs:
           name: Bloodio-macOS-${{ inputs.arch }}
           path: |
             dist/Bloodio-macOS-${{ inputs.arch }}.dmg
+            dist/Bloodio-macOS-${{ inputs.arch }}.zip
             dist/SHA256-${{ inputs.arch }}.txt
           compression-level: 0
           if-no-files-found: error

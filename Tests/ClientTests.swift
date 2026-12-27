@@ -142,7 +142,7 @@ func testClient() async throws {
     let hints = streams[0].subtitleHints
     precondition(hints["videoSize"] == "110" && hints["filename"] == "A & B.mp4")
     let subs = try await library.subtitles(type: "movie", id: detail.id, hints: hints)
-    precondition(subs.first?.lang == "eng")
+    precondition(subs.first?.language == "en" && subs.first?.provider == addon.name)
     do {
         _ = try await client.fetch(URL(string: "https://example.org/large")!, limit: 256)
         preconditionFailure("oversized body accepted")
@@ -158,6 +158,7 @@ func testPublicAddons() async throws {
     let client = Client.shared
     async let cinema = client.load(Address.manifest(Addon.cinemeta))
     async let subtitles = client.load(Address.manifest(Addon.openSubtitles))
+    async let anime = client.load(Address.manifest(Addon.kitsu))
     async let demo = client.load(
         Address.manifest("https://stremio.github.io/stremio-static-addon-example/manifest.json"))
     let library = try await Library(addons: [cinema, subtitles, demo])
@@ -171,6 +172,16 @@ func testPublicAddons() async throws {
     let streams = try await library.streams(type: movie.type, id: movie.id)
     let subs = try await library.subtitles(type: "movie", id: "tt1254207", hints: [:])
     precondition(movie.name == "Big Buck Bunny" && !streams.isEmpty && !subs.isEmpty)
+    let captions = try await Playback.captions(at: subs[0].url, client: client)
+    precondition(!captions.isEmpty)
+    let kitsu = try await anime
+    guard let feed = Feed.all([("kitsu", kitsu)]).first(where: { $0.kind == "Anime" }),
+        let url = feed.endpoint(),
+        let card = try await client.catalog(at: url).items.first(where: { $0.type == "series" }), card.anime == true
+    else { throw ClientError.response }
+    let metadata = try await Library(addons: [kitsu]).details(card, provider: kitsu)
+    precondition(metadata.item.id == card.id && metadata.item.videos != nil)
+    print("Live: OpenSubtitles timed text and Anime Kitsu catalog and metadata passed")
     print(
         "Live: \(items.count) search results, \(movie.name), \(streams.count) stream descriptor(s), \(subs.count) subtitle descriptor(s)"
     )

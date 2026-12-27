@@ -41,7 +41,9 @@ priv fn source(row: std.json.Cursor) -> Source fails { std.json.Bad } {
     if s.youtube is .Some(id) {
         if s.external.is_none() { s.external = video_link(id) }
     }
-    if !s.subtitles.starts_with("[") { s.subtitles = "null" }
+    s.subtitles = if s.subtitles.starts_with("[") {
+        std.json.encode(subtitle_rows(row.field("subtitles")?) ?? [])
+    } else { "null" }
     move s
 }
 

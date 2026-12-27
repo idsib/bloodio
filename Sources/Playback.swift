@@ -1,13 +1,40 @@
 import AVFoundation
 import Foundation
 
+struct PlayerOptions {
+    let seek: Int
+    let buffer: Int
+    let bitrate: Int
+    let caption: Int
+    let pauseWhenMinimized: Bool
+    let discoverSubtitles: Bool
+    let languages: LanguagePreferences
+
+    init(_ defaults: UserDefaults? = nil) {
+        func value(_ key: String, _ choices: [Int], _ fallback: Int) -> Int {
+            guard let n = defaults?.integer(forKey: key), choices.contains(n) else { return fallback }
+            return n
+        }
+        seek = value("seekSeconds", [5, 10, 15, 30], 10)
+        buffer = value("bufferSeconds", [3, 6, 12, 24], 6)
+        bitrate = value("megabits", [0, 3, 6, 12, 25], 0)
+        caption = value("captionSize", [18, 22, 26, 32], 22)
+        pauseWhenMinimized = defaults?.bool(forKey: "pauseWhenMinimized") == true
+        discoverSubtitles = defaults?.bool(forKey: "disableSubtitleSearch") != true
+        languages = LanguagePreferences(defaults)
+    }
+}
+
 enum Playback {
-    static func item(_ url: URL) throws -> AVPlayerItem {
+    static func item(_ url: URL, options: PlayerOptions = PlayerOptions()) throws -> AVPlayerItem {
         guard url.isFileURL || Address.publicURL(url.absoluteString) != nil else { throw ClientError.url }
         let restrictions: AVAssetReferenceRestrictions = [.forbidLocalReferenceToRemote, .forbidRemoteReferenceToLocal]
         let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: restrictions.rawValue])
         let item = AVPlayerItem(asset: asset)
-        if !url.isFileURL { item.preferredForwardBufferDuration = 6 }
+        if !url.isFileURL {
+            item.preferredForwardBufferDuration = Double(options.buffer)
+            item.preferredPeakBitRate = Double(options.bitrate) * 1_000_000
+        }
         return item
     }
 
@@ -24,14 +51,14 @@ enum Playback {
         player.seek(to: CMTime(value: target, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    static func captions(at url: URL) async throws -> [Cue] {
+    static func captions(at url: URL, client: Client = .shared) async throws -> [Cue] {
         let data: Data
         if url.isFileURL {
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }
             data = try file.read(upToCount: 2_097_153) ?? Data()
         } else {
-            data = try await Client.shared.fetch(url, limit: 2_097_152)
+            data = try await client.fetch(url, limit: 2_097_152)
         }
         guard data.count <= 2_097_152 else { throw ClientError.limit }
         let cues = Engine.captions(data)

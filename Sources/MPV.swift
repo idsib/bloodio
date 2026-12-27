@@ -28,7 +28,7 @@ enum MPV {
         return nil
     }
 
-    static func command(_ url: URL, executable: URL) throws -> Process {
+    static func command(_ url: URL, executable: URL, start: Int = 0) throws -> Process {
         guard let entry = Engine.playlist(url) else { throw ClientError.url }
         let input = Pipe()
         let writer = input.fileHandleForWriting
@@ -43,6 +43,7 @@ enum MPV {
             "--no-save-position-on-quit", "--no-resume-playback", "--load-unsafe-playlists=no",
             "--autoload-files=no", "--hwdec=videotoolbox", "--tls-verify=yes", "--playlist=-",
         ]
+        if start > 0 { process.arguments?.insert("--start=\(start)", at: 0) }
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

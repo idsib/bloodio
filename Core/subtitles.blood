@@ -1,0 +1,92 @@
+namespace bloodio
+
+// Keep the original position for provider IDs even when earlier rows are invalid.
+@derive(std.Json)
+priv struct Subtitle {
+    index: u64,
+    id: str,
+    url: str,
+    language: str,
+    label: str,
+    name: str,
+}
+
+priv fn subtitle_rows(list: std.json.Cursor) -> Vec<Subtitle> fails { std.json.Bad } {
+    let rows = list
+    let entries: Vec<Subtitle> = []
+    let index = 0u64
+    while entries.len() < 500 {
+        let .Some(row) = rows.next_elem()? else { break }
+        let position = index
+        index += 1
+        let url = (row.str_or("url", "") ?? "").trim()
+        if url.len() > 16384 || !std.text.ascii_lower_str(url).starts_with("https://") { continue }
+        let language = "unknown"
+        for field in ["lang", "language", "languageCode", "locale", "label"] {
+            let value = (row.str_or(field, "") ?? "").trim()
+            if !value.is_empty() && value.len() <= 128 {
+                language = move value
+                break
+            }
+        }
+        let id = (row.str_or("id", "") ?? "").trim()
+        if id.is_empty() && row.opt_field("id")? is .Some(field) {
+            if (try field.as_u64()) is .Ok(n) { id = "$n" }
+        }
+        let name = (row.str_or("name", "") ?? "").trim()
+        let label = (row.str_or("label", "") ?? "").trim()
+        entries.push(Subtitle {
+            index: position, url: move url, language: move language,
+            id: if id.len() <= 512 { id } else { "" },
+            label: if label.len() <= 256 { label } else { "" },
+            name: if name.len() <= 256 { name } else { "" },
+        })
+    }
+    move entries
+}
+
+priv fn subtitle_list(data: [u8]) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { return "" }
+    let entries = subtitle_rows(root.field("subtitles")?)?
+    if !docs.at_end() { return "" }
+    std.json.encode(entries)
+}
+
+@export("bloodio_subtitles")
+pub fn subtitles(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() > 6291456 { return 0 }
+    let result = subtitle_list(data) ?? ""
+    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
+    result.len()
+}
+
+// OpenSubtitles MovieHash is a wrapping checksum of two 64 KiB windows plus the file size.
+@overflow(wrap)
+@export("bloodio_movie_hash")
+pub fn movie_hash(size: u64, head: [u8], tail: [u8]) -> u64 {
+    if size < 131072 || head.len() != 65536 || tail.len() != 65536 { return 0 }
+    let sum = size
+    for i in 0..8192 {
+        sum += std.bytes.load_u64_le(head, i * 8) + std.bytes.load_u64_le(tail, i * 8)
+    }
+    sum
+}
+
+test "subtitle provider rows keep indices and ignore malformed and local entries" {
+    let data = r#"{"subtitles":[null,{},{"url":"file:///x"},{"url":"https://example.org/a","lang":" ","locale":" eng ","id":4},{"url":"https://example.org/b","label":"Thai"},{"url":"https://example.org/c"}]}"#
+    let list = std.json.decode<Vec<Subtitle>>(subtitle_list(data)?)?
+    assert list.len() == 3 && list[0].index == 3 && list[0].id == "4"
+    assert list[0].language == "eng" && list[1].language == "Thai" && list[2].language == "unknown"
+    assert (subtitle_list(r#"{"subtitles":[]}{}"#) ?? "") == ""
+}
+
+test "movie hash uses little endian words and wraps on overflow" {
+    let head = Vec.filled<u8>(65536, 255)
+    let tail = Vec.filled<u8>(65536, 0)
+    tail[1] = 2
+    tail[65528] = 1
+    assert movie_hash(131072, head, tail) == 123393
+    assert movie_hash(131071, head, tail) == 0
+    assert movie_hash(131072, head, []) == 0
+}

@@ -96,7 +96,7 @@ enum Engine {
         return cues?.sorted { $0.start < $1.start } ?? []
     }
 
-    private static func decode<T: Decodable>(
+    static func decode<T: Decodable>(
         _ source: Data, using transform: (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
     ) -> T? {
         guard !source.isEmpty else { return nil }

@@ -5,7 +5,7 @@ import os
     [root] + root.subviews.flatMap(views)
 }
 
-@MainActor private func screenshot(_ root: NSView, name: String) throws {
+@MainActor func screenshot(_ root: NSView, name: String) throws {
     guard CommandLine.arguments.contains("--screenshots"), let frame = root.superview else { return }
     let image = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)!
     frame.cacheDisplay(in: frame.bounds, to: image)
@@ -41,8 +41,10 @@ import os
         views(root).compactMap { $0 as? ActionButton }.first { $0.title == title }
     }
     window.displayIfNeeded()
-    let mark = views(root).compactMap { $0 as? NSImageView }.first { $0.image === logo }
-    precondition(window.isVisible && mark?.frame.width == 356)
+    let marks = views(root).compactMap { $0 as? NSImageView }.filter { $0.image === logo }
+    precondition(
+        window.isVisible && marks.contains { $0.frame.width == 356 } && marks.contains { $0.frame.width == 122 })
+    for page in Destination.allCases { precondition(button(page.title)?.image != nil) }
     try screenshot(root, name: "welcome")
     button("Player…")!.performClick(nil)
     try await waitFor("Player settings") { window.attachedSheet != nil }
@@ -80,6 +82,13 @@ import os
     try await waitFor("Second video") { button("Play") != nil }
     browser.back()
     precondition(button("Clear") != nil)
+    browser.showAddons()
+    let before = browser.installed[0]
+    browser.install(Addon.cinemeta, replacing: before)
+    try await waitFor("Reconfigure installed addon") { button("Configure") != nil }
+    precondition(browser.installed.count == 1 && browser.installed.first?.key == before.key)
+    button("Reload")!.performClick(nil)
+    try await waitFor("Reload verified configuration") { button("Refresh") != nil && browser.providers.count == 1 }
     browser.showAddons()
     button("Remove")!.performClick(nil)
     browser.back()
@@ -204,7 +213,7 @@ private final class InterruptedPage: URLProtocol {
     }
     button("Browse Cinemeta")?.performClick(nil)
     for type in ["Movie", "Series"] {
-        if type == "Series" { try select("Series · Popular") }
+        if type == "Series" { button("Series")?.performClick(nil) }
         let cards = try await displayed("\(type) grid and poster")
         let first = cards.numberOfItems(inSection: 0)
         guard let more = button("Load more"), more.isEnabled else { throw ClientError.response }
@@ -300,13 +309,36 @@ private final class InterruptedPage: URLProtocol {
     }
     button("Clear")?.performClick(nil)
     _ = try await displayed("Restored filtered series")
-    try select("Movie · New")
+    button("Movie")?.performClick(nil)
+    try select("New")
     try select("1920")
     _ = try await displayed("Last page of historical movies")
     guard button("Load more")?.isEnabled == false else { throw ClientError.response }
     browser.showAddons()
     button("Reload")?.performClick(nil)
     _ = try await displayed("Reload installed Cinemeta")
+    guard button("Load more")?.isEnabled == false,
+        views(root).compactMap({ $0 as? Picker }).contains(where: { $0.titleOfSelectedItem == "1920" })
+    else { throw ClientError.response }
+    try select("Popular")
+    _ = try await displayed("Restored popular movies")
     guard button("Load more")?.isEnabled == true else { throw ClientError.response }
+    button("Anime")?.performClick(nil)
+    _ = try await displayed("Anime catalog")
+    try select("Featured")
+    _ = try await displayed("Featured anime")
+    browser.go(.home)
+    try await waitFor("Home recommendations and catalogs", timeout: 55) {
+        window.displayIfNeeded()
+        let grids = views(root).compactMap { $0 as? PosterGrid }.filter { !$0.isHidden }
+        guard grids.count >= 4, let top = grids.first, top.accessibilityLabel() == "Recommendations" else {
+            return false
+        }
+        return grids.allSatisfy { ($0.documentView as? NSCollectionView)?.numberOfItems(inSection: 0) ?? 0 > 0 }
+            && views(top).contains { $0 is Poster && $0.layer?.contents != nil }
+    }
+    try screenshot(root, name: "home")
+    button("See all")?.performClick(nil)
+    _ = try await displayed("Catalog opened from Home")
     print("Cinemeta window: posters, retry, scroll, refresh, details, filters, search, last page and reload passed")
 }

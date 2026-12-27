@@ -14,7 +14,7 @@ enum ClientError: LocalizedError {
         case .response: return "The provider returned an unreadable response."
         case .limit: return "The download exceeds the size limit."
         case .unavailable: return "The provider could not be reached. Check your connection and try again."
-        case .captions: return "Choose a UTF-8 SubRip (.srt) or WebVTT (.vtt) subtitle file."
+        case .captions: return "Choose UTF-8 SubRip, WebVTT, or ASS/SSA subtitles with standard dialogue timing."
         case .storage: return "The configured address could not be saved in Keychain."
         case .status(let code): return "The provider returned HTTP \(code)."
         }
@@ -77,6 +77,7 @@ struct Addon {
 
     static let cinemeta = "https://v3-cinemeta.strem.io/manifest.json"
     static let openSubtitles = "https://opensubtitles-v3.strem.io/manifest.json"
+    static let kitsu = "https://anime-kitsu.strem.fun/manifest.json"
     let url: URL
     let data: Data
     let id: String
@@ -103,7 +104,7 @@ struct Addon {
     }
 }
 
-// Ignore individual malformed subtitle descriptors.
+// Ignore individual malformed entries without dropping the rest of a response.
 struct Entry<T: Decodable>: Decodable {
     let value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
@@ -121,6 +122,8 @@ struct Media: Decodable {
     let imdbRating: String?
     let videos: String?
     let behaviorHints: Hints?
+    var premiere: Int64? = nil
+    var anime: Bool? = nil
     struct Hints: Decodable { let defaultVideoId: String? }
 
     var caption: String {
@@ -138,6 +141,7 @@ struct Details: Decodable {
     let directors: [String]
     let cast: [String]
     let trailers: [Stream]
+    let language, country: String
 }
 
 struct VideoSelection: Decodable {
@@ -181,15 +185,23 @@ struct Stream: Decodable {
     let title: String?
     let url: String?
     let externalUrl: String?
-    let subtitles: [Entry<Subtitle>]?
+    let subtitles: [SubtitleDescriptor]?
     let behaviorHints: Hints?
 
     var direct: URL? { url.flatMap(Address.publicURL) }
     var external: URL? { externalUrl.flatMap(Address.publicURL) }
     var subtitleHints: [String: String] {
-        guard let h = behaviorHints else { return [:] }
-        return ["filename": h.filename, "videoHash": h.videoHash, "videoSize": h.videoSize.map(String.init)]
-            .compactMapValues { $0 }
+        var hints = [String: String]()
+        if let size = behaviorHints?.videoSize, size > 0 { hints["videoSize"] = String(size) }
+        if let hash = behaviorHints?.videoHash?.trimmingCharacters(in: .whitespacesAndNewlines), !hash.isEmpty {
+            hints["videoHash"] = hash
+        }
+        if let name = behaviorHints?.filename?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            hints["filename"] = name
+        } else if let file = direct?.lastPathComponent, file.contains(".") {
+            hints["filename"] = file
+        }
+        return hints
     }
     var label: String {
         let fallback = direct?.host ?? external?.host ?? "Stream"
@@ -199,17 +211,8 @@ struct Stream: Decodable {
     }
 }
 
-struct Subtitle: Decodable {
-    let id: String?
-    let url: String
-    let lang: String
-    let label: String?
-    var title: String { label ?? Locale.current.localizedString(forLanguageCode: lang) ?? lang }
-}
-
 struct CatalogResult: Decodable {
     let items: [Media]
     let received: Int
     let nextSkip: Int?
 }
-struct SubtitleResult: Decodable { let subtitles: [Entry<Subtitle>] }

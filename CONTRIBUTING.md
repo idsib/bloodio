@@ -32,14 +32,14 @@ Do not submit media, private addon configuration or personal information.
 ## Local checks
 
 On macOS 15+ install Xcode Command Line Tools and follow
-[the compiler guide](docs/adr/001-blood.md). For Blood changes, run
-`blood test` in `Core/` during development. Run `bash scripts/test.sh`
+[the compiler guide](docs/adr/001-blood.md). Run `blood pkg fetch` in `Core/`
+to verify the locked packages before your first `blood test`. Run `bash scripts/test.sh`
 for Blood checks, release-mode tests, a generated C header, and native
 Swift integration tests against offline URL fixtures. `bash scripts/test.sh --live`
-also sends fixed public queries to Cinemeta, OpenSubtitles and Stremio's
+also sends fixed public queries to Cinemeta, Anime Kitsu, OpenSubtitles and Stremio's
 static example addon. It checks live movie and series pages, metadata,
 poster images, search, pagination, retry and native rendering. It retrieves
-stream and subtitle descriptors without playing remote media. The offline suite
+stream descriptors and parses a public Big Buck Bunny subtitle without playing remote media. The offline suite
 generates a short silent H.264 clip, checks playback and exercises AppKit
 with synthetic provider responses and isolated preferences. It also serves
 generated HLS fragments and WebVTT on loopback, switches two silent AAC
@@ -47,7 +47,7 @@ tracks and verifies sidecars after seeking. Add `--fullscreen` for actual
 full-screen transitions and `--mpv` to decode a generated clip in the
 detected mpv installation. Run in a
 logged-in macOS session. `bash scripts/test.sh --screenshots` also captures
-the fresh welcome window in `.build/welcome.png`. With `--live --screenshots`
+the fresh welcome window and Player settings in `.build/`. With `--live --screenshots`
 the test also captures `.build/movie.png` and `.build/series.png` locally.
 Keep provider artwork out of commits.
 
@@ -64,6 +64,6 @@ both Mach-O architectures against the host, artwork and launch.
 Use `xcrun swift-format format --in-place --recursive Sources Tests Benchmarks`
 for Swift. See [branding](docs/branding.md) for export and artwork checks.
 
-Run `bash scripts/package.sh` for the tests, app and a verified native DMG
+Run `bash scripts/package.sh` for the tests, app, verified DMG and standalone ZIP
 in `dist/`. Add `--live` for release validation. See [releasing](docs/releasing.md)
 for signing and validation.

@@ -27,13 +27,81 @@ priv fn supports(manifest: std.json.Cursor, resource: str, kind: str, id: str) -
     }
 }
 
-/// Same byte set as encodeURIComponent, including UTF-8 byte escaping.
-priv fn encode(mut out: std.bytes.Bytes, value: str) {
+priv fn subtitle_resource(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    lower == "subtitles" || lower == "subtitle"
+}
+
+priv fn canonical_kind(kind: str) -> str {
+    let lower = std.text.ascii_lower_str(kind)
+    if lower == "tv" { "series" } else { lower }
+}
+
+priv fn list_empty(list: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let items = list
+    let .Some(item) = items.next_elem()? else { return true }
+    let _ = item
+    false
+}
+
+/// Subtitle manifests may alias the resource and omit or empty type/prefix filters.
+priv fn subtitle_types_allow(manifest: std.json.Cursor, entry: std.json.Cursor, short: bool, kind: str) -> bool fails { std.json.Bad } {
+    let canonical = canonical_kind(kind)
+    if !short {
+        if entry.opt_field("types")? is .Some(types) {
+            if !list_empty(types)? {
+                let values = entry.field("types")?
+                loop {
+                    let .Some(value) = values.next_elem()? else { return false }
+                    if canonical_kind(value.as_str()?) == canonical { return true }
+                }
+            }
+        }
+    }
+    if manifest.opt_field("types")? is .Some(types) {
+        if !list_empty(types)? {
+            let values = manifest.field("types")?
+            loop {
+                let .Some(value) = values.next_elem()? else { return false }
+                if canonical_kind(value.as_str()?) == canonical { return true }
+            }
+        }
+    }
+    true
+}
+
+priv fn subtitle_prefixes_allow(manifest: std.json.Cursor, entry: std.json.Cursor, short: bool, id: str) -> bool fails { std.json.Bad } {
+    if !short {
+        if entry.opt_field("idPrefixes")? is .Some(prefixes) {
+            if !list_empty(prefixes)? { return contains(entry.field("idPrefixes")?, id, true)? }
+        }
+    }
+    if manifest.opt_field("idPrefixes")? is .Some(prefixes) {
+        if !list_empty(prefixes)? { return contains(manifest.field("idPrefixes")?, id, true)? }
+    }
+    true
+}
+
+priv fn subtitle_supports(manifest: std.json.Cursor, kind: str, id: str) -> bool fails { std.json.Bad } {
+    let resources = manifest.field("resources")?
+    loop {
+        let .Some(entry) = resources.next_elem()? else { return false }
+        let short = entry.kind()? == .Str
+        let name = if short { entry.as_str()? } else { entry.field("name")?.as_str()? }
+        if !subtitle_resource(name) { continue }
+        if !subtitle_types_allow(manifest, entry, short, kind)? { continue }
+        if !subtitle_prefixes_allow(manifest, entry, short, id)? { continue }
+        return true
+    }
+}
+
+/// Catalogs use encodeURIComponent. Subtitle providers expect only RFC 3986 unreserved bytes.
+priv fn encode(mut out: std.bytes.Bytes, value: str, strict: bool) {
     let digits = "0123456789ABCDEF"
     for i in 0..value.len() {
         let b = value.byte(i)
-        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
-            || b == '-' || b == '_' || b == '.' || b == '!' || b == '~' || b == '*' || b == 39 || b == '(' || b == ')' {
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~'
+            || (!strict && (b == '!' || b == '*' || b == 39 || b == '(' || b == ')')) {
             out.push_byte(b)
         } else {
             out.push_byte('%')
@@ -43,12 +111,12 @@ priv fn encode(mut out: std.bytes.Bytes, value: str) {
     }
 }
 
-priv fn extra(mut out: std.bytes.Bytes, key: str, value: str) {
+priv fn extra(mut out: std.bytes.Bytes, key: str, value: str, strict: bool) {
     if value.is_empty() { return }
     if out.len() > 0 { out.push_byte('&') }
     out.push_str(key)
     out.push_byte('=')
-    encode(mut out, value)
+    encode(mut out, value, strict)
 }
 
 priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.Cursor, mut args: std.bytes.Bytes) -> bool fails { std.json.Bad } {
@@ -61,9 +129,9 @@ priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.
         let skip = q.str_or("skip", "")?
         if !permits(filters(cat)?, !search.is_empty(), !genre.is_empty(), !skip.is_empty()) { return false }
         if !skip.is_empty() && !digits(skip) { return false }
-        extra(mut args, "search", search)
-        extra(mut args, "genre", genre)
-        extra(mut args, "skip", skip)
+        extra(mut args, "search", search, false)
+        extra(mut args, "genre", genre, false)
+        extra(mut args, "skip", skip, false)
         return true
     }
 }
@@ -79,23 +147,28 @@ priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
     let id = q.field("id")?.as_str()?
     if kind.is_empty() || kind == "." || kind == ".." || id.is_empty() || id == "." || id == ".." { return "" }
     let args = std.bytes.Bytes.new()
+    let subtitle = resource == "subtitles" || resource == "subtitle"
+    let request_kind = if subtitle { canonical_kind(kind) } else { kind }
     if resource == "catalog" {
         if !catalog_args(manifest, kind, id, q, mut args)? { return "" }
     } else {
-        if resource != "stream" && resource != "meta" && resource != "subtitles" { return "" }
-        if !supports(manifest, resource, kind, id)? { return "" }
-        if resource == "subtitles" {
-            extra(mut args, "videoHash", q.str_or("videoHash", "")?)
-            extra(mut args, "videoSize", q.str_or("videoSize", "")?)
-            extra(mut args, "filename", q.str_or("filename", "")?)
+        if subtitle {
+            if !subtitle_supports(manifest, kind, id)? { return "" }
+            extra(mut args, "videoHash", q.str_or("videoHash", "")?.trim(), true)
+            let size = std.num.parse_u64(q.str_or("videoSize", "")?) ?? 0
+            if size > 0 { extra(mut args, "videoSize", "$size", true) }
+            extra(mut args, "filename", q.str_or("filename", "")?.trim(), true)
+        } else {
+            if resource != "stream" && resource != "meta" { return "" }
+            if !supports(manifest, resource, kind, id)? { return "" }
         }
     }
     let path = std.bytes.Bytes.new()
-    path.push_str(resource)
+    path.push_str(if subtitle { "subtitles" } else { resource })
     path.push_byte('/')
-    encode(mut path, kind)
+    encode(mut path, request_kind, subtitle)
     path.push_byte('/')
-    encode(mut path, id)
+    encode(mut path, id, subtitle)
     if args.len() > 0 {
         path.push_byte('/')
         path.push_bytes(args.view_of())
@@ -131,6 +204,19 @@ test "long resource descriptors override top level prefixes, episodes use video 
 test "subtitle hints stay inside the extra path segment" {
     let m = r#"{"types":["movie"],"resources":["subtitles"]}"#
     assert plan(m, r#"{"resource":"subtitles","type":"movie","id":"tt1","videoSize":"40","filename":"A/B?.mp4"}"#)? == "subtitles/movie/tt1/videoSize=40&filename=A%2FB%3F.mp4.json"
+    assert plan(m, r#"{"resource":"subtitles","type":"movie","id":"a:b","videoSize":"0","videoHash":" ","filename":" ¡(!*)~ "}"#)? == "subtitles/movie/a%3Ab/filename=%C2%A1%28%21%2A%29~.json"
+}
+
+test "subtitle aliases, tv canonicalization and empty filters" {
+    let alias = r#"{"resources":[{"name":"Subtitles","types":["TV"],"idPrefixes":[]}]}"#
+    assert plan(alias, r#"{"resource":"subtitles","type":"Series","id":"tt1:2","videoHash":"abc","videoSize":"5","filename":"A/B?.mp4"}"#)? == "subtitles/series/tt1%3A2/videoHash=abc&videoSize=5&filename=A%2FB%3F.mp4.json"
+    assert plan(alias, r#"{"resource":"subtitles","type":"movie","id":"tt1"}"#)? == ""
+    let any = r#"{"resources":[{"name":"subtitle","types":[]}],"idPrefixes":["zz"]}"#
+    assert plan(any, r#"{"resource":"subtitles","type":"tv","id":"zz:1"}"#)? == "subtitles/series/zz%3A1.json"
+    assert plan(any, r#"{"resource":"title","type":"movie","id":"tt1"}"#)? == ""
+    let restricted = r#"{"resources":[{"name":"subtitles","types":["series"],"idPrefixes":["tt"]}]}"#
+    assert plan(restricted, r#"{"resource":"subtitles","type":"series","id":"tt1"}"#)? == "subtitles/series/tt1.json"
+    assert plan(restricted, r#"{"resource":"subtitles","type":"series","id":"xx1"}"#)? == ""
 }
 
 test "malformed and unsupported data never writes past the caller buffer" {

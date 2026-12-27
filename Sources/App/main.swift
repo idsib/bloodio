@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) { browser.stopPlayback() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { browser.window.makeKeyAndOrderFront(nil) }
@@ -49,7 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.addItem(
             withTitle: "About Bloodio", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "Addons…", action: #selector(Browser.showAddons), keyEquivalent: ",").target = browser
+        app.addItem(withTitle: "Settings…", action: #selector(Browser.showSettings), keyEquivalent: ",").target =
+            browser
         app.addItem(withTitle: "Default Player…", action: #selector(Browser.playerSettings), keyEquivalent: "").target =
             browser
         app.addItem(.separator())
@@ -70,6 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
         edit.addItem(withTitle: "Search", action: #selector(Browser.focusSearch), keyEquivalent: "f").target = browser
+        let view = menu("View")
+        for page in Destination.allCases {
+            let item = view.addItem(
+                withTitle: page.title, action: #selector(Browser.navigate(_:)), keyEquivalent: String(page.rawValue + 1)
+            )
+            item.tag = page.rawValue
+            item.target = browser
+        }
         let window = menu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")

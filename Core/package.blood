@@ -1,4 +1,10 @@
 Package {
     name: "bloodio"
     ffi: Ffi { symbols: ["bloodio_*"] }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "17348da31a19a7436e05d93e83b3df591407926c", path: "packages/core" } }
+        Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "17348da31a19a7436e05d93e83b3df591407926c", path: "packages/theme" } }
+        Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "17348da31a19a7436e05d93e83b3df591407926c", path: "packages/components" } }
+    ]
 }

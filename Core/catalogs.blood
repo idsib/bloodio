@@ -16,6 +16,8 @@ priv struct Card {
     description: Option<str> = .None,
     runtime: Option<str> = .None,
     genres: Option<Vec<str>> = .None,
+    premiere: Option<i64> = .None,
+    anime: bool = false,
     @std.Json(raw: true, rename: "imdbRating") rating: str = "null",
     @std.Json(raw: true) videos: str = "null",
     @std.Json(rename: "behaviorHints") hints: Option<Card.Hints> = .None,
@@ -23,6 +25,12 @@ priv struct Card {
 
 priv fn read_card(row: std.json.Cursor) -> Card fails { std.json.Bad } {
     let card = row.decode<Card>()?
+    let released = row.str_or("released", "") ?? ""
+    card.premiere = .None
+    if (try std.time.parse_rfc3339(released)) is .Ok(date) { card.premiere = .Some(date.ns / 1000000000) }
+    let country = row.str_or("country", "") ?? ""
+    card.anime = card.kind == "anime" || card.id.starts_with("kitsu:") || (card.genres is .Some(tags) &&
+        (tags.contains("Anime") || (tags.contains("Animation") && country.contains("Japan"))))
     // Keep inline episodes opaque until a title is opened. A grid can hold thousands of them.
     card.videos = if card.videos.starts_with("[") { std.json.encode(card.videos) } else { "null" }
     let rating = std.json.Cursor.new(card.rating)
@@ -41,6 +49,8 @@ priv struct Details {
     directors: Vec<str>,
     cast: Vec<str>,
     trailers: Vec<Source>,
+    language: str,
+    country: str,
 }
 
 priv fn credits(meta: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
@@ -63,9 +73,12 @@ priv fn metadata(data: [u8]) -> str fails { std.json.Bad } {
     if !valid(card) { return "" }
     let trailers: Vec<Source> = []
     if row.opt_field("trailerStreams")? is .Some(list) { trailers = sources(list) ?? [] }
+    let language = row.str_or("originalLanguage", "") ?? ""
+    if language.trim().is_empty() { language = row.str_or("original_language", "") ?? "" }
+    if language.trim().is_empty() { language = row.str_or("language", "") ?? "" }
     let details = Details {
         item: move card, directors: credits(row, "director") ?? [], cast: credits(row, "cast") ?? [],
-        trailers: move trailers,
+        trailers: move trailers, language: move language, country: row.str_or("country", "") ?? "",
     }
     if !docs.at_end() { return "" }
     std.json.encode(details)
@@ -136,6 +149,15 @@ test "metadata shares catalog validation and tolerates missing or numeric rating
     assert details.cast[0] == "B" && details.directors[0] == "C" && details.trailers[0].external.is_some()
     assert metadata(r#"{"meta":{"id":"","name":"A","type":"movie"}}"#)? == ""
     assert (metadata("{}") ?? "") == ""
+}
+
+test "discover recognizes Japanese animation and real premiere dates without retyping provider IDs" {
+    let payload = r#"{"metas":[{"id":"a","type":"series","name":"A","genres":["Animation"],"country":"Japan","released":"2026-01-03T00:00:00.000Z"},{"id":"b","type":"movie","name":"B","country":"Canada","genres":["Animation"]}]}"#
+    let rows = std.json.decode<Page>(page(payload, 0)?)?
+    assert rows.items[0].anime && rows.items[0].kind == "series" && rows.items[0].premiere.is_some()
+    assert !rows.items[1].anime && rows.items[1].premiere.is_none()
+    let kitsu = std.json.decode<Page>(page(r#"{"metas":[{"id":"kitsu:42","type":"movie","name":"Feature"}]}"#, 0)?)?
+    assert kitsu.items[0].anime && kitsu.items[0].kind == "movie"
 }
 
 test "malformed catalogs cannot masquerade as an empty page or overrun the output" {
