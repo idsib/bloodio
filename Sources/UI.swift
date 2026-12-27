@@ -1,7 +1,7 @@
 import AppKit
 
 extension NSColor {
-    static let cherry = NSColor(srgbRed: 158 / 255, green: 23 / 255, blue: 59 / 255, alpha: 1)
+    static let cherry = NSColor(srgbRed: 220 / 255, green: 31 / 255, blue: 58 / 255, alpha: 1)
 }
 
 @MainActor
@@ -24,6 +24,24 @@ func stack(_ views: [NSView], horizontal: Bool = false, gap: CGFloat = 12) -> NS
     box.alignment = horizontal ? .centerY : .leading
     box.detachesHiddenViews = true
     return box
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+func scrolling(_ content: NSView) -> NSScrollView {
+    let scroll = NSScrollView()
+    let document = FlippedView()
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.documentView = document
+    document.translatesAutoresizingMaskIntoConstraints = false
+    document.fill(with: content, inset: 4)
+    document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+    return scroll
 }
 
 extension NSView {
@@ -97,6 +115,7 @@ final class Picker: NSPopUpButton {
         target = self
         action = #selector(change)
         controlSize = .large
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
     }
 

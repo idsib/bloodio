@@ -24,6 +24,11 @@ reject the sysroot. Keep the native `blood` and `std-store` together.
 These compilers are development tools
 and must never be embedded in the application.
 
+Read the [Blood skill for the pinned revision](https://github.com/anomalyco/blood/blob/e83dea253205952e73833e9725eb1e62f99694c1/skills/blood/SKILL.md).
+With the compiler on `PATH`, run `blood test` from `Core/` while editing.
+Set `BLOOD_BIN` to the absolute path of a matching installed compiler to
+use it in the build scripts. Keep its `std-store` beside the executable.
+
 Use the C ABI shared-library output for both CPUs. Intel currently lacks
 the static-library target. Re-evaluate the bootstrap when a tested release
 provides both compilers. Keep networking on the system TLS stack.

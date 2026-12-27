@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from PIL import Image
 
 root = Path(__file__).resolve().parents[1] / "assets" / "branding"
-red = "#9E173B"
+red = "#DC1F3A"
 black = "#000000"
 
 
@@ -48,7 +48,7 @@ def png(name, width, height, path=None):
         clean.putalpha(mask)
         clean.save(dest, optimize=True)
         with Image.open(dest) as saved:
-            assert saved.getextrema() == ((158, 158), (23, 23), (59, 59), (0, 255)), name
+            assert saved.getextrema() == ((220, 220), (31, 31), (58, 58), (0, 255)), name
             assert all(saved.getpixel((x, y))[3] == 0 for x in (0, width - 1) for y in (0, height - 1)), name
 
 

@@ -32,10 +32,10 @@ final class Client: @unchecked Sendable {
             willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard let url = request.url, Address.publicURL(url.absoluteString) != nil,
-                url.host == task.originalRequest?.url?.host, url.port == task.originalRequest?.url?.port
+            guard let source = task.originalRequest?.url, let url = request.url,
+                Address.allowsRedirect(from: source, to: url)
             else {
-                failure = .url
+                failure = .redirect
                 completionHandler(nil)
                 return
             }
@@ -99,63 +99,97 @@ final class Client: @unchecked Sendable {
         let body = try await fetch(url, limit: 6_291_456)
         do { return try JSONDecoder().decode(type, from: body) } catch { throw ClientError.response }
     }
+
+    func catalog(at url: URL, skip: Int = 0) async throws -> CatalogResult {
+        let body = try await fetch(url, limit: 6_291_456)
+        guard let page = Engine.catalog(body, skip: skip) else { throw ClientError.response }
+        return page
+    }
 }
 
 struct Library {
+    private static let requestLimit = 24
     let addons: [Addon]
     var client = Client.shared
 
     func search(_ text: String) async throws -> [Media] {
-        let urls = addons.flatMap { addon in
-            addon.catalogs.compactMap { catalog in
-                addon.endpoint("catalog", catalog.type, catalog.id, extras: ["search": text])
+        var urls = [URL]()
+        providers: for addon in addons {
+            for catalog in addon.catalogs where catalog.searchable {
+                if let url = addon.endpoint("catalog", catalog.type, catalog.id, extras: ["search": text]) {
+                    urls.append(url)
+                    if urls.count == Self.requestLimit { break providers }
+                }
             }
         }
         var seen = Set<String>()
-        let pages = try await all(CatalogResult.self, urls: urls)
+        let pages = try await all(urls) { try await client.catalog(at: $0) }
         return pages.flatMap(\.items).filter { seen.insert($0.type + "\0" + $0.id).inserted }
     }
 
-    func details(_ item: Media, provider: Addon?) async throws -> Media {
+    func details(_ item: Media, provider: Addon?) async throws -> Details {
         let ordered = [provider].compactMap { $0 } + addons.filter { $0.url != provider?.url }
         let urls = ordered.compactMap { $0.endpoint("meta", item.type, item.id) }
+        var failure: Error = ClientError.unavailable
         for url in urls {
             try Task.checkCancellation()
-            if let result = try? await client.request(MetaResult.self, at: url),
-                result.meta.id == item.id, result.meta.type == item.type
-            {
-                return result.meta
-            }
+            do {
+                let data = try await client.fetch(url, limit: 6_291_456)
+                guard let meta = Engine.metadata(data), meta.item.id == item.id, meta.item.type == item.type else {
+                    throw ClientError.response
+                }
+                return meta
+            } catch { failure = error }
         }
-        if !urls.isEmpty { throw ClientError.unavailable }
-        return item
+        if !urls.isEmpty { throw failure }
+        return Details(item: item, directors: [], cast: [], trailers: [])
+    }
+
+    func selection(_ media: Media, fallback: Media) async throws -> VideoSelection? {
+        guard media.type != "tv", let rows = media.videos ?? fallback.videos else { return nil }
+        let preferred = media.behaviorHints?.defaultVideoId ?? fallback.behaviorHints?.defaultVideoId ?? ""
+        guard let selection = Engine.videos(rows, preferred: preferred) else { throw ClientError.response }
+        return selection.seasons.isEmpty ? nil : selection
     }
 
     func streams(type: String, id: String) async throws -> [Stream] {
         let urls = addons.compactMap { $0.endpoint("stream", type, id) }
-        let results = try await all(StreamResult.self, urls: urls)
-        return results.flatMap(\.streams).compactMap(\.value)
+        let results = try await all(urls) { url in
+            let data = try await client.fetch(url, limit: 6_291_456)
+            guard let list = Engine.streams(data) else { throw ClientError.response }
+            return list
+        }
+        return results.flatMap { $0 }
     }
 
     func subtitles(type: String, id: String, hints: [String: String]) async throws -> [Subtitle] {
         let urls = addons.compactMap { $0.endpoint("subtitles", type, id, extras: hints) }
-        let results = try await all(SubtitleResult.self, urls: urls)
+        let results = try await all(urls) { try await client.request(SubtitleResult.self, at: $0) }
         return results.flatMap(\.subtitles).compactMap(\.value)
     }
 
     // Keep installation order even if the second provider finishes first.
-    private func all<T: Decodable & Sendable>(_ type: T.Type, urls: [URL]) async throws -> [T] {
+    private func all<T: Sendable>(_ urls: [URL], load: @escaping @Sendable (URL) async throws -> T) async throws -> [T]
+    {
         guard !urls.isEmpty else { throw ClientError.unsupported }
-        return try await withThrowingTaskGroup(of: (Int, T?).self) { group in
-            for (i, url) in urls.prefix(24).enumerated() {
-                group.addTask { (i, try? await client.request(type, at: url)) }
+        return try await withThrowingTaskGroup(of: (Int, Result<T, Error>).self) { group in
+            for (i, url) in urls.prefix(Self.requestLimit).enumerated() {
+                group.addTask {
+                    do { return (i, .success(try await load(url))) } catch {
+                        return (i, .failure(error))
+                    }
+                }
             }
             var results = [(Int, T)]()
-            for try await (index, value) in group {
-                if let value { results.append((index, value)) }
+            var failure: Error = ClientError.unavailable
+            for try await (index, result) in group {
+                switch result {
+                case .success(let value): results.append((index, value))
+                case .failure(let error): if index == 0 { failure = error }
+                }
             }
             try Task.checkCancellation()
-            guard !results.isEmpty else { throw ClientError.unavailable }
+            if results.isEmpty { throw failure }
             return results.sorted { $0.0 < $1.0 }.map(\.1)
         }
     }

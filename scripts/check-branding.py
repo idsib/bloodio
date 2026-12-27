@@ -30,11 +30,11 @@ def contours(name):
     for node in svg.iter():
         assert node.tag.split("}")[-1] in {"svg", "path", "g", "rect"}, name
         for key in ("stroke", "fill"):
-            assert node.get(key) in (None, "none", "#9E173B", "#000000"), name
+            assert node.get(key) in (None, "none", "#DC1F3A", "#000000"), name
         if name in ("symbol", "wordmark", "logo"):
-            assert node.get("fill") in (None, "#9E173B") and "stroke" not in node.attrib, name
+            assert node.get("fill") in (None, "#DC1F3A") and "stroke" not in node.attrib, name
             assert not node.tag.endswith("rect"), name
-        if node.get("fill") == "#9E173B":
+        if node.get("fill") == "#DC1F3A":
             paths.append(node.attrib["d"])
         assert not any(key in node.attrib for key in ("style", "filter", "opacity", "fill-opacity", "stroke-opacity")), name
         if "transform" in node.attrib:

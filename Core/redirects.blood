@@ -1,0 +1,61 @@
+namespace bloodio
+
+priv fn digits(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        if !std.text.is_ascii_digit(value.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn public_filter(value: str) -> bool {
+    if value.starts_with("skip=") { return digits(value.strip_prefix("skip=") ?? "") }
+    let parts = value.split("&")
+    if parts.len() > 2 { return false }
+    let genre = parts[0].strip_prefix("genre=") ?? ""
+    if genre.is_empty() { return false }
+    for i in 0..genre.len() {
+        let b = genre.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+    }
+    parts.len() == 1 || digits(parts[1].strip_prefix("skip=") ?? "")
+}
+
+/// Cross-host exceptions only. Match both complete URLs so no search, prefix or credentials can travel.
+@export("bloodio_redirect")
+pub fn redirect(source: [u8], target: [u8]) -> bool {
+    if source.len() > 512 || target.len() > 512 { return false }
+    let from = std.bytes.to_str_ascii(source) ?? ""
+    let to = std.bytes.to_str_ascii(target) ?? ""
+    if from.starts_with("https://images.metahub.space/poster/small/tt") {
+        let tail = from.strip_prefix("https://images.metahub.space/poster/small/tt") ?? ""
+        return digits(tail.strip_suffix("/img") ?? "") && to == "https://live.metahub.space/poster/small/tt$tail"
+    }
+    let path = from.strip_prefix("https://v3-cinemeta.strem.io/catalog/") ?? ""
+    let parts = (path.strip_suffix(".json") ?? "").split("/")
+    if parts.len() != 2 && parts.len() != 3 { return false }
+    if parts[0] != "movie" && parts[0] != "series" { return false }
+    let id = parts[1]
+    if id != "top" && id != "year" && id != "imdbRating" { return false }
+    if parts.len() == 3 && !public_filter(parts[2]) { return false }
+    to == "https://cinemeta-catalogs.strem.io/$id/catalog/$path"
+}
+
+test "only matching public Cinemeta catalogs and poster paths can change host" {
+    let origin = "https://v3-cinemeta.strem.io"
+    let cdn = "https://cinemeta-catalogs.strem.io"
+    let path = "/catalog/movie/top/genre=Sci-Fi&skip=50.json"
+    assert redirect("$origin$path", "$cdn/top$path")
+    assert redirect("$origin/catalog/series/year/genre=2026.json", "$cdn/year/catalog/series/year/genre=2026.json")
+    assert redirect("$origin/catalog/movie/imdbRating.json", "$cdn/imdbRating/catalog/movie/imdbRating.json")
+    assert !redirect("$origin$path", "$cdn/top$path?extra=1")
+    assert !redirect("$origin$path", "$cdn/year$path")
+    assert !redirect("$origin/config$path", "$cdn/top$path")
+    for field in ["search=test", "skip=-1", "genre=", "genre=Drama&search=x", "skip=0&skip=1", "genre=../x", "genre=%2F", "skip=1?token"] {
+        let route = "/catalog/series/top/${field}.json"
+        assert !redirect("$origin$route", "$cdn/top$route")
+    }
+    let poster = "/poster/small/tt1254207/img"
+    assert redirect("https://images.metahub.space$poster", "https://live.metahub.space$poster")
+    assert !redirect("https://images.metahub.space$poster", "https://live.metahub.space$poster#extra")
+}

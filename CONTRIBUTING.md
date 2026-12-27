@@ -9,12 +9,14 @@ Use [private reporting](SECURITY.md) for security issues.
 | Branch | Scope and destination |
 | --- | --- |
 | `main` | Stable, validated release history. Tag releases here. |
-| `develop` | Integration branch for the next milestone. |
-| `feature/*` | One capability, based on and merged to `develop`. |
-| `fix/*` | Regression and its test; target `develop`, or the affected release branch. |
-| `perf/*` | Measurement or optimization with reproducible evidence, targeting `develop`. |
-| `docs/*` | Documentation and editorial work targeting `develop`. |
-| `release/*` | Freeze a version from `develop`, validate and merge to `main`, then synchronize `develop`. |
+| `feature/*` | One capability, based on `main`. |
+| `fix/*` | Regression and its test. |
+| `perf/*` | Measurement or optimization with reproducible evidence. |
+| `docs/*` | Documentation and editorial work. |
+| `release/*` | Prepare a version from `main`, validate both installers and merge to `main`. |
+
+Target `main` or the active release branch. Delete a short-lived branch
+only after confirming its commits reached `main`.
 
 Name branches after their purpose. Describe the branch scope, related issue,
 tests, results and any limitations in the pull request. Use Conventional
@@ -30,15 +32,28 @@ Do not submit media, private addon configuration or personal information.
 ## Local checks
 
 On macOS 15+ install Xcode Command Line Tools and follow
-[the compiler guide](docs/adr/001-blood.md). Run `bash scripts/test.sh`
+[the compiler guide](docs/adr/001-blood.md). For Blood changes, run
+`blood test` in `Core/` during development. Run `bash scripts/test.sh`
 for Blood checks, release-mode tests, a generated C header, and native
 Swift integration tests against offline URL fixtures. `bash scripts/test.sh --live`
 also sends fixed public queries to Cinemeta, OpenSubtitles and Stremio's
-static example addon. It retrieves descriptors only. The offline suite
+static example addon. It checks live movie and series pages, metadata,
+poster images, search, pagination, retry and native rendering. It retrieves
+stream and subtitle descriptors without playing remote media. The offline suite
 generates a short silent H.264 clip, checks playback and exercises AppKit
-with synthetic provider responses and isolated preferences. Run in a
+with synthetic provider responses and isolated preferences. It also serves
+generated HLS fragments and WebVTT on loopback, switches two silent AAC
+tracks and verifies sidecars after seeking. Add `--fullscreen` for actual
+full-screen transitions and `--mpv` to decode a generated clip in the
+detected mpv installation. Run in a
 logged-in macOS session. `bash scripts/test.sh --screenshots` also captures
-the fresh welcome window in `.build/welcome.png`.
+the fresh welcome window in `.build/welcome.png`. With `--live --screenshots`
+the test also captures `.build/movie.png` and `.build/series.png` locally.
+Keep provider artwork out of commits.
+
+After building the tests, `bash scripts/benchmark.sh` writes resource
+samples as JSON lines. It contacts Cinemeta. See the
+[benchmark notes](Benchmarks/README.md) for what the samples cover.
 
 Run `bash scripts/app.sh` for an optimized application. After the tests
 pass, `bash scripts/app.sh --tested-core` can reuse the tested library and
@@ -50,4 +65,5 @@ Use `xcrun swift-format format --in-place --recursive Sources Tests Benchmarks`
 for Swift. See [branding](docs/branding.md) for export and artwork checks.
 
 Run `bash scripts/package.sh` for the tests, app and a verified native DMG
-in `dist/`. See [releasing](docs/releasing.md) for signing and validation.
+in `dist/`. Add `--live` for release validation. See [releasing](docs/releasing.md)
+for signing and validation.

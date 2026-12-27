@@ -1,4 +1,39 @@
-# Launch benchmark
+# Bloodio benchmarks
+
+## 0.1.0 build 2 · Browse and play
+
+[Raw Intel sample](workload-intel-2026-12-26.jsonl) · [Harness](Workload.swift)
+
+One run on 2026-12-26 on a MacBookPro15,2, Intel Core i7-8559U, 16 GiB,
+macOS 15.8.5 (24H350), Swift 6.1.2, optimized x86_64 integration executable
+from the sources in `5a89123`. Power state was not recorded. Run
+`bash scripts/test.sh` followed by `bash scripts/benchmark.sh > workload.jsonl`.
+The installer jobs retain their own `workload-arm64` and `workload-x86_64`
+artifacts with machine details in the job logs.
+
+The test uses fresh preferences, opens Cinemeta Popular, appends the second
+movie page, switches to series and leaves the grid open during playback.
+It samples the test process via `proc_pid_rusage`. Times and CPU are
+cumulative; `elapsedMS` starts after AppKit setup. Poster counts are for
+visible cards only. A separate process generates the ten-second, silent
+1920 × 1080 H.264 clip at 24 fps before measurement.
+
+| Point in this run | Physical footprint |
+| --- | ---: |
+| Welcome, after one second | 12.8 MiB |
+| 100 movies, 10 visible posters | 29.3 MiB |
+| 50 series, two seconds after the first poster | 42.3 MiB |
+| Six seconds into playback with the grid open | 44.6 MiB |
+
+During the 6.034-second playback interval the process used 158 ms of CPU
+time, about 2.6% of one logical CPU. This short synthetic clip is simple
+to decode. The sample includes test instrumentation, excludes system video
+services and GPU use, and provides no measurement of network video or
+energy. Catalog timing and artwork depend on the live service and caches.
+The final sample follows a window close while the harness still holds
+references to the surface and player. It is not a leak test.
+
+## Alpha · Launch benchmark
 
 `Launch.swift` measures the time from starting a fresh process to its first
 visible window. It samples the next 10 seconds without user input. See the

@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             withTitle: "About Bloodio", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Addons…", action: #selector(Browser.showAddons), keyEquivalent: ",").target = browser
+        app.addItem(withTitle: "Default Player…", action: #selector(Browser.playerSettings), keyEquivalent: "").target =
+            browser
         app.addItem(.separator())
         app.addItem(withTitle: "Hide Bloodio", action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit Bloodio", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
@@ -71,6 +73,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = menu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(
+            withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f"
+        )
+        .keyEquivalentModifierMask = [.command, .control]
         window.addItem(withTitle: "Back", action: #selector(back), keyEquivalent: "[").target = self
         NSApp.windowsMenu = window
         NSApp.mainMenu = bar

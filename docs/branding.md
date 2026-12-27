@@ -26,7 +26,7 @@ survive the conversion to paths. Use **Bloodio** in prose.
 | `app-icon.svg`, `app-icon.png`, `Bloodio.icns` | Dock, Finder and application bundle |
 | `installer.png` | 640 × 396 pt Finder background at 2×, with a drag direction cue |
 
-Use Black Cherry Red `#9E173B` and Pure Black `#000000`. The brand red is
+Use cherry red `#DC1F3A` and pure black `#000000`. The brand red is
 for artwork and accents; use light neutral text for readable labels and
 pair selection with shape, text or an accessibility state. Keep at least one
 `o` counter of clear space around the lockup. Below 120 pt of width, prefer

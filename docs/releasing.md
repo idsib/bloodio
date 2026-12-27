@@ -3,9 +3,15 @@
 ## Build and test
 
 Use a logged-in macOS 15+ session and Xcode command line tools. Install a
-[native Blood compiler](adr/001-blood.md) and run `bash scripts/package.sh`.
+[native Blood compiler](adr/001-blood.md) and run `bash scripts/package.sh --live`.
 The script checks Blood and the generated ABI, tests the native windows and
-playback, builds the app and creates `dist/Bloodio-macOS-$(uname -m).dmg`.
+playback, verifies live Cinemeta browsing, builds the app and creates
+`dist/Bloodio-macOS-$(uname -m).dmg`. Repeat provider failures after
+diagnosing the cause. A release needs successful live tests on both CPUs.
+Each native job also records `workload-<arch>.jsonl` for the live catalog
+and generated 1080p playback test. Keep these separate from the DMG assets.
+Use `bash scripts/package.sh --live --mpv --fullscreen` on a Mac with mpv
+and a desktop session to exercise external playback and full-screen transitions.
 The two pinned Python wheels are build tools for the Finder layout only.
 
 The image is compressed, mounted read-only and checked for the Applications
@@ -38,9 +44,10 @@ details out of the repository, logs, pull requests and untrusted builds.
 
 ## Publish
 
-1. Review the changelog, version in `Resources/Info.plist`, user guide,
-   screenshots, raw measurements and known limitations on `develop`.
-2. Cut `release/<version>` and open a PR to `main`. Development checks use
+1. Cut `release/<version>` from `main`. Review the changelog, version and
+   build in `Resources/Info.plist`, user guide, screenshots, raw measurements
+   and known limitations.
+2. Open a PR to `main`. Development checks use
    the checksum-pinned Apple Silicon seed. The [installer workflow](../.github/workflows/package.yml)
    builds both compilers from the pinned revision. Each CPU uses one
    [native job](../.github/workflows/native.yml) for the compiler test,
@@ -58,4 +65,4 @@ details out of the repository, logs, pull requests and untrusted builds.
    draft with the release notes, signing status, minimum OS, known gaps
    and verification instructions. Mark alpha builds as prereleases.
    Verify the uploaded files against the local hashes before publishing,
-   then check the public downloads and synchronize `develop`.
+   then check the public downloads. Delete only merged release branches.

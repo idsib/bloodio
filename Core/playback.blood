@@ -1,0 +1,127 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct Source {
+    name: Option<str> = .None,
+    description: Option<str> = .None,
+    title: Option<str> = .None,
+    url: Option<str> = .None,
+    @std.Json(rename: "externalUrl") external: Option<str> = .None,
+    @std.Json(rename: "ytId") youtube: Option<str> = .None,
+    @std.Json(raw: true) subtitles: str = "null",
+    @std.Json(rename: "behaviorHints") hints: Option<Source.Hints> = .None,
+}
+
+@derive(std.Json)
+priv struct Source.Hints {
+    filename: Option<str> = .None,
+    @std.Json(rename: "videoHash") hash: Option<str> = .None,
+    @std.Json(rename: "videoSize") size: Option<u64> = .None,
+    @std.Json(raw: true, rename: "proxyHeaders") headers: str = "null",
+}
+
+priv fn video_link(id: str) -> Option<str> {
+    if id.len() != 11 { return .None }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return .None }
+    }
+    .Some("https://www.youtube.com/watch?v=$id")
+}
+
+/// Never forward addon headers. The host checks the full URL before opening any destination.
+priv fn source(row: std.json.Cursor) -> Source fails { std.json.Bad } {
+    let s = row.decode<Source>()?
+    if s.hints is .Some(hints) {
+        if hints.headers != "null" {
+            s.url = .None
+            s.hints = .None
+        }
+    }
+    if s.youtube is .Some(id) {
+        if s.external.is_none() { s.external = video_link(id) }
+    }
+    if !s.subtitles.starts_with("[") { s.subtitles = "null" }
+    move s
+}
+
+priv fn sources(rows: std.json.Cursor) -> Vec<Source> fails { std.json.Bad } {
+    let result: Vec<Source> = []
+    let list = rows
+    loop {
+        let .Some(row) = list.next_elem()? else { break }
+        let .Ok(s) = try source(row) else { continue }
+        result.push(move s)
+        if result.len() >= 500 { break }
+    }
+    move result
+}
+
+priv fn listings(data: [u8]) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { return "" }
+    let items = sources(root.field("streams")?)?
+    if !docs.at_end() { return "" }
+    std.json.encode(items)
+}
+
+@export("bloodio_streams")
+pub fn streams(data: [u8], mut out: [u8]) -> u64 {
+    if data.len() > 6291456 { return 0 }
+    let result = listings(data) ?? ""
+    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
+    result.len()
+}
+
+/// One URL on stdin keeps media addresses out of the process list.
+@export("bloodio_playlist")
+pub fn playlist(data: [u8], local: bool, mut out: [u8]) -> u64 {
+    if data.is_empty() || data.len() > 16384 { return 0 }
+    let url = std.text.from_utf8_slice(data) ?? ""
+    if local {
+        if !url.starts_with("file:///") { return 0 }
+    } else if !std.text.ascii_lower_str(url).starts_with("https://") { return 0 }
+    for i in 0..url.len() {
+        if url.byte(i) < 33 || url.byte(i) == 127 { return 0 }
+    }
+    let entry = "#EXTM3U\n$url\n"
+    if entry.len() > out.len() { return 0 }
+    let _ = std.slice.copy_bytes(mut out, entry)
+    entry.len()
+}
+
+/// Relative jumps stay within the seekable range, including a sliding HLS window.
+@export("bloodio_seek")
+pub fn seek(current: i64, delta: i64, start: i64, end: i64) -> i64 {
+    if end <= start { return current }
+    let target = current.checked_add(delta) ?? if delta < 0 { start } else { end }
+    std.num.clamp(target, start, end)
+}
+
+test "direct, proxy-only and external sources stay separate" {
+    let data = r#"{"streams":[null,{"url":"https://video.example.org/item.m3u8","subtitles":[]},{"url":"https://video.example.org/private","behaviorHints":{"proxyHeaders":{"request":{}}}},{"ytId":"abcdefgh_1-"},{"ytId":"abc&efgh_1-"},{"infoHash":"unsupported"}]}"#
+    let list = std.json.decode<Vec<Source>>(listings(data)?)?
+    assert list.len() == 5 && list[0].url.is_some() && list[1].url.is_none()
+    assert list[2].external == .Some("https://www.youtube.com/watch?v=abcdefgh_1-")
+    assert list[3].external.is_none() && list[4].url.is_none()
+    assert (listings("{}") ?? "") == ""
+}
+
+test "seek bounds and invalid ranges" {
+    assert seek(5, -10, 0, 60) == 0
+    assert seek(59, 10, 0, 60) == 60
+    assert seek(150, -30, 130, 180) == 130
+    assert seek(12, 10, 0, 0) == 12
+    assert seek(std.i64.MAX, 1, 0, 90) == 90
+}
+
+test "mpv receives only one URL and addons cannot request local files" {
+    let out: [u8; 128] = [0; 128]
+    let link = "https://example.org/a.m3u8?x=1&y=2"
+    let n = playlist(link, false, mut out)
+    assert std.text.from_utf8_slice(out[0..n])? == "#EXTM3U\n$link\n"
+    assert playlist("file:///a%20b.mp4", true, mut out) > 0
+    for bad in ["file:///a.mp4", "http://example.org/a", "$link\nfile:///a.mp4", "$link\r#EXTINF:1", "--help"] {
+        assert playlist(bad, false, mut out) == 0
+    }
+}

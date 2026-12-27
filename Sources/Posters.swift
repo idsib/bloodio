@@ -36,6 +36,7 @@ enum Artwork {
 
 final class Poster: NSView {
     private var request: Task<Void, Never>?
+    private var address: String?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -50,11 +51,18 @@ final class Poster: NSView {
     required init?(coder: NSCoder) { nil }
 
     func show(_ raw: String?) {
+        guard raw != address else { return }
+        address = raw
         request?.cancel()
         layer?.contents = nil
         guard let raw else { return }
         request = Task { [weak self] in
-            guard let image = await Artwork.image(raw), !Task.isCancelled, let self else { return }
+            let image = await Artwork.image(raw)
+            guard !Task.isCancelled, let self else { return }
+            guard let image else {
+                self.address = nil
+                return
+            }
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let fade = CATransition()
                 fade.duration = 0.15
@@ -95,7 +103,7 @@ private final class PosterItem: NSCollectionViewItem {
     override var isSelected: Bool {
         didSet {
             poster.layer?.borderWidth = isSelected ? 3 : 0.6
-            poster.layer?.borderColor = (isSelected ? NSColor.white : .separatorColor).cgColor
+            poster.layer?.borderColor = (isSelected ? NSColor.cherry : .separatorColor).cgColor
         }
     }
 
@@ -154,9 +162,14 @@ final class PosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionVi
     }
 
     func display(_ media: [Media], reset: Bool = true) {
+        let previous = items.count
         items = media
-        cards.reloadData()
-        if reset { cards.scroll(.zero) }
+        if reset {
+            cards.reloadData()
+            cards.scroll(.zero)
+        } else {
+            cards.insertItems(at: Set((previous..<items.count).map { IndexPath(item: $0, section: 0) }))
+        }
     }
 
     private func show(_ index: Int) {

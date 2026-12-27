@@ -9,7 +9,11 @@ final class Browser: NSObject {
         backing: .buffered, defer: false)
     private let root = NSView()
     private let search = NSSearchField()
-    private let grid = PosterGrid(frame: .zero)
+    private lazy var grid: PosterGrid = {
+        let view = PosterGrid(frame: .zero)
+        view.open = { [weak self] item in self?.showDetail(item) }
+        return view
+    }()
     private let state = label("", 13, secondary: true)
     private var catalogView: NSView?
     private var operation: Task<Void, Never>?
@@ -24,7 +28,8 @@ final class Browser: NSObject {
     private var genre = ""
     private var titles: [Media] = []
     private var more: ActionButton?
-    private var searching = false
+    private var nextSkip: Int?
+    private var query = ""
     private var canReturn = false
 
     init(client: Client = .shared, defaults: UserDefaults = .standard) {
@@ -47,8 +52,11 @@ final class Browser: NSObject {
         search.controlSize = .large
         search.target = self
         search.action = #selector(submit)
-        search.widthAnchor.constraint(equalToConstant: 234).isActive = true
-        grid.open = { [weak self] item in self?.showDetail(item) }
+        let searchWidth = search.widthAnchor.constraint(equalToConstant: 234)
+        searchWidth.priority = .defaultHigh
+        searchWidth.isActive = true
+        search.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
     func start(fresh: Bool = false) {
@@ -84,7 +92,44 @@ final class Browser: NSObject {
         column.setCustomSpacing(26, after: line)
         let page = NSView()
         page.center(column)
+        let player = playerButton()
+        player.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(player)
+        player.topAnchor.constraint(equalTo: page.topAnchor).isActive = true
+        player.trailingAnchor.constraint(equalTo: page.trailingAnchor).isActive = true
         replace(page)
+    }
+
+    private func playerButton() -> ActionButton {
+        let button = ActionButton("Player…", symbol: "play.rectangle") { [weak self] in self?.playerSettings() }
+        button.toolTip = "Choose the default player"
+        return button
+    }
+
+    @objc func playerSettings() {
+        window.makeKeyAndOrderFront(nil)
+        let dialog = NSAlert()
+        let available = MPV.detect() != nil
+        dialog.messageText = "Default player"
+        dialog.informativeText =
+            available
+            ? "Bloodio includes subtitle discovery. Choosing mpv sends the selected file or stream address to the installed mpv player."
+            : "Bloodio plays files and HTTPS streams. Install mpv in Applications or with Homebrew or MacPorts to use it as your default."
+        let choice = Picker(
+            "Default player", items: ["Bloodio", available ? "mpv" : "mpv (not found)"],
+            selected: available && defaults.bool(forKey: MPV.preference) ? 1 : 0
+        ) { _ in }
+        choice.autoenablesItems = false
+        choice.item(at: 1)?.isEnabled = available
+        choice.frame = NSRect(x: 0, y: 0, width: 240, height: 32)
+        dialog.accessoryView = choice
+        dialog.addButton(withTitle: "Save")
+        dialog.addButton(withTitle: "Cancel")
+        dialog.beginSheetModal(for: window) { [defaults] response in
+            if response == .alertFirstButtonReturn {
+                defaults.set(available && choice.indexOfSelectedItem == 1, forKey: MPV.preference)
+            }
+        }
     }
 
     private func loading(_ text: String) {
@@ -202,14 +247,7 @@ final class Browser: NSObject {
             rows.append(row)
         }
         let list = stack(rows, gap: 26)
-        let scroll = NSScrollView()
-        let document = FlippedView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.documentView = document
-        document.translatesAutoresizingMaskIntoConstraints = false
-        document.fill(with: list, inset: 4)
-        document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        let scroll = scrolling(list)
         for row in rows { row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
         let intro = stack([label("Addons", 26, weight: .bold), note], gap: 8)
         let column = stack([actions, intro, scroll], gap: 28)
@@ -234,27 +272,26 @@ final class Browser: NSObject {
         index = 0
         genre = ""
         search.stringValue = ""
-        browse()
+        submit()
     }
 
     private func browse() {
         operation?.cancel()
         canReturn = false
-        searching = !search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let header = stack(
             [
-                brand(150), NSView(), search,
+                brand(150), NSView(), search, playerButton(),
                 ActionButton("Open…", symbol: "folder") { [weak self] in self?.openFile() },
                 ActionButton("Addons", symbol: "puzzlepiece.extension") { [weak self] in self?.showAddons() },
             ], horizontal: true)
         var controls: [NSView] = []
         more = nil
-        if searching {
+        if !query.isEmpty {
             controls.append(label("Search results", 24, weight: .bold))
             controls.append(
                 ActionButton("Clear") { [weak self] in
                     self?.search.stringValue = ""
-                    self?.browse()
+                    self?.submit()
                 })
         } else if catalogs.indices.contains(index) {
             let catalog = catalogs[index].catalog
@@ -268,7 +305,7 @@ final class Browser: NSObject {
                     self?.browse()
                 })
             if !catalog.genres.isEmpty {
-                let required = catalog.required.contains("genre")
+                let required = catalog.genreRequired
                 if required && genre.isEmpty { genre = catalog.genres[0] }
                 let values = (required ? [] : [""]) + catalog.genres
                 let names = values.map { $0.isEmpty ? "All genres" : $0 }
@@ -278,7 +315,7 @@ final class Browser: NSObject {
                         self?.load(reset: true)
                     })
             }
-            if catalog.accepts("skip") {
+            if catalog.paged {
                 more = ActionButton("Load more") { [weak self] in self?.load(reset: false) }
             }
         }
@@ -293,18 +330,30 @@ final class Browser: NSObject {
         load(reset: true)
     }
 
-    @objc private func submit() { browse() }
+    @objc private func submit() {
+        query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        browse()
+    }
+
+    private func showCount() {
+        more?.isEnabled = nextSkip != nil
+        state.stringValue = titles.isEmpty ? "No titles found" : "\(titles.count) titles"
+    }
 
     private func load(reset: Bool) {
+        guard reset || nextSkip != nil else { return }
         operation?.cancel()
+        more?.isEnabled = false
         if reset {
+            nextSkip = nil
             titles = []
             grid.display([])
         }
-        let text = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = query
+        let skip = nextSkip ?? 0
         let library = self.library
         var endpoint: URL?
-        if !searching {
+        if text.isEmpty {
             guard catalogs.indices.contains(index) else {
                 state.stringValue = "Search or install a catalog addon."
                 return
@@ -312,7 +361,7 @@ final class Browser: NSObject {
             let (addon, catalog) = catalogs[index]
             var extras = [String: String]()
             if !genre.isEmpty { extras["genre"] = genre }
-            if !reset { extras["skip"] = String(titles.count) }
+            if !reset { extras["skip"] = String(skip) }
             endpoint = addon.endpoint("catalog", catalog.type, catalog.id, extras: extras)
             guard endpoint != nil else {
                 state.stringValue = "Unsupported catalog filter"
@@ -320,12 +369,14 @@ final class Browser: NSObject {
             }
         }
         state.stringValue = "Loading…"
-        more?.isEnabled = false
         operation = Task { [weak self] in
             do {
                 let page: [Media]
+                var next: Int?
                 if let endpoint {
-                    page = try await library.client.request(CatalogResult.self, at: endpoint).items
+                    let result = try await library.client.catalog(at: endpoint, skip: skip)
+                    page = result.items
+                    next = result.nextSkip
                 } else {
                     page = try await library.search(text)
                 }
@@ -333,13 +384,13 @@ final class Browser: NSObject {
                 var seen = Set(self.titles.map { $0.type + "\0" + $0.id })
                 let fresh = page.filter { seen.insert($0.type + "\0" + $0.id).inserted }
                 self.titles += fresh.prefix(2000 - self.titles.count)
-                self.grid.display(self.titles, reset: reset)
-                self.more?.isEnabled = !fresh.isEmpty && self.titles.count < 2000
-                self.state.stringValue = self.titles.isEmpty ? "No titles found" : "\(self.titles.count) titles"
+                self.nextSkip = !fresh.isEmpty && self.titles.count < 2000 ? next : nil
+                if !fresh.isEmpty { self.grid.display(self.titles, reset: reset) }
+                self.showCount()
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.state.stringValue = ClientError.message(error)
-                self?.more?.isEnabled = !reset
+                self?.more?.isEnabled = self?.nextSkip != nil
             }
         }
     }
@@ -350,7 +401,7 @@ final class Browser: NSObject {
         if let catalogView {
             canReturn = false
             replace(catalogView)
-            if titles.isEmpty { load(reset: true) }
+            if titles.isEmpty { load(reset: true) } else { showCount() }
         } else if providers.isEmpty {
             welcome()
         } else {
@@ -372,7 +423,7 @@ final class Browser: NSObject {
     private func showDetail(_ item: Media) {
         operation?.cancel()
         canReturn = true
-        let provider = searching ? nil : catalogs[index].addon
+        let provider = query.isEmpty ? catalogs[index].addon : nil
         let detail = Detail(item: item, library: library)
         detail.back = { [weak self] in self?.back() }
         detail.manage = { [weak self] in self?.showAddons() }
@@ -422,13 +473,43 @@ final class Browser: NSObject {
     }
 
     func play(_ url: URL, _ title: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil) {
+        if defaults.bool(forKey: MPV.preference) {
+            let fallback = { [weak self] in
+                guard let self else { return }
+                let dialog = NSAlert()
+                dialog.messageText = "mpv couldn’t open this source"
+                dialog.informativeText = "Check your mpv installation or try the built-in player."
+                dialog.addButton(withTitle: "Play in Bloodio")
+                dialog.addButton(withTitle: "Cancel")
+                dialog.beginSheetModal(for: self.window) { [weak self] response in
+                    if response == .alertFirstButtonReturn {
+                        self?.playNative(url, title, inline: inline, discover: discover)
+                    }
+                }
+            }
+            guard let executable = MPV.detect() else { return fallback() }
+            do {
+                let process = try MPV.command(url, executable: executable)
+                process.terminationHandler = { process in
+                    if process.terminationReason == .exit && process.terminationStatus != 0 {
+                        Task { @MainActor in fallback() }
+                    }
+                }
+                try process.run()
+                player?.close()
+                player = nil
+            } catch { fallback() }
+            return
+        }
+        playNative(url, title, inline: inline, discover: discover)
+    }
+
+    private func playNative(_ url: URL, _ title: String, inline: [Subtitle], discover: (() async throws -> [Subtitle])?)
+    {
         do {
             player?.close()
             player = try PlayerWindow(url: url, name: title, inline: inline, discover: discover)
+            player?.onClose = { [weak self] in self?.player = nil }
         } catch { alert(window, title: "Couldn’t open media", detail: ClientError.message(error)) }
     }
-}
-
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
 }
