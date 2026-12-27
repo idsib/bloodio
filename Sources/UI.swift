@@ -1,19 +1,38 @@
 import AppKit
 
-extension NSColor {
-    static let cherry = NSColor(srgbRed: 220 / 255, green: 31 / 255, blue: 58 / 255, alpha: 1)
-}
-
 @MainActor
-func label(_ text: String, _ size: CGFloat = 14, weight: NSFont.Weight = .regular, secondary: Bool = false)
+func label(_ text: String, _ size: CGFloat? = nil, weight: NSFont.Weight = .regular, secondary: Bool = false)
     -> NSTextField
 {
     let field = NSTextField(labelWithString: text)
-    field.font = .systemFont(ofSize: size, weight: weight)
-    field.textColor = secondary ? .secondaryLabelColor : .white
+    field.font = .systemFont(ofSize: size ?? Hero.current.body.font, weight: weight)
+    field.textColor = NSColor(hero: secondary ? Hero.current.muted : Hero.current.foreground)
     field.lineBreakMode = .byTruncatingTail
     field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return field
+}
+
+@MainActor
+func wrapping(_ text: String, style: Hero.Paint? = nil, weight: NSFont.Weight = .regular) -> NSTextField {
+    let field = NSTextField(wrappingLabelWithString: text)
+    let paint = style ?? Hero.current.caption
+    field.font = .systemFont(ofSize: paint.font, weight: weight)
+    field.textColor = NSColor(hero: paint.text)
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    field.setContentCompressionResistancePriority(.required, for: .vertical)
+    return field
+}
+
+@MainActor
+func settingRow(_ title: String, _ detail: String, control: NSView) -> NSView {
+    var lines: [NSView] = [label(title, weight: .medium)]
+    if !detail.isEmpty { lines.append(wrapping(detail)) }
+    let info = column(lines, gap: 5)
+    info.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    control.setContentHuggingPriority(.required, for: .horizontal)
+    let row = stack([info, control], horizontal: true, gap: 16)
+    row.distribution = .fill
+    return row
 }
 
 @MainActor
@@ -23,7 +42,41 @@ func stack(_ views: [NSView], horizontal: Bool = false, gap: CGFloat = 12) -> NS
     box.spacing = gap
     box.alignment = horizontal ? .centerY : .leading
     box.detachesHiddenViews = true
+    if horizontal {
+        for view in views where type(of: view) == NSView.self {
+            view.setContentHuggingPriority(.init(1), for: .horizontal)
+            view.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        }
+    }
     return box
+}
+
+@MainActor
+func column(_ rows: [NSView], gap: CGFloat = 16) -> NSStackView {
+    let group = stack(rows, gap: gap)
+    for row in rows { row.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true }
+    return group
+}
+
+@MainActor
+func searchBox(_ field: NSSearchField, placeholder: String) -> NSView {
+    let paint = Hero.current.search
+    field.placeholderString = placeholder
+    field.setAccessibilityLabel(placeholder)
+    field.sendsWholeSearchString = true
+    field.isBordered = false
+    field.drawsBackground = false
+    field.font = .systemFont(ofSize: paint.font)
+    field.textColor = NSColor(hero: Hero.current.foreground)
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    (field.cell as? NSSearchFieldCell)?.searchButtonCell?.image = Hero.icon("search", ink: paint.text, size: 16)
+    let frame = heroCard(field, style: paint, inset: 7)
+    let width = frame.widthAnchor.constraint(equalToConstant: 320)
+    width.priority = .defaultHigh
+    width.isActive = true
+    frame.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+    frame.heightAnchor.constraint(equalToConstant: paint.height).isActive = true
+    return frame
 }
 
 private final class FlippedView: NSView {
@@ -69,34 +122,83 @@ extension NSView {
 
 final class ActionButton: NSButton {
     private let handler: () -> Void
+    private let paint: Hero.Paint
+    private let leading: Bool
+    private var hovered = false
+    private var tracking: NSTrackingArea?
 
-    init(_ text: String, symbol: String? = nil, primary: Bool = false, action: @escaping () -> Void) {
+    init(
+        _ text: String, symbol: String? = nil, primary: Bool = false, style: Hero.Paint? = nil,
+        leading: Bool = false, action: @escaping () -> Void
+    ) {
         handler = action
+        self.leading = leading
+        paint = style ?? (primary ? Hero.current.primary : Hero.current.button)
         super.init(frame: .zero)
         title = text
         target = self
         self.action = #selector(invoke)
         setButtonType(.momentaryPushIn)
-        bezelStyle = .rounded
-        controlSize = .large
-        font = .systemFont(ofSize: 13, weight: .medium)
-        if primary {
-            isBordered = false
-            wantsLayer = true
-            layer?.cornerRadius = 7
-            layer?.backgroundColor = NSColor.cherry.cgColor
-            contentTintColor = .white
-        }
+        isBordered = false
+        focusRingType = .exterior
+        font = .systemFont(ofSize: paint.font, weight: .medium)
         if let symbol {
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            image = Hero.icon(symbol, ink: paint.text, size: leading ? 19 : 16)
             imagePosition = .imageLeading
         }
-        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(leading ? .defaultLow : .required, for: .horizontal)
     }
 
     override var intrinsicContentSize: NSSize {
-        let size = super.intrinsicContentSize
-        return isBordered ? size : NSSize(width: size.width + 26, height: 30)
+        let width = (title as NSString).size(withAttributes: [.font: font!]).width
+        return NSSize(
+            width: ceil(width) + 2 * paint.padding + (image.map { $0.size.width + 8 } ?? 0), height: paint.height)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect], owner: self,
+            userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+    }
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: paint.radius, yRadius: paint.radius).fill()
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let fill = isHighlighted ? paint.pressed : (hovered && isEnabled ? paint.hover : paint.fill)
+        let opacity: CGFloat = isEnabled ? 1 : 0.45
+        NSColor(hero: fill).setFill()
+        drawFocusRingMask()
+        let offset = leading ? 14 : max(0, (bounds.width - intrinsicContentSize.width) / 2 + paint.padding)
+        var x = offset
+        if let image {
+            let rect = NSRect(
+                x: x, y: bounds.midY - image.size.height / 2, width: image.size.width, height: image.size.height)
+            image.draw(
+                in: rect, from: .zero, operation: .sourceOver, fraction: opacity, respectFlipped: true, hints: nil)
+            x += rect.width + (leading ? 12 : 8)
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font!, .foregroundColor: NSColor(hero: paint.text).withAlphaComponent(opacity),
+            .paragraphStyle: paragraph,
+        ]
+        let height = (title as NSString).size(withAttributes: attributes).height
+        let box = NSRect(
+            x: x, y: (bounds.midY - height / 2).rounded(), width: max(0, bounds.width - x - 3), height: ceil(height))
+        (title as NSString).draw(in: box, withAttributes: attributes)
     }
 
     required init?(coder: NSCoder) { nil }

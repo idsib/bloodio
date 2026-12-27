@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One ephemeral connection pool. A task owns its receiver until completion;
 /// URLSession calls delegates on its serial queue.
@@ -18,12 +19,14 @@ final class Client: @unchecked Sendable {
 
     private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let limit: Int
-        let continuation: CheckedContinuation<Data, Error>
+        let redirects: Bool
+        let continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>
         var data = Data()
         var failure: ClientError?
 
-        init(_ limit: Int, _ continuation: CheckedContinuation<Data, Error>) {
+        init(_ limit: Int, redirects: Bool, _ continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
             self.limit = limit
+            self.redirects = redirects
             self.continuation = continuation
         }
 
@@ -32,14 +35,19 @@ final class Client: @unchecked Sendable {
             willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard let source = task.originalRequest?.url, let url = request.url,
+            guard redirects, let source = task.originalRequest?.url, let url = request.url,
                 Address.allowsRedirect(from: source, to: url)
             else {
                 failure = .redirect
                 completionHandler(nil)
                 return
             }
-            completionHandler(request)
+            var next = request
+            if task.originalRequest?.httpMethod == "HEAD" { next.httpMethod = "HEAD" }
+            if let range = task.originalRequest?.value(forHTTPHeaderField: "Range") {
+                next.setValue(range, forHTTPHeaderField: "Range")
+            }
+            completionHandler(next)
         }
 
         func urlSession(
@@ -48,7 +56,7 @@ final class Client: @unchecked Sendable {
         ) {
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 failure = failure ?? .status(http.statusCode)
-            } else if response.expectedContentLength > Int64(limit) {
+            } else if dataTask.originalRequest?.httpMethod != "HEAD", response.expectedContentLength > Int64(limit) {
                 failure = .limit
             }
             completionHandler(failure == nil ? .allow : .cancel)
@@ -68,36 +76,60 @@ final class Client: @unchecked Sendable {
                 continuation.resume(throwing: failure)
             } else if error != nil {
                 continuation.resume(throwing: ClientError.unavailable)
+            } else if let response = task.response as? HTTPURLResponse {
+                continuation.resume(returning: (data, response))
             } else {
-                continuation.resume(returning: data)
+                continuation.resume(throwing: ClientError.response)
             }
         }
     }
 
     func fetch(_ url: URL, limit: Int) async throws -> Data {
+        try await send(URLRequest(url: url), limit: limit, redirects: true)
+    }
+
+    func send(_ request: URLRequest, limit: Int, redirects: Bool = false) async throws -> Data {
+        try await response(request, limit: limit, redirects: redirects).0
+    }
+
+    func response(_ request: URLRequest, limit: Int, redirects: Bool, timeout: Duration? = nil) async throws -> (
+        Data, HTTPURLResponse
+    ) {
         try Task.checkCancellation()
-        guard Address.publicURL(url.absoluteString) != nil else { throw ClientError.url }
-        let task = session.dataTask(with: url)
-        let data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-                task.delegate = Receiver(limit, continuation)
-                task.resume()
+        guard let url = request.url, Address.publicURL(url.absoluteString) != nil else { throw ClientError.url }
+        let active = OSAllocatedUnfairLock<URLSessionDataTask?>(initialState: nil)
+        var timer: Task<Void, Error>?
+        defer { timer?.cancel() }
+        do {
+            let reply: (Data, HTTPURLResponse) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let task = session.dataTask(with: request)
+                    task.delegate = Receiver(limit, redirects: redirects, continuation)
+                    // Cancellation must never complete the request before the delegate owns the continuation.
+                    active.withLock { $0 = task }
+                    if let timeout {
+                        timer = Task {
+                            try await Task.sleep(for: timeout)
+                            task.cancel()
+                        }
+                    }
+                    if Task.isCancelled { task.cancel() }
+                    task.resume()
+                }
+            } onCancel: {
+                active.withLock { $0 }?.cancel()
             }
-        } onCancel: {
-            task.cancel()
+            try Task.checkCancellation()
+            return reply
+        } catch {
+            try Task.checkCancellation()
+            throw error
         }
-        try Task.checkCancellation()
-        return data
     }
 
     func load(_ url: URL) async throws -> Addon {
         let address = try Address.manifest(url.absoluteString)
         return try await Addon(url: address, data: fetch(address, limit: 524288))
-    }
-
-    func request<T: Decodable>(_ type: T.Type, at url: URL) async throws -> T {
-        let body = try await fetch(url, limit: 6_291_456)
-        do { return try JSONDecoder().decode(type, from: body) } catch { throw ClientError.response }
     }
 
     func catalog(at url: URL, skip: Int = 0) async throws -> CatalogResult {
@@ -108,7 +140,7 @@ final class Client: @unchecked Sendable {
 }
 
 struct Library {
-    private static let requestLimit = 24
+    static let requestLimit = 24
     let addons: [Addon]
     var client = Client.shared
 
@@ -142,12 +174,12 @@ struct Library {
             } catch { failure = error }
         }
         if !urls.isEmpty { throw failure }
-        return Details(item: item, directors: [], cast: [], trailers: [])
+        return Details(item: item, directors: [], cast: [], trailers: [], language: "", country: "")
     }
 
-    func selection(_ media: Media, fallback: Media) async throws -> VideoSelection? {
+    func selection(_ media: Media, fallback: Media, resume: String? = nil) async throws -> VideoSelection? {
         guard media.type != "tv", let rows = media.videos ?? fallback.videos else { return nil }
-        let preferred = media.behaviorHints?.defaultVideoId ?? fallback.behaviorHints?.defaultVideoId ?? ""
+        let preferred = resume ?? media.behaviorHints?.defaultVideoId ?? fallback.behaviorHints?.defaultVideoId ?? ""
         guard let selection = Engine.videos(rows, preferred: preferred) else { throw ClientError.response }
         return selection.seasons.isEmpty ? nil : selection
     }
@@ -160,12 +192,6 @@ struct Library {
             return list
         }
         return results.flatMap { $0 }
-    }
-
-    func subtitles(type: String, id: String, hints: [String: String]) async throws -> [Subtitle] {
-        let urls = addons.compactMap { $0.endpoint("subtitles", type, id, extras: hints) }
-        let results = try await all(urls) { try await client.request(SubtitleResult.self, at: $0) }
-        return results.flatMap(\.subtitles).compactMap(\.value)
     }
 
     // Keep installation order even if the second provider finishes first.

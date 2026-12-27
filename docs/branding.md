@@ -34,6 +34,12 @@ the symbol. Do not recolor, skew, outline, animate the bite, add effects or
 set substitute type over the lettering. The README uses the transparent
 PNG directly, with no background, border or shadow.
 
+The macOS interface resolves BloodHeroUI's Blood Red preset for each
+appearance, using the same accent in both. `Core/design.blood` supplies
+the type scale and component states. AppKit draws the Lucide symbols
+from the pinned package and exposes accessibility labels and selection.
+Keep the brand artwork independent of the interface theme.
+
 ## Reproduction
 
 Edit `symbol.svg` and run `python3 scripts/branding.py` on macOS with

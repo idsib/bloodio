@@ -26,11 +26,61 @@ priv fn timestamp(raw: str) -> u64 {
     ((hour * 60 + minute) * 60 + second) * 1000 + ms
 }
 
+// Read timed text only. Never interpret ASS drawings, styles, embedded files or fonts.
+priv fn dialogue(line: str) -> Option<Cue> {
+    if line.len() > 8192 || !line.starts_with("Dialogue:") { return .None }
+    let pos = 0u64
+    let _ = std.text.next_field(line, ",", mut pos) ?? ""
+    let start_text = (std.text.next_field(line, ",", mut pos) ?? "").trim()
+    let end_text = (std.text.next_field(line, ",", mut pos) ?? "").trim()
+    let start = timestamp("${start_text}0")
+    let end = timestamp("${end_text}0")
+    if end == std.u64.MAX || start >= end { return .None }
+    for _i in 0..6 { let _ = std.text.next_field(line, ",", mut pos) ?? "" }
+    if pos >= line.len() { return .None }
+    let text = ""
+    while pos < line.len() {
+        let open = line.find_from("{", pos) ?? line.len()
+        text.push(line[pos..open])
+        if open == line.len() { break }
+        let close = line.find_from("}", open) ?? line.len()
+        if close == line.len() { return .None }
+        let tags = line[open..close]
+        let from = 0u64
+        while from < tags.len() {
+            let .Ok(at) = try tags.find_from("\\p", from) else { break }
+            from = at + 2
+            while from < tags.len() && tags.byte(from) == ' ' { from += 1 }
+            if from < tags.len() && tags.byte(from) >= '1' && tags.byte(from) <= '9' { return .None }
+        }
+        pos = close + 1
+    }
+    text = text.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").trim()
+    if text.is_empty() || text.len() > 4096 { return .None }
+    .Some(Cue { start, end, text: move text })
+}
+
 priv fn cues(source: str) -> Vec<Cue> {
     let result: Vec<Cue> = []
     let pos = 0u64
+    let events = false
+    let metadata = false
     while pos < source.len() && result.len() < 20000 {
         let line = std.text.next_field(source, "\n", mut pos) ?? ""
+        if metadata {
+            if line.trim().is_empty() { metadata = false }
+            continue
+        }
+        if line.starts_with("NOTE ") || line.starts_with("NOTE\t") || line.trim() == "NOTE"
+            || line.trim() == "STYLE" || line.trim() == "REGION" {
+            metadata = true
+            continue
+        }
+        if line.starts_with("[") { events = line.trim() == "[Events]" }
+        if events {
+            if dialogue(line) is .Some(cue) { result.push(move cue) }
+            continue
+        }
         if line.len() > 256 || !line.contains("-->") { continue }
         let times = line.split("-->")
         if times.len() != 2 { continue }
@@ -63,7 +113,7 @@ pub fn captions(data: [u8], mut out: [u8]) -> u64 {
 }
 
 test "WebVTT cue settings and CRLF SubRip blocks" {
-    let list = cues("WEBVTT\n\n00:01.100 --> 00:02.500 align:start\nA\nB\n\n2\r\n01:00:00,000 --> 01:00:01,040\r\nHola")
+    let list = cues("WEBVTT\n\nNOTE comment\n00:00.000 --> 00:00.500\nIgnored\n\n00:01.100 --> 00:02.500 align:start\nA\nB\n\n2\r\n01:00:00,000 --> 01:00:01,040\r\nHola")
     assert list.len() == 2
     assert list[0].start == 1100 && list[0].end == 2500
     assert list[0].text == "A\nB"
@@ -75,4 +125,11 @@ test "invalid, reversed and out-of-range timestamps" {
     assert cues("00:02.000 --> 00:01.000\nA\n\n00:00.000 --> 00:60.000\nB").is_empty()
     assert timestamp("123456789:00:00.000") == std.u64.MAX
     assert timestamp("00:00.000") == 0
+}
+
+test "ASS and SSA standard dialogue is plain text, captions can contain commas" {
+    let list = cues("[Script Info]\n[Events]\r\nDialogue: 0,0:00:02.30,0:00:03.04,Default,,0,0,0,,{\\i1}One, two\\Nthree{\\i0}\r\nDialogue: 0,0:00:04.25,0:00:05.00,Default,,0,0,0,,{\\p1}m 0 0\nDialogue: 0,0:00:07.00,0:00:08.00,bad")
+    assert list.len() == 1 && list[0].start == 2300 && list[0].end == 3040 && list[0].text == "One, two\nthree"
+    let placed = cues("[Events]\nDialogue: Marked=0,0:00:01.00,0:00:02.25,Signs,,0,0,0,,{\\pos(100,50)}Sign")
+    assert placed.len() == 1 && placed[0].text == "Sign"
 }

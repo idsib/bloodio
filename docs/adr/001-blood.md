@@ -25,7 +25,10 @@ These compilers are development tools
 and must never be embedded in the application.
 
 Read the [Blood skill for the pinned revision](https://github.com/anomalyco/blood/blob/e83dea253205952e73833e9725eb1e62f99694c1/skills/blood/SKILL.md).
-With the compiler on `PATH`, run `blood test` from `Core/` while editing.
+With the compiler on `PATH`, run `blood pkg fetch` in `Core/` to verify the
+dependencies in `package.lock`, then `blood test` while editing. The full
+test script also performs this fetch. BloodHeroUI is pinned at
+[`17348da`](https://github.com/Porabuild/BloodHeroUI/tree/17348da31a19a7436e05d93e83b3df591407926c).
 Set `BLOOD_BIN` to the absolute path of a matching installed compiler to
 use it in the build scripts. Keep its `std-store` beside the executable.
 

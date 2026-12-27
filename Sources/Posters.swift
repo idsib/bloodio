@@ -41,10 +41,10 @@ final class Poster: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
-        layer?.borderColor = NSColor.separatorColor.cgColor
+        layer?.backgroundColor = NSColor(hero: Hero.current.button.fill).cgColor
+        layer?.borderColor = NSColor(hero: Hero.current.divider).cgColor
         layer?.borderWidth = 0.6
-        layer?.cornerRadius = 9
+        layer?.cornerRadius = Hero.current.card.radius / 2
         layer?.masksToBounds = true
         layer?.contentsGravity = .resizeAspectFill
     }
@@ -81,6 +81,10 @@ private final class PosterItem: NSCollectionViewItem {
     let poster = Poster(frame: .zero)
     let titleLabel = label("", 14, weight: .medium)
     let subtitle = label("", 12, secondary: true)
+    let progress = NSView()
+    let filled = NSView()
+    private var progressWidth: NSLayoutConstraint?
+    private let placeholder = NSImageView()
 
     override func loadView() {
         view = NSView()
@@ -90,11 +94,37 @@ private final class PosterItem: NSCollectionViewItem {
         poster.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         titleLabel.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         subtitle.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+        placeholder.image = Hero.icon("film", ink: Hero.current.muted, size: 32)
+        placeholder.setAccessibilityElement(false)
+        poster.center(placeholder)
+        progress.wantsLayer = true
+        filled.wantsLayer = true
+        progress.layer?.backgroundColor = NSColor(hero: Hero.current.track.fill).cgColor
+        filled.layer?.backgroundColor = NSColor(hero: Hero.current.progress.fill).cgColor
+        progress.translatesAutoresizingMaskIntoConstraints = false
+        filled.translatesAutoresizingMaskIntoConstraints = false
+        poster.addSubview(progress)
+        progress.addSubview(filled)
+        NSLayoutConstraint.activate([
+            progress.leadingAnchor.constraint(equalTo: poster.leadingAnchor),
+            progress.trailingAnchor.constraint(equalTo: poster.trailingAnchor),
+            progress.bottomAnchor.constraint(equalTo: poster.bottomAnchor),
+            progress.heightAnchor.constraint(equalToConstant: Hero.current.track.height),
+            filled.leadingAnchor.constraint(equalTo: progress.leadingAnchor),
+            filled.topAnchor.constraint(equalTo: progress.topAnchor),
+            filled.bottomAnchor.constraint(equalTo: progress.bottomAnchor),
+        ])
     }
 
-    func apply(_ media: Media) {
+    func apply(_ media: Media, fraction: Double) {
         titleLabel.stringValue = media.name
-        subtitle.stringValue = media.releaseInfo ?? media.type.capitalized
+        subtitle.stringValue =
+            fraction > 0 ? "\(Int(fraction * 100))% watched" : media.releaseInfo ?? media.type.capitalized
+        progressWidth?.isActive = false
+        progress.isHidden = fraction <= 0
+        progressWidth = filled.widthAnchor.constraint(equalTo: progress.widthAnchor, multiplier: fraction)
+        progressWidth?.isActive = true
+        placeholder.isHidden = media.poster != nil
         poster.show(media.poster)
         view.setAccessibilityLabel("\(media.name), \(subtitle.stringValue)")
         view.toolTip = media.name
@@ -103,7 +133,7 @@ private final class PosterItem: NSCollectionViewItem {
     override var isSelected: Bool {
         didSet {
             poster.layer?.borderWidth = isSelected ? 3 : 0.6
-            poster.layer?.borderColor = (isSelected ? NSColor.cherry : .separatorColor).cgColor
+            poster.layer?.borderColor = NSColor(hero: isSelected ? Hero.current.accent : Hero.current.divider).cgColor
         }
     }
 
@@ -131,6 +161,17 @@ final class PosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionVi
     private var items: [Media] = []
     private var lastWidth: CGFloat = 0
     var open: ((Media) -> Void)?
+    var fractions = [String: Double]()
+    var compact = false
+    var horizontal = false {
+        didSet {
+            flow.scrollDirection = horizontal ? .horizontal : .vertical
+            hasVerticalScroller = !horizontal
+            hasHorizontalScroller = horizontal
+            flow.sectionInset.bottom = horizontal ? 0 : 20
+            flow.minimumLineSpacing = horizontal ? 16 : 24
+        }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -141,7 +182,7 @@ final class PosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionVi
         flow.minimumLineSpacing = 24
         flow.sectionInset = NSEdgeInsets(top: 0, left: 0, bottom: 20, right: 0)
         cards.collectionViewLayout = flow
-        cards.backgroundColors = [.black]
+        cards.backgroundColors = [.clear]
         cards.isSelectable = true
         cards.allowsMultipleSelection = false
         cards.register(PosterItem.self, forItemWithIdentifier: PosterItem.id)
@@ -183,7 +224,8 @@ final class PosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionVi
         -> NSCollectionViewItem
     {
         let cell = collectionView.makeItem(withIdentifier: PosterItem.id, for: path)
-        (cell as? PosterItem)?.apply(items[path.item])
+        let media = items[path.item]
+        (cell as? PosterItem)?.apply(media, fraction: fractions[media.key] ?? 0)
         return cell
     }
 
@@ -191,8 +233,12 @@ final class PosterGrid: NSScrollView, NSCollectionViewDataSource, NSCollectionVi
         _ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
         sizeForItemAt indexPath: IndexPath
     ) -> NSSize {
+        if horizontal {
+            let height = max(80, contentSize.height - 2)
+            return NSSize(width: floor((height - 48) / 1.5), height: height)
+        }
         let width = max(contentSize.width, 140)
-        let columns = max(floor((width + 18) / 176), 1)
+        let columns = max(floor((width + 18) / (compact ? 136 : 170)), 1)
         let item = floor((width + 18) / columns) - 18
         return NSSize(width: item, height: floor(item * 1.5) + 48)
     }

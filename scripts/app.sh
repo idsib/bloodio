@@ -11,7 +11,7 @@ rm -rf "$app"
 mkdir -p "$contents"/{MacOS,Resources,Frameworks}
 cp Resources/Info.plist "$contents"
 plutil -lint "$contents/Info.plist"
-cp assets/branding/{Bloodio.icns,logo.png} LICENSE docs/licenses/{*.LICENSE,Anton.OFL} "$contents/Resources/"
+cp assets/branding/{Bloodio.icns,logo.png} LICENSE docs/licenses/{*.LICENSE,*.NOTICE,Anton.OFL} "$contents/Resources/"
 cp "$out/libBloodioCore.dylib" "$contents/Frameworks/"
 xcrun swiftc -target "$arch-apple-macosx15.0" -O -whole-module-optimization -warnings-as-errors \
   -import-objc-header "$out/BloodioCore.h" -L "$out" -lBloodioCore \

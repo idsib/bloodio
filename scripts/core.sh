@@ -10,6 +10,7 @@ export BLOOD_TOOLCHAIN_AUTO=0 MACOSX_DEPLOYMENT_TARGET=15.0
 out="$root/.build/$(uname -m)"
 mkdir -p "$out"
 cd "$root/Core"
+"$blood" pkg fetch
 if [[ ${1:-} == test ]]; then
   "$blood" check
   "$blood" lint

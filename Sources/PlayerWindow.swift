@@ -1,7 +1,34 @@
 import AVKit
 import UniformTypeIdentifiers
 
+extension AVMediaSelectionGroup {
+    fileprivate var mediaTracks: [MediaTrack] {
+        options.enumerated().map { index, option in
+            let badge = option.mediaSubTypes.compactMap { subtype -> String? in
+                var bytes = subtype.uint32Value.bigEndian
+                let codec = withUnsafeBytes(of: &bytes) { String(decoding: $0, as: UTF8.self) }
+                switch codec.lowercased().trimmingCharacters(in: .whitespaces) {
+                case "ass", "ssa": return "ASS"
+                case "pgs", "pgss": return "PGS"
+                case "dvd", "vobs": return "VobSub"
+                case "dvb", "dvbs": return "DVB"
+                default: return nil
+                }
+            }.first
+            return MediaTrack(
+                id: String(index), label: option.displayName,
+                language: option.extendedLanguageTag ?? option.locale?.language.languageCode?.identifier,
+                forced: option.hasMediaCharacteristic(.containsOnlyForcedSubtitles), badge: badge)
+        }
+    }
+
+    fileprivate func selected(in item: AVPlayerItem) -> Int? {
+        item.currentMediaSelection.selectedMediaOption(in: self).flatMap { options.firstIndex(of: $0) }
+    }
+}
+
 private final class PlayerSurface: AVPlayerView {
+    var step: Int64 = 10
     override var acceptsFirstResponder: Bool { true }
 
     override func keyDown(with event: NSEvent) {
@@ -9,7 +36,7 @@ private final class PlayerSurface: AVPlayerView {
             return super.keyDown(with: event)
         }
         switch event.keyCode {
-        case 123, 124: Playback.jump(player, seconds: event.keyCode == 123 ? -10 : 10)
+        case 123, 124: Playback.jump(player, seconds: event.keyCode == 123 ? -step : step)
         case 49:
             if event.isARepeat { return }
             if player.rate == 0 {
@@ -28,6 +55,25 @@ private final class PlayerSurface: AVPlayerView {
 @MainActor
 final class PlayerWindow: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
+    var onProgress: ((Int, Int) -> Bool)? {
+        didSet {
+            if let progress {
+                player.removeTimeObserver(progress)
+                self.progress = nil
+            }
+            guard onProgress != nil else { return }
+            progress = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 15, preferredTimescale: 1), queue: .main
+            ) {
+                [weak self] _ in MainActor.assumeIsolated { self?.savePosition() }
+            }
+        }
+    }
+    private var progress: Any?
+    private let options: PlayerOptions
+    private let context: PlaybackContext?
+    private let memory: TrackMemory?
+    private let inline: [Subtitle]
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 960, height: 594),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -41,6 +87,18 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
     private var legible: AVMediaSelectionGroup?
     private var tracks: Task<Void, Never>?
     private let choices = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var audioTracks = [MediaTrack]()
+    private var selectedAudio: Int?
+    private var embedded = [MediaTrack]()
+    private var scanned = false
+    private var selection = CaptionChoice.off
+    private var menuOptions = [CaptionChoice?]()
+    private var pending: CaptionChoice?
+    private var explicit = false
+    private var restore: SavedTracks.Selection?
+    private var loading = false
+    private var message: String?
+    private var failedDownloads = Set<URL>()
     private var subtitles: [Subtitle] = []
     private var watch: NSKeyValueObservation?
     private var boundary: Any?
@@ -49,14 +107,29 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
     private var download: Task<Void, Never>?
     private var stopped = false
 
-    convenience init(url: URL, name: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil)
+    convenience init(
+        url: URL, name: String, inline: [Subtitle] = [], options: PlayerOptions = PlayerOptions(),
+        start: Int = 0, context: PlaybackContext? = nil, memory: TrackMemory? = nil
+    )
         throws
     {
-        try self.init(item: Playback.item(url), name: name, inline: inline, discover: discover)
+        try self.init(
+            item: Playback.item(url, options: options), name: name, inline: inline, options: options, start: start,
+            context: context, memory: memory)
     }
 
-    init(item: AVPlayerItem, name: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil) {
+    init(
+        item: AVPlayerItem, name: String, inline: [Subtitle] = [], options: PlayerOptions = PlayerOptions(),
+        start: Int = 0, context: PlaybackContext? = nil, memory: TrackMemory? = nil
+    ) {
+        self.options = options
+        self.context = context
+        self.memory = memory
+        restore = memory?.saved.subtitle
+        self.inline = Subtitle.merge(inline, [])
+        subtitles = self.inline
         player = AVPlayer(playerItem: item)
+        player.appliesMediaSelectionCriteriaAutomatically = false
         super.init()
         window.isReleasedWhenClosed = false
         window.backgroundColor = .black
@@ -66,6 +139,8 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 520, height: 350)
         window.collectionBehavior = .fullScreenPrimary
         window.delegate = self
+        status.textColor = .secondaryLabelColor
+        surface.step = Int64(options.seek)
         surface.player = player
         surface.controlsStyle = .floating
         surface.showsFullScreenToggleButton = true
@@ -82,7 +157,8 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         for control in [audio, choices] {
             control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        add(inline)
+        choices.autoenablesItems = false
+        renderChoices()
         let bar = stack([brand(120), status, NSView(), audio, choices], horizontal: true)
         bar.edgeInsets = NSEdgeInsets(top: 10, left: 18, bottom: 10, right: 18)
         let column = stack([bar, surface], gap: 0)
@@ -90,7 +166,7 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         bar.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         surface.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         if let overlay = surface.contentOverlayView {
-            caption.font = .systemFont(ofSize: 22, weight: .semibold)
+            caption.font = .systemFont(ofSize: CGFloat(options.caption), weight: .semibold)
             caption.textColor = .white
             caption.alignment = .center
             caption.backgroundColor = .black
@@ -113,6 +189,12 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
                 case .failed: self.failed()
                 case .readyToPlay:
                     self.status.stringValue = ""
+                    if start > 0 && self.tracks == nil {
+                        if item.duration.isNumeric && Double(start) < item.duration.seconds {
+                            self.player.seek(to: CMTime(seconds: Double(start), preferredTimescale: 600))
+                        }
+                        self.player.play()
+                    }
                     self.loadTracks(item)
                 default: break
                 }
@@ -125,30 +207,60 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
             self, selector: #selector(failed),
             name: .AVPlayerItemFailedToPlayToEndTime, object: item)
         NotificationCenter.default.addObserver(
+            self, selector: #selector(savePosition), name: .AVPlayerItemDidPlayToEndTime, object: item)
+        NotificationCenter.default.addObserver(
             self, selector: #selector(syncTracks),
             name: AVPlayerItem.mediaSelectionDidChangeNotification, object: item)
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(surface)
-        player.play()
-        if let discover {
+        if start == 0 { player.play() }
+        if options.discoverSubtitles, let context, let url = (item.asset as? AVURLAsset)?.url, !url.isFileURL {
+            loading = true
+            renderChoices()
             discovery = Task { [weak self] in
                 do {
-                    let results = try await discover()
-                    guard !Task.isCancelled else { return }
-                    self?.add(results)
+                    let results = try await context.library.subtitles(
+                        type: context.type, id: context.videoID,
+                        hints: context.hints, source: url
+                    ) { [weak self] rows in
+                        guard let self, !self.stopped, !Task.isCancelled else { return }
+                        self.subtitles = Subtitle.merge(self.inline, rows)
+                        self.resolveCaptions()
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    self.subtitles = Subtitle.merge(self.inline, results)
+                    if self.subtitles.isEmpty { self.message = "No subtitles found" }
                 } catch ClientError.unsupported {
-                    return
+                    // An installed catalog need not provide subtitles.
                 } catch {
-                    if !Task.isCancelled { self?.status.stringValue = "Subtitle provider unavailable" }
+                    if !Task.isCancelled { self?.message = "Subtitle provider unavailable" }
                 }
+                guard let self, !self.stopped, !Task.isCancelled else { return }
+                self.loading = false
+                self.resolveCaptions()
             }
         }
     }
 
     func close() { window.close() }
 
+    @objc private func savePosition() {
+        guard let onProgress, let duration = player.currentItem?.duration.seconds,
+            duration.isFinite, duration > 0, duration <= 31_536_000
+        else { return }
+        let time = player.currentTime().seconds
+        guard time.isFinite, time >= 1, time <= duration + 1 else { return }
+        if onProgress(Int(time), Int(duration)) { self.onProgress = nil }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        if options.pauseWhenMinimized { player.pause() }
+    }
+
     func windowWillClose(_ notification: Notification) {
+        savePosition()
+        onProgress = nil
         stopped = true
         discovery?.cancel()
         download?.cancel()
@@ -167,9 +279,17 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         tracks = Task { [weak self] in
             let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
             let captions = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+            var available = group?.mediaTracks ?? []
+            if available.isEmpty, let only = try? await item.asset.loadTracks(withMediaType: .audio).first {
+                let tag = try? await only.load(.extendedLanguageTag)
+                let language = try? await only.load(.languageCode)
+                available = [MediaTrack(id: "0", label: "", language: tag ?? language)]
+            }
             guard let self, !Task.isCancelled else { return }
             self.audible = group
             self.legible = captions
+            self.audioTracks = available
+            self.embedded = captions?.mediaTracks ?? []
             if let group, group.options.count > 1 {
                 self.audio.removeAllItems()
                 for track in group.options {
@@ -177,41 +297,54 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
                 }
                 self.audio.isHidden = false
             }
-            if let captions {
-                for (i, track) in captions.options.enumerated() {
-                    self.choices.menu?.insertItem(
-                        withTitle: "Embedded · \(track.displayName)", action: nil,
-                        keyEquivalent: "", at: i + 2)
-                }
-                if self.choices.indexOfSelectedItem > 0 { item.select(nil, in: captions) }
+            let current = group?.selected(in: item) ?? (available.count == 1 ? 0 : nil)
+            let targets = self.options.languages.audioTargets(original: self.context?.original)
+            self.selectedAudio =
+                self.memory?.saved.audio?.restoreAudio(in: available)
+                ?? MediaTrack.preferredAudio(available, targets: targets, selected: current) ?? current
+            if let index = self.selectedAudio, let group, group.options.indices.contains(index) {
+                if index != current { item.select(group.options[index], in: group) }
+                if !self.audio.isHidden { self.audio.selectItem(at: index) }
             }
-            self.syncTracks()
+            if let captions, let index = captions.selected(in: item) {
+                if self.explicit { item.select(nil, in: captions) } else { self.selection = .embedded(index) }
+            }
+            self.scanned = true
+            self.resolveCaptions()
         }
     }
 
     @objc private func syncTracks() {
-        guard let selection = player.currentItem?.currentMediaSelection else { return }
-        if let audible, let selected = selection.selectedMediaOption(in: audible),
-            let index = audible.options.firstIndex(of: selected), index < audio.numberOfItems
-        {
-            audio.selectItem(at: index)
+        guard scanned, !stopped, let item = player.currentItem else { return }
+        var changed = false
+        if let index = audible?.selected(in: item), index != selectedAudio, audioTracks.indices.contains(index) {
+            selectedAudio = index
+            if !audio.isHidden { audio.selectItem(at: index) }
+            saveAudio(index)
+            changed = true
         }
-        guard let legible else { return }
-        if let selected = selection.selectedMediaOption(in: legible),
-            let index = legible.options.firstIndex(of: selected)
-        {
-            download?.cancel()
-            if !track.cues.isEmpty { setTrack([]) }
-            choices.selectItem(at: index + 2)
-        } else if (2..<(2 + legible.options.count)).contains(choices.indexOfSelectedItem) {
-            choices.selectItem(at: 0)
+        if let index = legible?.selected(in: item), selection != .embedded(index) {
+            select(.embedded(index), manual: true)
+        } else if case .embedded = selection, legible?.selected(in: item) == nil {
+            select(.off, manual: true)
+        } else if changed {
+            resolveCaptions()
+        }
+    }
+
+    private func saveAudio(_ index: Int) {
+        do { try memory?.remember(audio: audioTracks[index]) } catch {
+            status.stringValue = "Couldn’t save audio choice"
         }
     }
 
     @objc private func selectAudio() {
         let index = audio.indexOfSelectedItem
-        guard let audible, audible.options.indices.contains(index) else { return }
+        guard let audible, audible.options.indices.contains(index), audioTracks.indices.contains(index) else { return }
+        selectedAudio = index
         player.currentItem?.select(audible.options[index], in: audible)
+        saveAudio(index)
+        resolveCaptions()
         window.makeFirstResponder(surface)
     }
 
@@ -223,63 +356,157 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
             detail: "Check the connection or choose a compatible stream. Bloodio uses the formats supported by macOS.")
     }
 
-    private func add(_ new: [Subtitle]) {
-        if choices.numberOfItems == 0 { choices.addItems(withTitles: ["Subtitles off", "Open subtitle file…"]) }
-        var seen = Set(subtitles.map(\.url))
-        for sub in new.prefix(500) where Address.publicURL(sub.url) != nil && seen.insert(sub.url).inserted {
-            subtitles.append(sub)
-            choices.menu?.addItem(withTitle: String(sub.title.prefix(80)), action: nil, keyEquivalent: "")
+    private func resolveCaptions() {
+        guard !stopped else { return }
+        guard scanned, !explicit else { return renderChoices() }
+        let available = subtitles.filter { !failedDownloads.contains($0.url) }
+        if let saved = restore {
+            var restored: CaptionChoice?
+            switch saved {
+            case .off: restored = .off
+            case .embedded(let track):
+                restored = track.restoreSubtitle(in: embedded).map(CaptionChoice.embedded)
+            case .addon(let choice):
+                if let context, choice.belongs(to: context.itemID) {
+                    if let sub = choice.restore(available, loading: loading) {
+                        restored = .addon(sub)
+                    } else if options.discoverSubtitles, let cached = memory?.cached(choice, context: context),
+                        !failedDownloads.contains(cached.url)
+                    {
+                        restored = .addon(cached)
+                    } else if loading {
+                        return renderChoices()
+                    }
+                }
+            }
+            restore = nil
+            if let restored {
+                explicit = true
+                return select(restored, manual: false)
+            }
         }
+        let audio = selectedAudio.flatMap { audioTracks.indices.contains($0) ? audioTracks[$0] : nil }
+        let languages = options.languages
+        let plan = SubtitlePlan(
+            audio: audio, preferredAudio: languages.audioTargets(original: context?.original), languages: languages)
+        let choice = plan?.choose(tracks: embedded, addons: available, loading: loading, current: selection) ?? .off
+        select(choice, manual: false)
+    }
+
+    private func renderChoices() {
+        guard let menu = choices.menu else { return }
+        let shown = pending ?? selection
+        menuOptions.removeAll(keepingCapacity: true)
+        menu.removeAllItems()
+        func add(_ title: String, _ option: CaptionChoice? = nil) {
+            let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            item.isEnabled = option != nil
+            menuOptions.append(option)
+        }
+        add("Subtitles off", .off)
+        add(selection == .file ? "Change subtitle file…" : "Open subtitle file…", .file)
+        for group in SubtitleGroup.menu(
+            tracks: embedded, addons: subtitles, languages: options.languages, current: shown)
+        {
+            add("\(Languages.label(group.key)) · \(group.choices.count)")
+            for entry in group.choices {
+                switch entry {
+                case .embedded(let i): add(embedded[i].menuTitle, entry)
+                case .addon(let sub): add(sub.menuTitle, entry)
+                default: continue
+                }
+            }
+        }
+        if pending != nil { add("Loading subtitle…") }
+        if loading { add("Finding subtitles…") } else if let message { add(message) }
+        choices.selectItem(at: menuOptions.firstIndex(of: shown) ?? 0)
     }
 
     @objc private func selectCaption() {
         let index = choices.indexOfSelectedItem
-        download?.cancel()
-        setTrack([])
+        guard menuOptions.indices.contains(index), let choice = menuOptions[index] else { return }
         window.makeFirstResponder(surface)
-        if let legible {
-            if legible.options.indices.contains(index - 2) {
-                player.currentItem?.select(legible.options[index - 2], in: legible)
-                return
-            }
-            player.currentItem?.select(nil, in: legible)
+        if choice != .file { return select(choice, manual: true) }
+        renderChoices()
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["srt", "vtt", "ass", "ssa"].compactMap { UTType(filenameExtension: $0) }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            if response == .OK, let url = panel.url { self?.loadSubtitle(url) }
         }
-        if index == 0 { return }
-        if index == 1 {
-            let panel = NSOpenPanel()
-            panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
-            panel.beginSheetModal(for: window) { [weak self] response in
-                guard response == .OK, let url = panel.url else {
-                    self?.choices.selectItem(at: 0)
-                    return
-                }
-                self?.loadSubtitle(url)
+    }
+
+    private func select(_ choice: CaptionChoice, manual: Bool, file: URL? = nil) {
+        if manual {
+            explicit = true
+            restore = nil
+        } else if pending == choice || (pending == nil && choice == selection) {
+            return renderChoices()
+        }
+        download?.cancel()
+        pending = nil
+        let url: URL
+        switch choice {
+        case .embedded, .off: return apply(choice, manual: manual, cues: [])
+        case .file:
+            guard let file, file.isFileURL else { return }
+            url = file
+        case .addon(let sub):
+            if case .addon(let active) = selection, active.url == sub.url {
+                return apply(choice, manual: manual, cues: track.cues)
             }
-        } else {
-            let external = index - 2 - (legible?.options.count ?? 0)
-            if subtitles.indices.contains(external), let url = Address.publicURL(subtitles[external].url) {
-                loadSubtitle(url)
+            url = sub.url
+        }
+        pending = choice
+        renderChoices()
+        let client = context?.library.client ?? .shared
+        download = Task { [weak self] in
+            do {
+                let cues = try await Playback.captions(at: url, client: client)
+                guard let self, !Task.isCancelled, !self.stopped else { return }
+                self.apply(choice, manual: manual, cues: cues)
+            } catch {
+                guard let self, !Task.isCancelled, !self.stopped else { return }
+                self.pending = nil
+                if manual {
+                    self.renderChoices()
+                    alert(self.window, title: "Unable to open subtitles", detail: ClientError.message(error))
+                } else {
+                    self.explicit = false
+                    self.failedDownloads.insert(url)
+                    self.message = "Couldn’t load a matching subtitle"
+                    if self.failedDownloads.count < 3 {
+                        self.resolveCaptions()
+                    } else {
+                        self.select(.off, manual: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func apply(_ choice: CaptionChoice, manual: Bool, cues: [Cue]) {
+        pending = nil
+        selection = choice
+        if let legible, let item = player.currentItem {
+            if case .embedded(let i) = choice, legible.options.indices.contains(i) {
+                if legible.selected(in: item) != i { item.select(legible.options[i], in: legible) }
+            } else if manual || legible.selected(in: item) != nil {
+                item.select(nil, in: legible)
+            }
+        }
+        setTrack(cues)
+        if !cues.isEmpty { message = nil }
+        renderChoices()
+        if manual {
+            do { try memory?.remember(choice, tracks: embedded, itemID: context?.itemID ?? "") } catch {
+                status.stringValue = "Couldn’t save subtitle choice"
             }
         }
     }
 
     func loadSubtitle(_ url: URL) {
-        download?.cancel()
-        download = Task { [weak self] in
-            do {
-                let cues = try await Playback.captions(at: url)
-                guard !Task.isCancelled else { return }
-                if url.isFileURL {
-                    self?.choices.item(at: 1)?.title = "Change subtitle file…"
-                    self?.choices.selectItem(at: 1)
-                }
-                self?.setTrack(cues)
-            } catch {
-                guard let self, !Task.isCancelled else { return }
-                self.choices.selectItem(at: 0)
-                alert(self.window, title: "Unable to open subtitles", detail: ClientError.message(error))
-            }
-        }
+        guard !stopped, url.isFileURL else { return }
+        select(.file, manual: true, file: url)
     }
 
     private func setTrack(_ cues: [Cue]) {

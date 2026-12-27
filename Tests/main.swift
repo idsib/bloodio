@@ -17,9 +17,14 @@ MainActor.assumeIsolated {
                 }
             }
             testEngine()
+            try testFeeds()
+            try await testCollection()
             try await testClient()
             try await testPlayback()
             try await testWindows()
+            try await testScreens()
+            try await testSubtitles()
+            try await testResume()
             try await testStreaming()
             if CommandLine.arguments.contains("--live") {
                 try await testPublicAddons()

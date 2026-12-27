@@ -8,7 +8,7 @@ struct Installation: Codable {
     let name: String
     let host: String
 
-    private static let presets = [Addon.cinemeta, Addon.openSubtitles]
+    private static let presets = [Addon.cinemeta, Addon.openSubtitles, Addon.kitsu]
     private static let storeKey = "installedAddons"
 
     static func saved(in defaults: UserDefaults) -> [Self] {
@@ -24,16 +24,38 @@ struct Installation: Codable {
         ]
     }
 
-    static func install(_ addon: Addon, in defaults: UserDefaults) throws -> Self {
+    static func install(_ addon: Addon, in defaults: UserDefaults, replacing old: Self? = nil) throws -> Self {
         let link = addon.url.absoluteString
         let preset = presets.contains(link)
-        let record = Self(key: preset ? link : UUID().uuidString, name: addon.name, host: addon.url.host ?? "")
-        let updated = try JSONEncoder().encode(saved(in: defaults) + [record])
+        let existing = saved(in: defaults)
+        let replaceKey = old.flatMap { presets.contains($0.key) ? nil : $0.key }
+        let record = Self(
+            key: preset ? link : replaceKey ?? UUID().uuidString, name: addon.name, host: addon.url.host ?? "")
+        var records = existing
+        if let old {
+            guard let index = existing.firstIndex(where: { $0.key == old.key }) else { throw ClientError.storage }
+            records[index] = record
+        } else {
+            records.append(record)
+        }
+        let updated = try JSONEncoder().encode(records)
         if !preset {
-            var item = record.query
-            item[kSecValueData as String] = Data(link.utf8)
-            item[kSecAttrLabel as String] = "Bloodio addon · \(record.host)"
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw ClientError.storage }
+            let values = [
+                kSecValueData as String: Data(link.utf8) as Any,
+                kSecAttrLabel as String: "Bloodio addon · \(record.host)",
+            ]
+            let status =
+                replaceKey == nil
+                ? errSecItemNotFound : SecItemUpdate(record.query as CFDictionary, values as CFDictionary)
+            if status == errSecItemNotFound {
+                let item = record.query.merging(values) { _, value in value }
+                guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw ClientError.storage }
+            } else if status != errSecSuccess {
+                throw ClientError.storage
+            }
+        } else if replaceKey != nil, let old {
+            let status = SecItemDelete(old.query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw ClientError.storage }
         }
         defaults.set(updated, forKey: storeKey)
         return record

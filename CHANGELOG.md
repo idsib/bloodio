@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.0 — 2026-12-27
+
+### Added
+
+- Home, Discover, Library, Addons and Settings in a native sidebar, with
+  BloodHeroUI dark and light themes, Lucide icons and keyboard navigation.
+- Continue Watching, genre-based recommendations, saved titles, watch
+  counts, resume positions, library search and six orders and filters.
+- Local profiles with separate libraries, history, track choices and
+  optional Trakt watchlist imports via device authorization.
+- Movie, series and anime discovery, including recent premieres, year and
+  genre filters. Added Anime Kitsu and a way to replace a configured addon link.
+- Automatic subtitle discovery across compatible Stremio providers,
+  video hash and filename matching, primary and secondary language
+  preferences, forced tracks, language grouping and manual overrides.
+- Plain-text ASS/SSA dialogue alongside SRT and WebVTT subtitles.
+- Player, streaming, shortcut, appearance, startup and update settings.
+- Independently launch-tested app ZIPs alongside both native DMGs.
+
+### Changed
+
+- Blood now resolves the interface theme and icons, ranks library entries,
+  validates subtitle descriptors and computes OpenSubtitles movie hashes.
+- Settings opens with ⌘,. Addons moved to ⌘4. Use ⌘1 through ⌘5 to navigate.
+- Updated the app to build 3. Application and embedded library signatures
+  are ad hoc. Disk images are unsigned and Apple notarization is unavailable.
+
 ## 0.1.0 — 2026-12-27
 
 ### Added

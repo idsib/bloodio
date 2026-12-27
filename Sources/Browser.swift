@@ -1,434 +1,242 @@
 import AppKit
 import UniformTypeIdentifiers
 
+enum Destination: Int, CaseIterable {
+    case home, discover, library, addons, settings
+
+    var title: String { ["Home", "Discover", "Library", "Addons", "Settings"][rawValue] }
+    var icon: String { ["house", "compass", "bookmark", "puzzle", "settings"][rawValue] }
+}
+
 @MainActor
 final class Browser: NSObject {
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1100, height: 730),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
         backing: .buffered, defer: false)
-    private let root = NSView()
-    private let search = NSSearchField()
-    private lazy var grid: PosterGrid = {
-        let view = PosterGrid(frame: .zero)
-        view.open = { [weak self] item in self?.showDetail(item) }
-        return view
-    }()
-    private let state = label("", 13, secondary: true)
-    private var catalogView: NSView?
-    private var operation: Task<Void, Never>?
+    private let sidebar = NSView()
+    private let content = NSView()
+    private var destination = Destination.home
+    private var previous = Destination.home
+    private var detailOpen = false
+    private var discovery: Discover?
     private var player: PlayerWindow?
-    private var providers: [String: Addon] = [:]
-    private var installed: [Installation] = []
-    private let client: Client
-    private let defaults: UserDefaults
-    private var library: Library { Library(addons: installed.compactMap { providers[$0.key] }, client: client) }
-    private var catalogs: [(addon: Addon, catalog: Catalog)] = []
-    private var index = 0
-    private var genre = ""
-    private var titles: [Media] = []
-    private var more: ActionButton?
-    private var nextSkip: Int?
-    private var query = ""
-    private var canReturn = false
+    var operation: Task<Void, Never>?
+    var providers = [String: Addon]()
+    var installed = [Installation]()
+    let client: Client
+    let defaults: UserDefaults
+    let profiles: Profiles
+    var settingsSection = SettingsSection.preferences
+    var library: Library { Library(addons: installed.compactMap { providers[$0.key] }, client: client) }
+    var feeds: [Feed] {
+        Feed.all(installed.compactMap { record in providers[record.key].map { (record.key, $0) } })
+    }
 
     init(client: Client = .shared, defaults: UserDefaults = .standard) {
         self.client = client
         self.defaults = defaults
+        profiles = Profiles(defaults)
         super.init()
         window.title = "Bloodio"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = .black
-        window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 780, height: 560)
         window.isMovableByWindowBackground = true
+        let root = stack([sidebar, content], horizontal: true, gap: 0)
         window.contentView = root
+        NSLayoutConstraint.activate([
+            sidebar.widthAnchor.constraint(equalToConstant: 178),
+            sidebar.heightAnchor.constraint(equalTo: root.heightAnchor),
+            content.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -178),
+            content.heightAnchor.constraint(equalTo: root.heightAnchor),
+        ])
+        applyAppearance()
         window.center()
-        search.placeholderString = "Search titles"
-        search.setAccessibilityLabel("Search installed catalogs")
-        search.sendsWholeSearchString = true
-        search.controlSize = .large
-        search.target = self
-        search.action = #selector(submit)
-        let searchWidth = search.widthAnchor.constraint(equalToConstant: 234)
-        searchWidth.priority = .defaultHigh
-        searchWidth.isActive = true
-        search.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
-        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    func applyAppearance() {
+        let light = defaults.bool(forKey: "lightAppearance")
+        Hero.current = light ? .light : .dark
+        window.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        window.backgroundColor = NSColor(hero: Hero.current.background)
+        sidebar.wantsLayer = true
+        sidebar.layer?.backgroundColor = NSColor(hero: Hero.current.surface).cgColor
+        discovery = nil
     }
 
     func start(fresh: Bool = false) {
         if !fresh { installed = Installation.saved(in: defaults) }
-        if installed.isEmpty { welcome() } else { restore() }
+        let landing = Destination(rawValue: defaults.integer(forKey: "startPage")) ?? .home
+        if installed.isEmpty { go(landing) } else { restore(then: landing) }
         window.makeKeyAndOrderFront(nil)
+        if profiles.unreadable {
+            alert(window, title: "Profiles unavailable", detail: Profiles.Failure.unavailable.localizedDescription)
+        }
     }
 
-    private func replace(_ view: NSView, inset: CGFloat = 32) {
-        for child in root.subviews { child.removeFromSuperview() }
-        root.fill(with: view, inset: inset)
+    private func navigation() {
+        for view in sidebar.subviews { view.removeFromSuperview() }
+        let logo = brand(122)
+        let masthead = NSView()
+        masthead.center(logo)
+        masthead.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let buttons = Destination.allCases.map { page in
+            let selected = page == destination
+            let button = ActionButton(
+                page.title, symbol: page.icon,
+                style: selected ? Hero.current.selected : Hero.current.tab, leading: true
+            ) { [weak self] in self?.go(page) }
+            button.setAccessibilitySelected(selected)
+            button.toolTip = "\(page.title)  ⌘\(page.rawValue + 1)"
+            return button
+        }
+        let spacer = NSView()
+        let local = ActionButton("Open file…", symbol: "folder-open", style: Hero.current.ghost, leading: true) {
+            [weak self] in self?.openFile()
+        }
+        let link = ActionButton("Open URL…", symbol: "link", style: Hero.current.ghost, leading: true) { [weak self] in
+            self?.openURL()
+        }
+        let profile = ActionButton(
+            profiles.current.name, symbol: "circle-user", style: Hero.current.button, leading: true
+        ) { [weak self] in
+            self?.settingsSection = .account
+            self?.go(.settings)
+        }
+        profile.setAccessibilityLabel("Manage profiles: \(profiles.current.name)")
+        profile.toolTip = "Manage profiles"
+        let menu = column([masthead] + buttons + [spacer, local, link, profile], gap: 5)
+        menu.setCustomSpacing(20, after: masthead)
+        menu.setCustomSpacing(16, after: link)
+        sidebar.fill(with: menu, inset: 12)
+        sidebar.setAccessibilityLabel("Navigation")
+    }
+
+    func replace(_ view: NSView) {
+        for view in content.subviews { view.removeFromSuperview() }
+        content.fill(with: view, inset: 24)
+    }
+
+    func resetCatalogs() {
+        discovery = nil
+        Artwork.clear()
+    }
+
+    func go(_ page: Destination, feed: Feed? = nil) {
+        operation?.cancel()
+        operation = nil
+        detailOpen = false
+        if destination != page { previous = destination }
+        destination = page
+        navigation()
+        window.title = "Bloodio — \(page.title)"
+        let compact = defaults.bool(forKey: "compactPosters")
+        let artwork = installed.contains { $0.key == Addon.cinemeta }
+        switch page {
+        case .home:
+            if installed.isEmpty && profiles.records.isEmpty {
+                welcome()
+            } else {
+                let board = Board(feeds: feeds, profiles: profiles, client: client, compact: compact, artwork: artwork)
+                board.open = { [weak self] item, addon in self?.showDetail(item, provider: addon) }
+                board.discover = { [weak self] feed in self?.go(.discover, feed: feed) }
+                board.search = { [weak self] in self?.focusSearch() }
+                board.library = { [weak self] in self?.go(.library) }
+                replace(board)
+            }
+        case .discover:
+            guard !providers.isEmpty else {
+                let action = ActionButton("Browse Cinemeta", primary: true) { [weak self] in
+                    self?.install(Addon.cinemeta)
+                }
+                let manage = ActionButton("Manage addons…") { [weak self] in self?.go(.addons) }
+                let view = NSView()
+                let group = stack(
+                    [
+                        heading("Discover"), label("Install a catalog to search for titles.", secondary: true),
+                        stack(artwork ? [manage] : [action, manage], horizontal: true),
+                    ], gap: 18)
+                group.alignment = .centerX
+                view.center(group)
+                replace(view)
+                return
+            }
+            if discovery == nil || feed != nil {
+                discovery = Discover(library: library, feeds: feeds, selected: feed, defaults: defaults)
+                discovery?.open = { [weak self] item, addon in self?.showDetail(item, provider: addon) }
+            }
+            if let discovery { replace(discovery) }
+        case .library:
+            let view = LibraryPage(profiles: profiles, compact: compact, artwork: artwork)
+            view.open = { [weak self] item in self?.showDetail(item, provider: nil) }
+            replace(view)
+        case .addons: addonPage()
+        case .settings: settingsPage()
+        }
     }
 
     private func welcome() {
-        operation?.cancel()
-        canReturn = false
-        catalogView = nil
         let logo = brand(356)
         let line = label("Browse a catalog or open your own media.", 17, weight: .medium)
-        let browse = ActionButton("Browse Cinemeta", primary: true) { [weak self] in self?.install(Addon.cinemeta) }
-        let buttons = stack(
-            [
-                browse,
-                ActionButton("Add addon…") { [weak self] in self?.prompt(addon: true) },
-                ActionButton("Open file…") { [weak self] in self?.openFile() },
-                ActionButton("Open URL…") { [weak self] in self?.openURL() },
-            ], horizontal: true, gap: 8)
-        let note = label(
-            "Cinemeta supplies movie and series details. Install a stream addon for playback.", 12, secondary: true)
-        let column = stack([logo, line, buttons, note], gap: 18)
-        column.alignment = .centerX
-        column.setCustomSpacing(30, after: logo)
-        column.setCustomSpacing(26, after: line)
+        let browse = ActionButton("Browse Cinemeta", symbol: "compass", primary: true) { [weak self] in
+            self?.install(Addon.cinemeta)
+        }
+        let add = ActionButton("Add addon…", symbol: "plus") { [weak self] in self?.prompt(addon: true) }
+        let actions = stack([browse, add], horizontal: true)
+        let note = label("Cinemeta provides details. Install a stream addon for playback.", 13, secondary: true)
+        let intro = stack([logo, line, actions, note], gap: 18)
+        intro.alignment = .centerX
+        intro.setCustomSpacing(32, after: logo)
+        intro.setCustomSpacing(26, after: line)
         let page = NSView()
-        page.center(column)
-        let player = playerButton()
-        player.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(player)
-        player.topAnchor.constraint(equalTo: page.topAnchor).isActive = true
-        player.trailingAnchor.constraint(equalTo: page.trailingAnchor).isActive = true
+        page.center(intro)
+        let button = ActionButton("Player…", symbol: "play") { [weak self] in self?.playerSettings() }
+        button.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(button)
+        button.topAnchor.constraint(equalTo: page.topAnchor).isActive = true
+        button.trailingAnchor.constraint(equalTo: page.trailingAnchor).isActive = true
         replace(page)
     }
 
-    private func playerButton() -> ActionButton {
-        let button = ActionButton("Player…", symbol: "play.rectangle") { [weak self] in self?.playerSettings() }
-        button.toolTip = "Choose the default player"
-        return button
+    func back() {
+        if detailOpen {
+            go(destination)
+        } else if previous != destination {
+            go(previous)
+        } else if destination != .home {
+            go(.home)
+        }
     }
 
-    @objc func playerSettings() {
+    @objc func navigate(_ sender: NSMenuItem) {
+        guard let page = Destination(rawValue: sender.tag) else { return }
         window.makeKeyAndOrderFront(nil)
-        let dialog = NSAlert()
-        let available = MPV.detect() != nil
-        dialog.messageText = "Default player"
-        dialog.informativeText =
-            available
-            ? "Bloodio includes subtitle discovery. Choosing mpv sends the selected file or stream address to the installed mpv player."
-            : "Bloodio plays files and HTTPS streams. Install mpv in Applications or with Homebrew or MacPorts to use it as your default."
-        let choice = Picker(
-            "Default player", items: ["Bloodio", available ? "mpv" : "mpv (not found)"],
-            selected: available && defaults.bool(forKey: MPV.preference) ? 1 : 0
-        ) { _ in }
-        choice.autoenablesItems = false
-        choice.item(at: 1)?.isEnabled = available
-        choice.frame = NSRect(x: 0, y: 0, width: 240, height: 32)
-        dialog.accessoryView = choice
-        dialog.addButton(withTitle: "Save")
-        dialog.addButton(withTitle: "Cancel")
-        dialog.beginSheetModal(for: window) { [defaults] response in
-            if response == .alertFirstButtonReturn {
-                defaults.set(available && choice.indexOfSelectedItem == 1, forKey: MPV.preference)
-            }
-        }
-    }
-
-    private func loading(_ text: String) {
-        let spinner = NSProgressIndicator()
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.startAnimation(nil)
-        let view = NSView()
-        let cancel = ActionButton("Cancel") { [weak self] in self?.home() }
-        let box = stack([brand(180), stack([spinner, label(text)], horizontal: true), cancel], gap: 20)
-        box.alignment = .centerX
-        view.center(box)
-        replace(view)
-    }
-
-    private func restore() {
-        operation?.cancel()
-        loading("Loading addons…")
-        let records = installed
-        operation = Task { [weak self, client] in
-            let loaded = await withTaskGroup(of: (String, Addon?).self) { group in
-                for record in records {
-                    group.addTask { (record.key, try? await client.load(record.address())) }
-                }
-                var values = [String: Addon]()
-                for await (key, addon) in group { values[key] = addon }
-                return values
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.providers = loaded
-            self.home()
-        }
-    }
-
-    private func install(_ link: String) {
-        guard let address = try? Address.manifest(link) else {
-            alert(
-                window, title: "Check the addon link",
-                detail: "Paste a full https:// or stremio:// link ending in /manifest.json.")
-            return
-        }
-        guard installed.count < 16, !providers.values.contains(where: { $0.url == address }),
-            !installed.contains(where: { $0.key == address.absoluteString })
-        else {
-            alert(
-                window, title: "Unable to add this provider",
-                detail: "Check for an existing installation or remove an addon. Bloodio supports 16 installations.")
-            return
-        }
-        operation?.cancel()
-        loading("Checking \(address.host ?? "provider")…")
-        operation = Task { [weak self, client] in
-            do {
-                let addon = try await client.load(address)
-                guard let self, !Task.isCancelled else { return }
-                let record = try Installation.install(addon, in: self.defaults)
-                self.installed.append(record)
-                self.providers[record.key] = addon
-                self.home()
-            } catch {
-                guard let self, !Task.isCancelled else { return }
-                self.showAddons()
-                alert(self.window, title: "Couldn’t add provider", detail: ClientError.message(error))
-            }
-        }
-    }
-
-    private func remove(_ record: Installation) {
-        do {
-            try record.remove(from: defaults)
-            providers.removeValue(forKey: record.key)
-            installed.removeAll { $0.key == record.key }
-            Artwork.clear()
-            catalogView = nil
-            grid.display([])
-            titles = []
-            catalogs = []
-            showAddons()
-        } catch { alert(window, title: "Couldn’t remove provider", detail: ClientError.message(error)) }
+        go(page)
     }
 
     @objc func showAddons() {
-        operation?.cancel()
         window.makeKeyAndOrderFront(nil)
-        canReturn = true
-        let back = ActionButton("Back", symbol: "chevron.left") { [weak self] in self?.back() }
-        let actions = stack(
-            [
-                brand(150), back, NSView(),
-                ActionButton("Reload") { [weak self] in self?.restore() },
-                ActionButton("Add addon…", symbol: "plus", primary: true) { [weak self] in self?.prompt(addon: true) },
-            ], horizontal: true)
-        let note = label(
-            "Only install providers you trust. They can see your IP address, searches and requested titles.", 13,
-            secondary: true)
-        var rows: [NSView] = []
-        for item in installed {
-            let info = providers[item.key] == nil ? "\(item.host)    ·    Unavailable" : item.host
-            let row = stack(
-                [
-                    stack([label(item.name, 16, weight: .medium), label(info, 13, secondary: true)], gap: 4),
-                    NSView(), ActionButton("Remove") { [weak self] in self?.remove(item) },
-                ], horizontal: true)
-            rows.append(row)
-        }
-        for (link, name, summary) in [
-            (Addon.cinemeta, "Cinemeta", "Movie and series catalogs, search and metadata"),
-            (Addon.openSubtitles, "OpenSubtitles", "Subtitles for supported IMDb titles"),
-        ] where !installed.contains(where: { $0.key == link }) {
-            let row = stack(
-                [
-                    stack([label(name, 16, weight: .medium), label(summary, 13, secondary: true)], gap: 4),
-                    NSView(), ActionButton("Install") { [weak self] in self?.install(link) },
-                ], horizontal: true)
-            rows.append(row)
-        }
-        let list = stack(rows, gap: 26)
-        let scroll = scrolling(list)
-        for row in rows { row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
-        let intro = stack([label("Addons", 26, weight: .bold), note], gap: 8)
-        let column = stack([actions, intro, scroll], gap: 28)
-        actions.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        scroll.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        replace(column)
+        go(.addons)
     }
-
-    private func home() {
-        operation?.cancel()
-        catalogs = library.addons.flatMap { addon in
-            addon.catalogs.filter(\.browsable).map { (addon, $0) }
-        }
-        if installed.isEmpty {
-            welcome()
-            return
-        }
-        guard !providers.isEmpty else {
-            showAddons()
-            return
-        }
-        index = 0
-        genre = ""
-        search.stringValue = ""
-        submit()
+    @objc func showSettings() {
+        window.makeKeyAndOrderFront(nil)
+        go(.settings)
     }
-
-    private func browse() {
-        operation?.cancel()
-        canReturn = false
-        let header = stack(
-            [
-                brand(150), NSView(), search, playerButton(),
-                ActionButton("Open…", symbol: "folder") { [weak self] in self?.openFile() },
-                ActionButton("Addons", symbol: "puzzlepiece.extension") { [weak self] in self?.showAddons() },
-            ], horizontal: true)
-        var controls: [NSView] = []
-        more = nil
-        if !query.isEmpty {
-            controls.append(label("Search results", 24, weight: .bold))
-            controls.append(
-                ActionButton("Clear") { [weak self] in
-                    self?.search.stringValue = ""
-                    self?.submit()
-                })
-        } else if catalogs.indices.contains(index) {
-            let catalog = catalogs[index].catalog
-            let names = catalogs.map { addon, cat in
-                "\(cat.type.capitalized) · \(cat.name ?? cat.id) — \(addon.name)"
-            }
-            controls.append(
-                Picker("Catalog", items: names, selected: index) { [weak self] choice in
-                    self?.index = choice
-                    self?.genre = ""
-                    self?.browse()
-                })
-            if !catalog.genres.isEmpty {
-                let required = catalog.genreRequired
-                if required && genre.isEmpty { genre = catalog.genres[0] }
-                let values = (required ? [] : [""]) + catalog.genres
-                let names = values.map { $0.isEmpty ? "All genres" : $0 }
-                controls.append(
-                    Picker("Filter", items: names, selected: values.firstIndex(of: genre) ?? 0) { [weak self] i in
-                        self?.genre = values[i]
-                        self?.load(reset: true)
-                    })
-            }
-            if catalog.paged {
-                more = ActionButton("Load more") { [weak self] in self?.load(reset: false) }
-            }
-        }
-        controls += [NSView(), state]
-        if let more { controls.append(more) }
-        controls.append(ActionButton("Refresh") { [weak self] in self?.load(reset: true) })
-        let filters = stack(controls, horizontal: true)
-        let column = stack([header, filters, grid], gap: 24)
-        for row in [header, filters, grid] { row.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true }
-        catalogView = column
-        replace(column)
-        load(reset: true)
-    }
-
-    @objc private func submit() {
-        query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        browse()
-    }
-
-    private func showCount() {
-        more?.isEnabled = nextSkip != nil
-        state.stringValue = titles.isEmpty ? "No titles found" : "\(titles.count) titles"
-    }
-
-    private func load(reset: Bool) {
-        guard reset || nextSkip != nil else { return }
-        operation?.cancel()
-        more?.isEnabled = false
-        if reset {
-            nextSkip = nil
-            titles = []
-            grid.display([])
-        }
-        let text = query
-        let skip = nextSkip ?? 0
-        let library = self.library
-        var endpoint: URL?
-        if text.isEmpty {
-            guard catalogs.indices.contains(index) else {
-                state.stringValue = "Search or install a catalog addon."
-                return
-            }
-            let (addon, catalog) = catalogs[index]
-            var extras = [String: String]()
-            if !genre.isEmpty { extras["genre"] = genre }
-            if !reset { extras["skip"] = String(skip) }
-            endpoint = addon.endpoint("catalog", catalog.type, catalog.id, extras: extras)
-            guard endpoint != nil else {
-                state.stringValue = "Unsupported catalog filter"
-                return
-            }
-        }
-        state.stringValue = "Loading…"
-        operation = Task { [weak self] in
-            do {
-                let page: [Media]
-                var next: Int?
-                if let endpoint {
-                    let result = try await library.client.catalog(at: endpoint, skip: skip)
-                    page = result.items
-                    next = result.nextSkip
-                } else {
-                    page = try await library.search(text)
-                }
-                guard let self, !Task.isCancelled else { return }
-                var seen = Set(self.titles.map { $0.type + "\0" + $0.id })
-                let fresh = page.filter { seen.insert($0.type + "\0" + $0.id).inserted }
-                self.titles += fresh.prefix(2000 - self.titles.count)
-                self.nextSkip = !fresh.isEmpty && self.titles.count < 2000 ? next : nil
-                if !fresh.isEmpty { self.grid.display(self.titles, reset: reset) }
-                self.showCount()
-            } catch {
-                guard !Task.isCancelled else { return }
-                self?.state.stringValue = ClientError.message(error)
-                self?.more?.isEnabled = self?.nextSkip != nil
-            }
-        }
-    }
-
-    func back() {
-        guard canReturn else { return }
-        operation?.cancel()
-        if let catalogView {
-            canReturn = false
-            replace(catalogView)
-            if titles.isEmpty { load(reset: true) } else { showCount() }
-        } else if providers.isEmpty {
-            welcome()
-        } else {
-            home()
-        }
-    }
-
     @objc func focusSearch() {
         window.makeKeyAndOrderFront(nil)
-        if !providers.isEmpty {
-            if canReturn { back() }
-            window.makeFirstResponder(search)
-            search.selectText(nil)
-        } else {
-            showAddons()
-        }
+        go(.discover)
+        discovery?.focus()
     }
 
-    private func showDetail(_ item: Media) {
-        operation?.cancel()
-        canReturn = true
-        let provider = query.isEmpty ? catalogs[index].addon : nil
-        let detail = Detail(item: item, library: library)
+    func showDetail(_ item: Media, provider: Addon?) {
+        detailOpen = true
+        let detail = Detail(item: item, library: library, profiles: profiles)
         detail.back = { [weak self] in self?.back() }
         detail.manage = { [weak self] in self?.showAddons() }
-        detail.play = { [weak self] url, title, inline, discover in
-            self?.play(url, title, inline: inline, discover: discover)
+        detail.play = { [weak self] url, title, inline, context in
+            self?.play(url, title, inline: inline, media: context.map { (item, $0.videoID) }, context: context)
         }
         replace(detail)
         detail.load(provider: provider)
@@ -445,25 +253,27 @@ final class Browser: NSObject {
 
     @objc func openURL() { prompt(addon: false) }
 
-    private func prompt(addon: Bool) {
+    func prompt(addon: Bool, replacing: Installation? = nil) {
         let dialog = NSAlert()
-        dialog.messageText = addon ? "Install an addon" : "Open a stream"
+        dialog.messageText = replacing != nil ? "Configure addon" : addon ? "Install an addon" : "Open a stream"
         dialog.informativeText =
-            addon
-            ? "Enter the provider’s HTTPS or stremio:// manifest link. Installed addons can receive searches and title IDs. Custom links are stored in Keychain."
-            : "Enter an HTTPS media URL. Bloodio plays the formats supported by macOS, including HLS and MP4."
+            replacing != nil
+            ? "Paste the new configured manifest from \(replacing!.host). The existing link stays in place until the new one is verified."
+            : addon
+                ? "Enter the provider’s HTTPS or stremio:// manifest link. Installed addons can receive searches and title IDs. Custom links are stored in Keychain."
+                : "Enter an HTTPS media URL. Bloodio plays the formats supported by macOS, including HLS and MP4."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 418, height: 26))
         field.placeholderString = addon ? "https://example.org/manifest.json" : "https://example.org/stream.m3u8"
         field.setAccessibilityLabel(addon ? "Manifest URL" : "Media URL")
         dialog.accessoryView = field
-        dialog.addButton(withTitle: addon ? "Install" : "Play")
+        dialog.addButton(withTitle: replacing != nil ? "Save" : addon ? "Install" : "Play")
         dialog.addButton(withTitle: "Cancel")
         dialog.window.initialFirstResponder = field
         dialog.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
             let link = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if addon {
-                self.install(link)
+                self.install(link, replacing: replacing)
             } else if let url = Address.publicURL(link) {
                 self.play(url, url.host ?? "Bloodio")
             } else {
@@ -472,44 +282,82 @@ final class Browser: NSObject {
         }
     }
 
-    func play(_ url: URL, _ title: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil) {
-        if defaults.bool(forKey: MPV.preference) {
-            let fallback = { [weak self] in
-                guard let self else { return }
-                let dialog = NSAlert()
-                dialog.messageText = "mpv couldn’t open this source"
-                dialog.informativeText = "Check your mpv installation or try the built-in player."
-                dialog.addButton(withTitle: "Play in Bloodio")
-                dialog.addButton(withTitle: "Cancel")
-                dialog.beginSheetModal(for: self.window) { [weak self] response in
-                    if response == .alertFirstButtonReturn {
-                        self?.playNative(url, title, inline: inline, discover: discover)
+    func stopPlayback() { player?.close() }
+
+    func play(
+        _ url: URL, _ title: String, inline: [Subtitle] = [], media: (Media, String)? = nil,
+        context: PlaybackContext? = nil
+    ) {
+        let start =
+            media.flatMap { item, video -> Int? in
+                guard profiles.current.resume, let record = profiles.record(item), record.videoID == video else {
+                    return nil
+                }
+                return record.position
+            } ?? 0
+        let native = { [weak self] in
+            self?.playNative(url, title, inline: inline, media: media, start: start, context: context)
+        }
+        guard defaults.bool(forKey: MPV.preference) else {
+            native()
+            return
+        }
+        let fallback = { [weak self] in
+            guard let self else { return }
+            let dialog = NSAlert()
+            dialog.messageText = "mpv couldn’t open this source"
+            dialog.informativeText = "Check your mpv installation or try the built-in player."
+            dialog.addButton(withTitle: "Play in Bloodio")
+            dialog.addButton(withTitle: "Cancel")
+            dialog.beginSheetModal(for: self.window) { response in
+                if response == .alertFirstButtonReturn { native() }
+            }
+        }
+        guard let executable = MPV.detect() else { return fallback() }
+        do {
+            let process = try MPV.command(url, executable: executable, start: start)
+            process.terminationHandler = { process in
+                if process.terminationReason == .exit && process.terminationStatus != 0 {
+                    Task { @MainActor in fallback() }
+                }
+            }
+            try process.run()
+            stopPlayback()
+        } catch { fallback() }
+    }
+
+    private func playNative(
+        _ url: URL, _ title: String, inline: [Subtitle], media: (Media, String)?, start: Int,
+        context: PlaybackContext?
+    ) {
+        do {
+            stopPlayback()
+            let options = PlayerOptions(defaults)
+            let memory = media.flatMap { TrackMemory(profiles, media: $0.0) }
+            let next = try PlayerWindow(
+                url: url, name: title, inline: inline, options: options, start: start, context: context, memory: memory)
+            player = next
+            if let (item, video) = media, profiles.current.remember {
+                let profile = profiles.current.id
+                next.onProgress = { [weak self] position, duration in
+                    guard let self, self.profiles.current.id == profile else { return true }
+                    do {
+                        return try self.profiles.progress(item, video: video, position: position, duration: duration)
+                    } catch {
+                        alert(self.window, title: "Couldn’t save progress", detail: error.localizedDescription)
+                        return true
                     }
                 }
             }
-            guard let executable = MPV.detect() else { return fallback() }
-            do {
-                let process = try MPV.command(url, executable: executable)
-                process.terminationHandler = { process in
-                    if process.terminationReason == .exit && process.terminationStatus != 0 {
-                        Task { @MainActor in fallback() }
-                    }
+            next.onClose = { [weak self] in
+                guard let self else { return }
+                self.player = nil
+                if let detail = self.content.subviews.first as? Detail {
+                    detail.refreshActions()
+                } else if self.destination == .library || self.destination == .home {
+                    self.go(self.destination)
                 }
-                try process.run()
-                player?.close()
-                player = nil
-            } catch { fallback() }
-            return
-        }
-        playNative(url, title, inline: inline, discover: discover)
-    }
-
-    private func playNative(_ url: URL, _ title: String, inline: [Subtitle], discover: (() async throws -> [Subtitle])?)
-    {
-        do {
-            player?.close()
-            player = try PlayerWindow(url: url, name: title, inline: inline, discover: discover)
-            player?.onClose = { [weak self] in self?.player = nil }
+            }
         } catch { alert(window, title: "Couldn’t open media", detail: ClientError.message(error)) }
     }
 }

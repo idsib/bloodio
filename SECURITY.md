@@ -7,7 +7,12 @@ minimal reproduction with synthetic data. Omit tokens and media URLs.
 The newest published version receives fixes. Prereleases are experimental.
 
 Only install addons you trust. Providers can see your IP address and any
-queries, content identifiers or media requests sent to them. Never put
+queries, content identifiers or media requests sent to them. Subtitle
+providers may receive a stream filename, byte count and movie hash. Disable
+**Find subtitles** to skip discovery. Custom manifests, Trakt credentials
+and selected provider subtitle URLs belong in Keychain. Local profiles,
+library records and history share the current macOS user's preferences.
+They provide organization, not access control. Never put
 secrets in a bug report. A checksum can detect a damaged download; check
 the release notes for Developer ID and notarization status separately.
 

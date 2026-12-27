@@ -24,6 +24,16 @@
 - [x] Export the app, README and Finder artwork in `#DC1F3A`.
 - [x] Record live catalog and generated 1080p playback samples during installer builds.
 
+## 0.2.0 · Library and automatic subtitles
+
+- [x] Use BloodHeroUI for the native interface, including light and dark appearances.
+- [x] Add Home, Discover, Library, Addons, Settings and keyboard navigation.
+- [x] Remember progress, watch counts, selected episodes and local profiles.
+- [x] Add optional Trakt watchlist import and on-demand update checks.
+- [x] Discover compatible subtitle providers, match languages and forced tracks,
+      remember manual choices and keep subtitle loading separate from playback.
+- [x] Build standalone application archives alongside the installers.
+
 ## Streaming and reliability
 
 - [x] Addon installation and removal, catalogs, search, metadata and episodes.

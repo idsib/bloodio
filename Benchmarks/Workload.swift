@@ -78,14 +78,7 @@ private struct Reading: Encodable {
     let count = cards!.numberOfItems(inSection: 0)
     try click("Load more")
     try await page("movies-appended", after: count)
-    guard
-        let picker = views(root).compactMap({ $0 as? Picker }).first(where: {
-            $0.itemTitles.contains { $0.hasPrefix("Series · Popular") }
-        }),
-        let index = picker.itemTitles.firstIndex(where: { $0.hasPrefix("Series · Popular") })
-    else { throw ClientError.manifest }
-    picker.selectItem(at: index)
-    picker.sendAction(picker.action, to: picker.target)
+    try click("Series")
     try await page("series")
     try await Task.sleep(nanoseconds: 2_000_000_000)
     try record("series-settled")

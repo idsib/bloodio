@@ -1,0 +1,115 @@
+namespace bloodio
+
+// Keep provider addresses and playback URLs out of the library projection.
+@derive(std.Json)
+priv struct LibraryRow {
+    name: str,
+    genres: Vec<str> = [],
+    plays: u64 = 0,
+    last: u64 = 0,
+    position: u64 = 0,
+    duration: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct Projection {
+    mode: str,
+    query: str = "",
+    interests: Vec<str> = [],
+    rows: Vec<LibraryRow>,
+}
+
+// Return original indices so filtering never changes the title an action targets.
+priv fn project(p: Projection) -> Vec<u64> {
+    let rows = p.rows
+    let names = Vec.with_capacity<hero.Item>(rows.len())
+    let scores = Vec.filled<u64>(rows.len(), 0)
+    for i in 0..rows.len() {
+        let row = rows[i]
+        names.push(hero.Item { key: "$i", label: std.text.lower(row.name) })
+        if p.mode == "picks" {
+            for genre in row.genres {
+                if p.interests.contains(genre) { scores[i] += 1 }
+            }
+        }
+    }
+    let collection = hero.Collection.new(move names, .None)
+    if !p.query.is_empty() { collection.search(p.query) }
+    let indices: Vec<u64> = []
+    for n in 0..collection.len() {
+        let .Some(i) = collection.source(n) else { continue }
+        let row = rows[i]
+        let include = match p.mode {
+            "continue" => row.position > 0 && row.position < row.duration
+            "watched" => row.plays > 0
+            "unwatched" => row.plays == 0
+            "picks" => row.plays == 0 && row.position == 0
+            _ => true
+        }
+        if include { indices.push(i) }
+    }
+    indices.sort_by { a, b =>
+        if p.mode == "az" || p.mode == "za" {
+            let .Some(x) = collection.item(a) else { return Ordering.Equal }
+            let .Some(y) = collection.item(b) else { return Ordering.Equal }
+            if p.mode == "az" { std.text.cmp(x.label, y.label) } else { std.text.cmp(y.label, x.label) }
+        } else if p.mode == "picks" {
+            std.Ord.cmp(scores[b], scores[a])
+        } else if p.mode == "most" && rows[a].plays != rows[b].plays {
+            std.Ord.cmp(rows[b].plays, rows[a].plays)
+        } else {
+            std.Ord.cmp(rows[b].last, rows[a].last)
+        }
+    }
+    move indices
+}
+
+@export("bloodio_library")
+pub fn library(data: [u8], mut out: [u8]) -> u64 {
+    if data.is_empty() || data.len() > 4194304 { return 0 }
+    let .Ok(request) = try std.json.decode_bytes<Projection>(data) else { return 0 }
+    if request.rows.len() > 2000 || request.interests.len() > 128 { return 0 }
+    let result = std.json.encode(project(request))
+    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
+    result.len()
+}
+
+/// A completed viewing counts only once per pass through a video.
+@export("bloodio_completed")
+pub fn completed(position: u64, duration: u64) -> bool {
+    duration > 0 && position >= duration - duration / 10
+}
+
+test "library filters and recommendations use original row identities" {
+    let p = Projection {
+        mode: "last", interests: ["Drama"],
+        rows: [
+            LibraryRow { name: "Zulu", plays: 4, last: 2 },
+            LibraryRow { name: "alpha", last: 7, position: 99, duration: 210 },
+            LibraryRow { name: "Café", plays: 1, last: 5 },
+            LibraryRow { name: "Beta" },
+            LibraryRow { name: "Drama", genres: ["Drama"] },
+        ],
+    }
+    assert project(p) == [1, 2, 0, 3, 4]
+    p.mode = "continue"
+    assert project(p) == [1]
+    p.mode = "most"
+    assert project(p) == [0, 2, 1, 3, 4]
+    p.mode = "az"
+    assert project(p) == [1, 3, 2, 4, 0]
+    p.mode = "za"
+    assert project(p) == [0, 4, 2, 3, 1]
+    p.mode = "unwatched"
+    assert project(p) == [1, 3, 4]
+    p.mode = "picks"
+    assert project(p) == [4, 3]
+    p.mode = "watched"
+    assert project(p) == [2, 0]
+    p.query = "CAFE"
+    assert project(p) == [2]
+    p.mode = "az"
+    p.query = "a"
+    assert project(p) == [1, 3, 2, 4]
+    assert !completed(0, 0) && !completed(89, 100) && completed(90, 100)
+}
