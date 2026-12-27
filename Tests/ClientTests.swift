@@ -95,7 +95,8 @@ func testClient() async throws {
     let mixed = Engine.catalog(rows, skip: 50)
     precondition(mixed?.items.count == 2 && mixed?.nextSkip == 54)
     precondition(mixed?.items.first?.behaviorHints?.defaultVideoId == "s1")
-    precondition(mixed?.items.first?.videos?.first?.value?.id == "s1")
+    let rowsVideos = Engine.videos(mixed?.items.first?.videos ?? "")
+    precondition(rowsVideos?.seasons.first?.episodes.first?.id == "s1")
     precondition(mixed?.items.last?.videos == nil && Engine.catalog(rows, skip: -1) == nil)
     let url = try Address.manifest("stremio://example.org/token/manifest.json?version=1")
     for bad in [
@@ -132,8 +133,9 @@ func testClient() async throws {
     precondition(addon.endpoint("catalog", "movie", "latest", extras: ["skip": "5"]) == nil)
     let results = try await library.search("Foo & bar")
     precondition(results.count == 1 && results[0].name == "Motion")
-    let detail = try await library.details(results[0], provider: addon)
-    precondition(detail.videos?.first?.value?.id == "a:1")
+    let detail = try await library.details(results[0], provider: addon).item
+    let selection = try await library.selection(detail, fallback: results[0])
+    precondition(selection?.seasons.first?.episodes.first?.id == "a:1")
     let streams = try await library.streams(type: "movie", id: detail.id)
     precondition(
         streams.count == 3 && streams[0].direct != nil && streams[1].direct == nil && streams[2].external != nil)
@@ -165,7 +167,7 @@ func testPublicAddons() async throws {
     guard let endpoint = library.addons[2].endpoint("catalog", "movie", "BigBuckBunnyCatalog"),
         let item = try await client.catalog(at: endpoint).items.first
     else { throw ClientError.response }
-    let movie = try await library.details(item, provider: library.addons[2])
+    let movie = try await library.details(item, provider: library.addons[2]).item
     let streams = try await library.streams(type: movie.type, id: movie.id)
     let subs = try await library.subtitles(type: "movie", id: "tt1254207", hints: [:])
     precondition(movie.name == "Big Buck Bunny" && !streams.isEmpty && !subs.isEmpty)
@@ -203,12 +205,29 @@ private func testCinemeta(_ addon: Addon) async throws {
                 !result.items.isEmpty && result.items.allSatisfy { $0.type == type }
             }), let item = first.items.first
         else { throw ClientError.response }
-        let detail = try await Library(addons: [addon]).details(item, provider: addon)
-        guard detail.id == item.id, detail.type == type else { throw ClientError.response }
+        let library = Library(addons: [addon])
+        let detail = try await library.details(item, provider: addon).item
+        guard detail.id == item.id, detail.type == type, !detail.name.isEmpty, detail.poster != nil else {
+            throw ClientError.response
+        }
         print(
             "Cinemeta \(type): \(first.items.count) + \(second.items.count) cards, \(search.items.count) search results; filters, metadata and end of catalog passed"
         )
     }
+    let series = try await Library(addons: [addon]).search("Breaking Bad")
+    guard let show = series.first(where: { $0.id == "tt0903747" && $0.type == "series" }) else {
+        throw ClientError.response
+    }
+    let library = Library(addons: [addon])
+    let details = try await library.details(show, provider: addon)
+    let detail = details.item
+    guard let selection = try await library.selection(detail, fallback: show),
+        selection.seasons.first?.number == 1, selection.seasons.count >= 5,
+        let final = selection.seasons.first(where: { $0.number == 5 })?.episodes.last,
+        final.id == "tt0903747:5:16", final.episode == 16, !final.title.isEmpty,
+        final.overview != nil, final.released != nil, detail.imdbRating != nil, !details.cast.isEmpty
+    else { throw ClientError.response }
+    print("Cinemeta: full series metadata, five seasons, episode IDs and release dates passed")
     do {
         _ = try await client.catalog(at: addon.url)
         preconditionFailure("Accepted a manifest as a catalog")

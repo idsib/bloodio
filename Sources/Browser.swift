@@ -9,7 +9,11 @@ final class Browser: NSObject {
         backing: .buffered, defer: false)
     private let root = NSView()
     private let search = NSSearchField()
-    private let grid = PosterGrid(frame: .zero)
+    private lazy var grid: PosterGrid = {
+        let view = PosterGrid(frame: .zero)
+        view.open = { [weak self] item in self?.showDetail(item) }
+        return view
+    }()
     private let state = label("", 13, secondary: true)
     private var catalogView: NSView?
     private var operation: Task<Void, Never>?
@@ -48,8 +52,11 @@ final class Browser: NSObject {
         search.controlSize = .large
         search.target = self
         search.action = #selector(submit)
-        search.widthAnchor.constraint(equalToConstant: 234).isActive = true
-        grid.open = { [weak self] item in self?.showDetail(item) }
+        let searchWidth = search.widthAnchor.constraint(equalToConstant: 234)
+        searchWidth.priority = .defaultHigh
+        searchWidth.isActive = true
+        search.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     }
 
     func start(fresh: Bool = false) {
@@ -85,7 +92,44 @@ final class Browser: NSObject {
         column.setCustomSpacing(26, after: line)
         let page = NSView()
         page.center(column)
+        let player = playerButton()
+        player.translatesAutoresizingMaskIntoConstraints = false
+        page.addSubview(player)
+        player.topAnchor.constraint(equalTo: page.topAnchor).isActive = true
+        player.trailingAnchor.constraint(equalTo: page.trailingAnchor).isActive = true
         replace(page)
+    }
+
+    private func playerButton() -> ActionButton {
+        let button = ActionButton("Player…", symbol: "play.rectangle") { [weak self] in self?.playerSettings() }
+        button.toolTip = "Choose the default player"
+        return button
+    }
+
+    @objc func playerSettings() {
+        window.makeKeyAndOrderFront(nil)
+        let dialog = NSAlert()
+        let available = MPV.detect() != nil
+        dialog.messageText = "Default player"
+        dialog.informativeText =
+            available
+            ? "Bloodio includes subtitle discovery. Choosing mpv sends the selected file or stream address to the installed mpv player."
+            : "Bloodio plays files and HTTPS streams. Install mpv in Applications or with Homebrew or MacPorts to use it as your default."
+        let choice = Picker(
+            "Default player", items: ["Bloodio", available ? "mpv" : "mpv (not found)"],
+            selected: available && defaults.bool(forKey: MPV.preference) ? 1 : 0
+        ) { _ in }
+        choice.autoenablesItems = false
+        choice.item(at: 1)?.isEnabled = available
+        choice.frame = NSRect(x: 0, y: 0, width: 240, height: 32)
+        dialog.accessoryView = choice
+        dialog.addButton(withTitle: "Save")
+        dialog.addButton(withTitle: "Cancel")
+        dialog.beginSheetModal(for: window) { [defaults] response in
+            if response == .alertFirstButtonReturn {
+                defaults.set(available && choice.indexOfSelectedItem == 1, forKey: MPV.preference)
+            }
+        }
     }
 
     private func loading(_ text: String) {
@@ -203,14 +247,7 @@ final class Browser: NSObject {
             rows.append(row)
         }
         let list = stack(rows, gap: 26)
-        let scroll = NSScrollView()
-        let document = FlippedView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.documentView = document
-        document.translatesAutoresizingMaskIntoConstraints = false
-        document.fill(with: list, inset: 4)
-        document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+        let scroll = scrolling(list)
         for row in rows { row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
         let intro = stack([label("Addons", 26, weight: .bold), note], gap: 8)
         let column = stack([actions, intro, scroll], gap: 28)
@@ -243,7 +280,7 @@ final class Browser: NSObject {
         canReturn = false
         let header = stack(
             [
-                brand(150), NSView(), search,
+                brand(150), NSView(), search, playerButton(),
                 ActionButton("Open…", symbol: "folder") { [weak self] in self?.openFile() },
                 ActionButton("Addons", symbol: "puzzlepiece.extension") { [weak self] in self?.showAddons() },
             ], horizontal: true)
@@ -436,13 +473,43 @@ final class Browser: NSObject {
     }
 
     func play(_ url: URL, _ title: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil) {
+        if defaults.bool(forKey: MPV.preference) {
+            let fallback = { [weak self] in
+                guard let self else { return }
+                let dialog = NSAlert()
+                dialog.messageText = "mpv couldn’t open this source"
+                dialog.informativeText = "Check your mpv installation or try the built-in player."
+                dialog.addButton(withTitle: "Play in Bloodio")
+                dialog.addButton(withTitle: "Cancel")
+                dialog.beginSheetModal(for: self.window) { [weak self] response in
+                    if response == .alertFirstButtonReturn {
+                        self?.playNative(url, title, inline: inline, discover: discover)
+                    }
+                }
+            }
+            guard let executable = MPV.detect() else { return fallback() }
+            do {
+                let process = try MPV.command(url, executable: executable)
+                process.terminationHandler = { process in
+                    if process.terminationReason == .exit && process.terminationStatus != 0 {
+                        Task { @MainActor in fallback() }
+                    }
+                }
+                try process.run()
+                player?.close()
+                player = nil
+            } catch { fallback() }
+            return
+        }
+        playNative(url, title, inline: inline, discover: discover)
+    }
+
+    private func playNative(_ url: URL, _ title: String, inline: [Subtitle], discover: (() async throws -> [Subtitle])?)
+    {
         do {
             player?.close()
             player = try PlayerWindow(url: url, name: title, inline: inline, discover: discover)
+            player?.onClose = { [weak self] in self?.player = nil }
         } catch { alert(window, title: "Couldn’t open media", detail: ClientError.message(error)) }
     }
-}
-
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
 }

@@ -103,7 +103,7 @@ struct Addon {
     }
 }
 
-// One incomplete card should not hide the rest of a catalog.
+// Ignore individual malformed subtitle descriptors.
 struct Entry<T: Decodable>: Decodable {
     let value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
@@ -118,25 +118,55 @@ struct Media: Decodable {
     let releaseInfo: String?
     let runtime: String?
     let genres: [String]?
-    let videos: [Entry<Video>]?
+    let imdbRating: String?
+    let videos: String?
     let behaviorHints: Hints?
     struct Hints: Decodable { let defaultVideoId: String? }
 
     var caption: String {
-        [releaseInfo, runtime, genres?.first].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ·   ")
+        let rating = imdbRating.flatMap { value -> String? in
+            guard let score = Double(value), (0...10).contains(score) else { return nil }
+            return "IMDb \(value)"
+        }
+        return [type.capitalized, releaseInfo, runtime, rating, genres?.prefix(3).joined(separator: ", ")]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ·   ")
+    }
+}
+
+struct Details: Decodable {
+    let item: Media
+    let directors: [String]
+    let cast: [String]
+    let trailers: [Stream]
+}
+
+struct VideoSelection: Decodable {
+    let seasons: [Season]
+    let season: Int
+    let episode: Int
+}
+
+struct Season: Decodable {
+    let number: Int?
+    let episodes: [Video]
+    var title: String {
+        guard let number else { return "Videos" }
+        return number == 0 ? "Specials" : "Season \(number)"
     }
 }
 
 struct Video: Decodable {
     let id: String
-    let title: String?
-    let name: String?
+    let title: String
     let season: Int?
     let episode: Int?
-    let streams: [Entry<Stream>]?
+    let overview: String?
+    let released: Int64?
+    let streams: [Stream]
     var label: String {
-        let number = [season.map { "S\($0)" }, episode.map { "E\($0)" }].compactMap { $0 }.joined()
-        return [number, title ?? name ?? id].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let number = episode.map { "Episode \($0)" } ?? ""
+        let text = [number, title].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        return text.isEmpty ? "Untitled video" : text
     }
 }
 
@@ -145,30 +175,17 @@ struct Stream: Decodable {
         let filename: String?
         let videoHash: String?
         let videoSize: UInt64?
-        let proxyHeaders: Headers?
-        struct Headers: Decodable {}
     }
     let name: String?
     let description: String?
     let title: String?
     let url: String?
     let externalUrl: String?
-    let ytId: String?
-    let infoHash: String?
     let subtitles: [Entry<Subtitle>]?
     let behaviorHints: Hints?
 
-    var direct: URL? {
-        guard behaviorHints?.proxyHeaders == nil else { return nil }
-        return url.flatMap(Address.publicURL)
-    }
-    var external: URL? {
-        if let link = externalUrl.flatMap(Address.publicURL) { return link }
-        if let ytId, ytId.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil {
-            return URL(string: "https://www.youtube.com/watch?v=\(ytId)")
-        }
-        return nil
-    }
+    var direct: URL? { url.flatMap(Address.publicURL) }
+    var external: URL? { externalUrl.flatMap(Address.publicURL) }
     var subtitleHints: [String: String] {
         guard let h = behaviorHints else { return [:] }
         return ["filename": h.filename, "videoHash": h.videoHash, "videoSize": h.videoSize.map(String.init)]
@@ -195,6 +212,4 @@ struct CatalogResult: Decodable {
     let received: Int
     let nextSkip: Int?
 }
-struct MetaResult: Decodable { let meta: Media }
-struct StreamResult: Decodable { let streams: [Entry<Stream>] }
 struct SubtitleResult: Decodable { let subtitles: [Entry<Subtitle>] }

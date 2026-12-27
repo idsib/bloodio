@@ -1,0 +1,116 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct Video {
+    id: str,
+    title: str,
+    season: Option<u64>,
+    episode: Option<u64>,
+    overview: Option<str>,
+    released: Option<i64>,
+    streams: Vec<Source>,
+}
+
+@derive(std.Json)
+priv struct Season {
+    number: Option<u64>,
+    episodes: Vec<Video>,
+}
+
+@derive(std.Json)
+priv struct Selection {
+    seasons: Vec<Season> = [],
+    season: u64 = 0,
+    episode: u64 = 0,
+}
+
+priv fn video(row: std.json.Cursor) -> Video fails { std.json.Bad } {
+    let id = row.field("id")?.as_str()?
+    let title = row.str_or("title", "") ?? ""
+    if title.is_empty() { title = row.str_or("name", "") ?? "" }
+    let episode = row.opt_u64("episode") ?? .None
+    if episode.is_none() { episode = row.opt_u64("number") ?? .None }
+    let date = row.str_or("released", "") ?? ""
+    let released: Option<i64> = .None
+    if (try std.time.parse_rfc3339(date)) is .Ok(time) { released = .Some(time.ns / 1000000000) }
+    let inline: Vec<Source> = []
+    let field = row.opt_field("streams")? ?? row.field("stream") ?? std.json.Cursor.new("null")
+    if field.kind()? == .Array { inline = sources(field)? }
+    else if field.kind()? == .Object {
+        if (try source(field)) is .Ok(s) { inline.push(move s) }
+    }
+    Video {
+        id: move id, title: move title, season: row.opt_u64("season") ?? .None, episode,
+        overview: row.opt_str("overview") ?? .None, released, streams: move inline,
+    }
+}
+
+/// Numbered seasons, then specials, then unnumbered videos in provider order.
+priv fn sequence(v: Video) -> u64 {
+    let .Some(n) = v.season else { return std.u64.MAX }
+    let season = if n == 0 { 4294967294u64 } else { n }
+    season * 4294967296u64 + (v.episode ?? 4294967295u64)
+}
+
+priv fn selection(data: [u8], preferred: str, now: i64) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(rows) = docs.next_doc()? else { return "" }
+    let items: Vec<Video> = []
+    let ids = std.BTreeSet.new<str>()
+    loop {
+        let .Some(row) = rows.next_elem()? else { break }
+        let .Ok(v) = try video(row) else { continue }
+        if v.id.is_empty() || v.id.len() > 2048 || (v.season ?? 0) >= 4294967294u64
+            || (v.episode ?? 0) > 4294967295u64 || !ids.insert(v.id.clone()) { continue }
+        if items.len() >= 10000 { return "" }
+        items.push(move v)
+    }
+    if !docs.at_end() { return "" }
+    items.sort_by_key { v => sequence(v) }
+    let selected = Selection {}
+    let found = false
+    for v in move items {
+        let n = selected.seasons.len()
+        if n == 0 || selected.seasons[n - 1].number != v.season {
+            selected.seasons.push(Season { number: v.season, episodes: [] })
+        }
+        let index = selected.seasons.len() - 1
+        if v.id == preferred || (!found && (v.released ?? now) <= now) {
+            selected.season = index
+            selected.episode = selected.seasons[index].episodes.len()
+            found = true
+        }
+        selected.seasons[index].episodes.push(move v)
+    }
+    std.json.encode(selected)
+}
+
+@export("bloodio_videos")
+pub fn videos(data: [u8], preferred: [u8], now: i64, mut out: [u8]) -> u64 {
+    if data.len() > 6291456 || preferred.len() > 2048 { return 0 }
+    let result = selection(data, std.text.from_utf8_slice(preferred) ?? "", now) ?? ""
+    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
+    result.len()
+}
+
+test "season order, specials, default video and inline sources use exact provider ids" {
+    let rows = r#"[null,{"id":"s","season":0,"episode":1},{"id":"b","season":2,"title":"B","stream":{"name":"Web","url":"https://example.org/a"}},{"id":"z","season":1,"episode":11},{"id":"a","season":1,"number":2,"name":"A","released":"2025-01-01T00:00:00.000Z"},{"id":"a"},{"id":""},{"id":"x"}]"#
+    let first = std.json.decode<Selection>(selection(rows, "", 1800000000)?)?
+    assert first.seasons.len() == 4 && first.season == 0 && first.episode == 0
+    assert first.seasons[0].episodes[0].title == "A" && first.seasons[0].episodes[0].episode == .Some(2)
+    assert first.seasons[0].episodes[0].released == .Some(1735689600)
+    assert first.seasons[1].episodes[0].streams.len() == 1
+    assert first.seasons[2].number == .Some(0) && first.seasons[3].number.is_none()
+    let preferred = std.json.decode<Selection>(selection(rows, "b", 1800000000)?)?
+    assert preferred.season == 1 && preferred.episode == 0
+    let earlier = std.json.decode<Selection>(selection(rows, "", 1600000000)?)?
+    assert earlier.season == 0 && earlier.episode == 1
+}
+
+test "malformed videos do not displace playable neighbors" {
+    let data = r#"[{"id":"bad","season":18446744073709551615},{"id":1},{"id":"ok","streams":[null,{"url":"https://example.org/a"}]}]"#
+    let list = std.json.decode<Selection>(selection(data, "", 0)?)?
+    assert list.seasons.len() == 1 && list.seasons[0].episodes.len() == 1
+    assert list.seasons[0].episodes[0].streams.len() == 1
+    assert (selection("{}","",0) ?? "") == ""
+}

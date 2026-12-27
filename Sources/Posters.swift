@@ -36,6 +36,7 @@ enum Artwork {
 
 final class Poster: NSView {
     private var request: Task<Void, Never>?
+    private var address: String?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -50,11 +51,18 @@ final class Poster: NSView {
     required init?(coder: NSCoder) { nil }
 
     func show(_ raw: String?) {
+        guard raw != address else { return }
+        address = raw
         request?.cancel()
         layer?.contents = nil
         guard let raw else { return }
         request = Task { [weak self] in
-            guard let image = await Artwork.image(raw), !Task.isCancelled, let self else { return }
+            let image = await Artwork.image(raw)
+            guard !Task.isCancelled, let self else { return }
+            guard let image else {
+                self.address = nil
+                return
+            }
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let fade = CATransition()
                 fade.duration = 0.15

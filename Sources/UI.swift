@@ -26,6 +26,24 @@ func stack(_ views: [NSView], horizontal: Bool = false, gap: CGFloat = 12) -> NS
     return box
 }
 
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+func scrolling(_ content: NSView) -> NSScrollView {
+    let scroll = NSScrollView()
+    let document = FlippedView()
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.documentView = document
+    document.translatesAutoresizingMaskIntoConstraints = false
+    document.fill(with: content, inset: 4)
+    document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
+    return scroll
+}
+
 extension NSView {
     func fill(with child: NSView, inset: CGFloat = 0) {
         child.translatesAutoresizingMaskIntoConstraints = false
@@ -97,6 +115,7 @@ final class Picker: NSPopUpButton {
         target = self
         action = #selector(change)
         controlSize = .large
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         widthAnchor.constraint(lessThanOrEqualToConstant: 320).isActive = true
     }
 

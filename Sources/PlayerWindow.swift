@@ -1,16 +1,45 @@
 import AVKit
 import UniformTypeIdentifiers
 
+private final class PlayerSurface: AVPlayerView {
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        guard let player, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            return super.keyDown(with: event)
+        }
+        switch event.keyCode {
+        case 123, 124: Playback.jump(player, seconds: event.keyCode == 123 ? -10 : 10)
+        case 49:
+            if event.isARepeat { return }
+            if player.rate == 0 {
+                if let item = player.currentItem, item.duration.isNumeric, player.currentTime() >= item.duration {
+                    player.seek(to: .zero)
+                }
+                player.play()
+            } else {
+                player.pause()
+            }
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
 @MainActor
 final class PlayerWindow: NSObject, NSWindowDelegate {
+    var onClose: (() -> Void)?
     private let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 960, height: 594),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
         backing: .buffered, defer: false)
-    private let surface = AVPlayerView()
+    private let surface = PlayerSurface()
     private let player: AVPlayer
     private let caption = NSTextField(wrappingLabelWithString: "")
     private let status = label("Loading…", 13, secondary: true)
+    private let audio = NSPopUpButton(frame: .zero, pullsDown: false)
+    private var audible: AVMediaSelectionGroup?
+    private var legible: AVMediaSelectionGroup?
+    private var tracks: Task<Void, Never>?
     private let choices = NSPopUpButton(frame: .zero, pullsDown: false)
     private var subtitles: [Subtitle] = []
     private var watch: NSKeyValueObservation?
@@ -20,8 +49,13 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
     private var download: Task<Void, Never>?
     private var stopped = false
 
-    init(url: URL, name: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil) throws {
-        let item = try Playback.item(url)
+    convenience init(url: URL, name: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil)
+        throws
+    {
+        try self.init(item: Playback.item(url), name: name, inline: inline, discover: discover)
+    }
+
+    init(item: AVPlayerItem, name: String, inline: [Subtitle] = [], discover: (() async throws -> [Subtitle])? = nil) {
         player = AVPlayer(playerItem: item)
         super.init()
         window.isReleasedWhenClosed = false
@@ -30,17 +64,26 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         window.appearance = NSAppearance(named: .darkAqua)
         window.title = name
         window.minSize = NSSize(width: 520, height: 350)
+        window.collectionBehavior = .fullScreenPrimary
         window.delegate = self
         surface.player = player
         surface.controlsStyle = .floating
         surface.showsFullScreenToggleButton = true
         surface.allowsPictureInPicturePlayback = true
+        audio.target = self
+        audio.action = #selector(selectAudio)
+        audio.isHidden = true
+        audio.setAccessibilityLabel("Audio track")
+        audio.widthAnchor.constraint(lessThanOrEqualToConstant: 210).isActive = true
         choices.target = self
         choices.action = #selector(selectCaption)
-        choices.setAccessibilityLabel("External subtitles")
+        choices.setAccessibilityLabel("Subtitles")
         choices.widthAnchor.constraint(lessThanOrEqualToConstant: 290).isActive = true
+        for control in [audio, choices] {
+            control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         add(inline)
-        let bar = stack([brand(120), status, NSView(), choices], horizontal: true)
+        let bar = stack([brand(120), status, NSView(), audio, choices], horizontal: true)
         bar.edgeInsets = NSEdgeInsets(top: 10, left: 18, bottom: 10, right: 18)
         let column = stack([bar, surface], gap: 0)
         window.contentView?.fill(with: column)
@@ -68,7 +111,9 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
                 guard let self, !self.stopped else { return }
                 switch state {
                 case .failed: self.failed()
-                case .readyToPlay: self.status.stringValue = ""
+                case .readyToPlay:
+                    self.status.stringValue = ""
+                    self.loadTracks(item)
                 default: break
                 }
             }
@@ -79,8 +124,12 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(failed),
             name: .AVPlayerItemFailedToPlayToEndTime, object: item)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(syncTracks),
+            name: AVPlayerItem.mediaSelectionDidChangeNotification, object: item)
         window.center()
         window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(surface)
         player.play()
         if let discover {
             discovery = Task { [weak self] in
@@ -103,16 +152,71 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         stopped = true
         discovery?.cancel()
         download?.cancel()
+        tracks?.cancel()
         watch = nil
         NotificationCenter.default.removeObserver(self)
         setTrack([])
         player.pause()
         player.replaceCurrentItem(with: nil)
         surface.player = nil
+        onClose?()
+    }
+
+    private func loadTracks(_ item: AVPlayerItem) {
+        guard tracks == nil else { return }
+        tracks = Task { [weak self] in
+            let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            let captions = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+            guard let self, !Task.isCancelled else { return }
+            self.audible = group
+            self.legible = captions
+            if let group, group.options.count > 1 {
+                self.audio.removeAllItems()
+                for track in group.options {
+                    self.audio.menu?.addItem(withTitle: "Audio · \(track.displayName)", action: nil, keyEquivalent: "")
+                }
+                self.audio.isHidden = false
+            }
+            if let captions {
+                for (i, track) in captions.options.enumerated() {
+                    self.choices.menu?.insertItem(
+                        withTitle: "Embedded · \(track.displayName)", action: nil,
+                        keyEquivalent: "", at: i + 2)
+                }
+                if self.choices.indexOfSelectedItem > 0 { item.select(nil, in: captions) }
+            }
+            self.syncTracks()
+        }
+    }
+
+    @objc private func syncTracks() {
+        guard let selection = player.currentItem?.currentMediaSelection else { return }
+        if let audible, let selected = selection.selectedMediaOption(in: audible),
+            let index = audible.options.firstIndex(of: selected), index < audio.numberOfItems
+        {
+            audio.selectItem(at: index)
+        }
+        guard let legible else { return }
+        if let selected = selection.selectedMediaOption(in: legible),
+            let index = legible.options.firstIndex(of: selected)
+        {
+            download?.cancel()
+            if !track.cues.isEmpty { setTrack([]) }
+            choices.selectItem(at: index + 2)
+        } else if (2..<(2 + legible.options.count)).contains(choices.indexOfSelectedItem) {
+            choices.selectItem(at: 0)
+        }
+    }
+
+    @objc private func selectAudio() {
+        let index = audio.indexOfSelectedItem
+        guard let audible, audible.options.indices.contains(index) else { return }
+        player.currentItem?.select(audible.options[index], in: audible)
+        window.makeFirstResponder(surface)
     }
 
     @objc private func failed() {
-        guard !stopped else { return }
+        guard !stopped, status.stringValue != "Playback failed" else { return }
         status.stringValue = "Playback failed"
         alert(
             window, title: "Unable to play this source",
@@ -132,6 +236,14 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
         let index = choices.indexOfSelectedItem
         download?.cancel()
         setTrack([])
+        window.makeFirstResponder(surface)
+        if let legible {
+            if legible.options.indices.contains(index - 2) {
+                player.currentItem?.select(legible.options[index - 2], in: legible)
+                return
+            }
+            player.currentItem?.select(nil, in: legible)
+        }
         if index == 0 { return }
         if index == 1 {
             let panel = NSOpenPanel()
@@ -141,18 +253,26 @@ final class PlayerWindow: NSObject, NSWindowDelegate {
                     self?.choices.selectItem(at: 0)
                     return
                 }
-                self?.load(url)
+                self?.loadSubtitle(url)
             }
-        } else if subtitles.indices.contains(index - 2), let url = Address.publicURL(subtitles[index - 2].url) {
-            load(url)
+        } else {
+            let external = index - 2 - (legible?.options.count ?? 0)
+            if subtitles.indices.contains(external), let url = Address.publicURL(subtitles[external].url) {
+                loadSubtitle(url)
+            }
         }
     }
 
-    private func load(_ url: URL) {
+    func loadSubtitle(_ url: URL) {
+        download?.cancel()
         download = Task { [weak self] in
             do {
                 let cues = try await Playback.captions(at: url)
                 guard !Task.isCancelled else { return }
+                if url.isFileURL {
+                    self?.choices.item(at: 1)?.title = "Change subtitle file…"
+                    self?.choices.selectItem(at: 1)
+                }
                 self?.setTrack(cues)
             } catch {
                 guard let self, !Task.isCancelled else { return }

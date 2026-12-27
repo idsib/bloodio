@@ -1,7 +1,7 @@
 import AVKit
 import os
 
-@MainActor private func views(_ root: NSView) -> [NSView] {
+@MainActor func views(_ root: NSView) -> [NSView] {
     [root] + root.subviews.flatMap(views)
 }
 
@@ -12,12 +12,12 @@ import os
     try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/\(name).png"))
 }
 
-@MainActor private func waitFor(_ description: String, timeout: TimeInterval = 8, _ match: () -> Bool) async throws {
+@MainActor func waitFor(_ description: String, timeout: TimeInterval = 8, _ match: () -> Bool) async throws {
     let deadline = Date().addingTimeInterval(timeout)
     while !match() {
         if Date() >= deadline {
             print("Timed out: \(description)")
-            throw ClientError.unavailable
+            throw MediaFixture.Failure.timeout
         }
         try await Task.sleep(nanoseconds: 20_000_000)
     }
@@ -44,6 +44,18 @@ import os
     let mark = views(root).compactMap { $0 as? NSImageView }.first { $0.image === logo }
     precondition(window.isVisible && mark?.frame.width == 356)
     try screenshot(root, name: "welcome")
+    button("Player…")!.performClick(nil)
+    try await waitFor("Player settings") { window.attachedSheet != nil }
+    let sheet = window.attachedSheet!
+    let settings = views(sheet.contentView!).compactMap { $0 as? Picker }.first!
+    precondition(settings.indexOfSelectedItem == 0 && settings.item(at: 1)?.isEnabled == (MPV.detect() != nil))
+    if MPV.detect() != nil { settings.selectItem(at: 1) }
+    views(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Save" }!.performClick(nil)
+    try await waitFor("Save default player") {
+        window.attachedSheet == nil && defaults.object(forKey: MPV.preference) != nil
+    }
+    precondition(defaults.bool(forKey: MPV.preference) == (MPV.detect() != nil))
+    defaults.set(false, forKey: MPV.preference)
     button("Browse Cinemeta")!.performClick(nil)
     try await waitFor("Catalog card") {
         window.displayIfNeeded()
@@ -74,11 +86,62 @@ import os
     precondition(Installation.saved(in: defaults).isEmpty && button("Browse Cinemeta") != nil)
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
     defer { try? FileManager.default.removeItem(at: file) }
-    try await MediaFixture.write(to: file)
+    try await MediaFixture.write(to: file, seconds: 15, audio: true)
     browser.play(file, "Synthetic clip")
     let playerWindow = app.windows.first { $0.title == "Synthetic clip" }!
     let surface = views(playerWindow.contentView!).compactMap { $0 as? AVPlayerView }.first!
     try await waitFor("Video presented") { surface.isReadyForDisplay && surface.player!.currentTime().seconds > 0.1 }
+    let player = surface.player!
+    let item = player.currentItem!
+    guard let group = try await item.asset.loadMediaSelectionGroup(for: .audible), group.options.count == 2 else {
+        throw MediaFixture.Failure.decode
+    }
+    func audioMenu() -> NSPopUpButton? {
+        views(playerWindow.contentView!).compactMap { $0 as? NSPopUpButton }.first {
+            $0.itemTitles.first?.hasPrefix("Audio · ") == true && !$0.isHidden
+        }
+    }
+    try await waitFor("Audio menu") { audioMenu() != nil }
+    let audio = audioMenu()!
+    let other = audio.indexOfSelectedItem == 0 ? 1 : 0
+    audio.selectItem(at: other)
+    audio.sendAction(audio.action, to: audio.target)
+    try await waitFor("Alternate audio selection") {
+        item.currentMediaSelection.selectedMediaOption(in: group) == group.options[other]
+    }
+    func key(_ code: UInt16) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: playerWindow.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: code)!
+        surface.keyDown(with: event)
+    }
+    key(49)
+    try await waitFor("Pause") { player.rate == 0 }
+    key(124)
+    try await waitFor("Forward") { player.currentTime().seconds >= 10 }
+    key(123)
+    try await waitFor("Backward") { player.currentTime().seconds < 5 }
+    key(49)
+    try await waitFor("Resume") { player.rate > 0 }
+    precondition(surface.showsFullScreenToggleButton && playerWindow.collectionBehavior.contains(.fullScreenPrimary))
+    try screenshot(playerWindow.contentView!, name: "player")
+    if CommandLine.arguments.contains("--fullscreen") {
+        for event in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            let finished = OSAllocatedUnfairLock(initialState: false)
+            let observer = NotificationCenter.default.addObserver(forName: event, object: playerWindow, queue: .main) {
+                _ in
+                finished.withLock { $0 = true }
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+            playerWindow.toggleFullScreen(nil)
+            try await waitFor(event.rawValue) { finished.withLock { $0 } }
+            precondition(
+                playerWindow.styleMask.contains(.fullScreen) == (event == NSWindow.didEnterFullScreenNotification))
+        }
+        print("Player: full screen entry and exit passed")
+    }
+    print("Player: default selection, alternate AAC tracks, keyboard seeking, pause and resume passed")
     playerWindow.close()
     precondition(surface.player == nil)
     print("AppKit: artwork, installation, catalog, search, videos, streams, removal and video display passed")
@@ -176,6 +239,8 @@ private final class InterruptedPage: URLProtocol {
         try screenshot(root, name: type.lowercased())
         cards.delegate?.collectionView?(cards, didSelectItemsAt: [IndexPath(item: 0, section: 0)])
         try await waitFor("\(type) detail", timeout: 30) { button("Manage addons…") != nil }
+        window.displayIfNeeded()
+        try screenshot(root, name: type.lowercased() + "-detail")
         browser.back()
         guard more.isEnabled && cards.numberOfItems(inSection: 0) == first else { throw ClientError.response }
     }
@@ -187,6 +252,47 @@ private final class InterruptedPage: URLProtocol {
     search.sendAction(search.action, to: search.target)
     _ = try await displayed("Search results")
     guard button("Clear") != nil else { throw ClientError.response }
+    search.stringValue = "Breaking Bad"
+    search.sendAction(search.action, to: search.target)
+    let results = try await displayed("Series with multiple seasons")
+    for row in 0..<results.numberOfItems(inSection: 0) {
+        if results.visibleItems().contains(where: { $0.view.toolTip == "Breaking Bad" }) { break }
+        results.scrollToItems(at: [IndexPath(item: row, section: 0)], scrollPosition: .top)
+        window.displayIfNeeded()
+    }
+    guard let card = results.visibleItems().first(where: { $0.view.toolTip == "Breaking Bad" }),
+        let index = results.indexPath(for: card)
+    else { throw ClientError.response }
+    results.delegate?.collectionView?(results, didSelectItemsAt: [index])
+    try await waitFor("Real season picker", timeout: 35) {
+        views(root).compactMap { $0 as? Picker }.contains { $0.itemTitles.first == "Season 1" }
+    }
+    try select("Season 5")
+    try select("Episode 16")
+    try await waitFor("Series and episode information") {
+        window.displayIfNeeded()
+        return button("Manage addons…") != nil
+            && views(root).contains { ($0 as? NSTextField)?.stringValue.contains("IMDb ") == true }
+            && views(root).contains { $0 is Poster && $0.layer?.contents != nil }
+    }
+    try screenshot(root, name: "season")
+    window.setContentSize(NSSize(width: 780, height: 538))
+    window.displayIfNeeded()
+    for picker in views(root).compactMap({ $0 as? Picker }) {
+        let frame = picker.convert(picker.bounds, to: root)
+        guard frame.width > 40, frame.maxX <= root.bounds.maxX else { throw ClientError.response }
+    }
+    try screenshot(root, name: "season-small")
+    if let trailer = button("Trailer"), trailer.identifier?.rawValue == "ExternalTrailer" {
+        trailer.performClick(nil)
+        try await waitFor("External trailer confirmation") { window.attachedSheet != nil }
+        let prompt = window.attachedSheet!
+        views(prompt.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Cancel" }?.performClick(nil)
+        try await waitFor("Cancel external link") { window.attachedSheet == nil }
+    }
+    window.setContentSize(NSSize(width: 1100, height: 730))
+    print("Cinemeta window: series poster, rating, season and episode selection passed")
+    browser.back()
     search.stringValue = "BloodioNoMatches0217421"
     search.sendAction(search.action, to: search.target)
     try await waitFor("Empty search", timeout: 30) {

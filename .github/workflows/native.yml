@@ -74,6 +74,15 @@ jobs:
           cd dist
           shasum -a 256 "Bloodio-macOS-$ARCH.dmg" > "SHA256-$ARCH.txt"
           shasum -a 256 -c "SHA256-$ARCH.txt"
+      - name: Measure catalog browsing and 1080p playback
+        if: inputs.installers
+        run: bash scripts/benchmark.sh > "workload-$ARCH.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.installers
+        with:
+          name: workload-${{ inputs.arch }}
+          path: workload-${{ inputs.arch }}.jsonl
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.installers
         with:

@@ -50,6 +50,46 @@ enum Engine {
         return decode(source) { bloodio_catalog($0, $1, UInt64(skip), $2, $3) }
     }
 
+    static func metadata(_ source: Data) -> Details? {
+        guard source.count <= 6_291_456 else { return nil }
+        return decode(source, using: bloodio_meta)
+    }
+
+    static func videos(_ json: String, preferred: String = "") -> VideoSelection? {
+        guard json.utf8.count <= 6_291_456 else { return nil }
+        var id = preferred
+        let now = Int64(Date().timeIntervalSince1970)
+        return id.withUTF8 { bytes in
+            decode(Data(json.utf8)) { bloodio_videos($0, $1, bytes.baseAddress, bytes.count, now, $2, $3) }
+        }
+    }
+
+    static func streams(_ source: Data) -> [Stream]? {
+        guard source.count <= 6_291_456 else { return nil }
+        return decode(source, using: bloodio_streams)
+    }
+
+    static func playlist(_ url: URL) -> Data? {
+        guard url.isFileURL || Address.publicURL(url.absoluteString) != nil else { return nil }
+        var link = url.absoluteString
+        var entry = Data(count: 16_384)
+        let length = link.withUTF8 { bytes in
+            entry.withUnsafeMutableBytes { out in
+                bloodio_playlist(
+                    bytes.baseAddress, bytes.count, url.isFileURL,
+                    out.bindMemory(to: UInt8.self).baseAddress, out.count)
+            }
+        }
+        guard blood_last_trap_code() == 0, length > 0, length <= entry.count else { return nil }
+        entry.count = Int(length)
+        return entry
+    }
+
+    static func seek(_ current: Int64, by delta: Int64, start: Int64, end: Int64) -> Int64 {
+        let target = bloodio_seek(current, delta, start, end)
+        return blood_last_trap_code() == 0 ? target : current
+    }
+
     static func captions(_ source: Data) -> [Cue] {
         guard source.count <= 2_097_152 else { return [] }
         let cues: [Cue]? = decode(source, using: bloodio_captions)

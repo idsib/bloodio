@@ -19,5 +19,16 @@ func testEngine() {
     precondition(Engine.captions(Data(lines.utf8)) == [Cue(start: 125, end: 3012, text: "Hello\n世界")])
     precondition(Engine.captions(Data([0xff, 0x80])).isEmpty)
     precondition(Engine.captions(Data("WEBVTT\n\n".utf8)).isEmpty)
+    precondition(Engine.metadata(Data(#"{"meta":{"id":"a","type":"movie","name":""}}"#.utf8)) == nil)
+    let dataStreams = Data(
+        """
+        {"streams":[{"url":"https://example.org/a","behaviorHints":{"proxyHeaders":{}}},
+        {"ytId":"abcdefgh_1-"},{"url":"file:///test"},{"url":"https://video.example.org/live.m3u8"}]}
+        """.utf8)
+    let streams = Engine.streams(dataStreams)!
+    precondition(streams[0].direct == nil && streams[1].external?.host == "www.youtube.com")
+    precondition(streams[2].direct == nil && streams[3].direct?.pathExtension == "m3u8")
+    precondition(Engine.seek(17, by: -10, start: 10, end: 30) == 10)
+    precondition(Engine.seek(25, by: 10, start: 10, end: 30) == 30)
     print("Blood ABI: routing, bounds, Unicode and captions passed")
 }

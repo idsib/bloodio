@@ -127,25 +127,39 @@ struct Library {
         return pages.flatMap(\.items).filter { seen.insert($0.type + "\0" + $0.id).inserted }
     }
 
-    func details(_ item: Media, provider: Addon?) async throws -> Media {
+    func details(_ item: Media, provider: Addon?) async throws -> Details {
         let ordered = [provider].compactMap { $0 } + addons.filter { $0.url != provider?.url }
         let urls = ordered.compactMap { $0.endpoint("meta", item.type, item.id) }
+        var failure: Error = ClientError.unavailable
         for url in urls {
             try Task.checkCancellation()
-            if let result = try? await client.request(MetaResult.self, at: url),
-                result.meta.id == item.id, result.meta.type == item.type
-            {
-                return result.meta
-            }
+            do {
+                let data = try await client.fetch(url, limit: 6_291_456)
+                guard let meta = Engine.metadata(data), meta.item.id == item.id, meta.item.type == item.type else {
+                    throw ClientError.response
+                }
+                return meta
+            } catch { failure = error }
         }
-        if !urls.isEmpty { throw ClientError.unavailable }
-        return item
+        if !urls.isEmpty { throw failure }
+        return Details(item: item, directors: [], cast: [], trailers: [])
+    }
+
+    func selection(_ media: Media, fallback: Media) async throws -> VideoSelection? {
+        guard media.type != "tv", let rows = media.videos ?? fallback.videos else { return nil }
+        let preferred = media.behaviorHints?.defaultVideoId ?? fallback.behaviorHints?.defaultVideoId ?? ""
+        guard let selection = Engine.videos(rows, preferred: preferred) else { throw ClientError.response }
+        return selection.seasons.isEmpty ? nil : selection
     }
 
     func streams(type: String, id: String) async throws -> [Stream] {
         let urls = addons.compactMap { $0.endpoint("stream", type, id) }
-        let results = try await all(urls) { try await client.request(StreamResult.self, at: $0) }
-        return results.flatMap(\.streams).compactMap(\.value)
+        let results = try await all(urls) { url in
+            let data = try await client.fetch(url, limit: 6_291_456)
+            guard let list = Engine.streams(data) else { throw ClientError.response }
+            return list
+        }
+        return results.flatMap { $0 }
     }
 
     func subtitles(type: String, id: String, hints: [String: String]) async throws -> [Subtitle] {
