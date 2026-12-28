@@ -25,7 +25,7 @@ jobs:
       target: ${{ matrix.target }}
   intel:
     needs: desktop
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.desktop.result != 'cancelled' }}
     uses: ./.github/workflows/native.yml
     with:
       host: macos-15-intel

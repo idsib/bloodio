@@ -139,7 +139,7 @@ priv fn directory() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
     } else { std.sys.config_dir() ?? "" }
     if base.is_empty() { fail std.sys.io(.NotFound, "") }
     std.sys.Fs.make_dir_all(base)?
-    let dir = std.path.join(base, "Bloodio")
+    let dir = std.path.join_in(std.path.host_flavor(), base, "Bloodio")
     if (try std.sys.Fs.create_dir_mode(dir, 448)) is .Err(e) && e.kind != .Exists { fail e }
     let stat = std.sys.Fs.lstat(dir)?
     if stat.kind != .Dir || (!(std.os.target() is .Windows) && (stat.mode & 18) != 0) { fail std.sys.io(.Denied, "") }
@@ -147,7 +147,7 @@ priv fn directory() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
 }
 
 priv fn load_prefs(dir: str) -> Preferences needs { std.sys.Fs } fails { std.sys.IoError } {
-    let path = std.path.join(dir, "preferences.json")
+    let path = std.path.join_in(std.path.host_flavor(), dir, "preferences.json")
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, STORE_LIMIT)?
     let .Ok(p) = try std.json.decode_bytes<Preferences>(bytes.view_of()) else { fail std.sys.io(.Invalid, "") }
     if !prefs_valid(p) { fail std.sys.io(.Invalid, "") }
@@ -180,7 +180,7 @@ priv fn import_profiles(bytes: [u8]) -> Option<Preferences> {
 priv fn save_prefs(dir: str, p: Preferences) -> bool needs { std.sys.Fs } {
     if dir.is_empty() || !prefs_valid(p) { return false }
     let encoded = std.json.encode(p)
-    encoded.len() <= STORE_LIMIT && (try private_write(std.path.join(dir, "preferences.json"), encoded)).is_ok()
+    encoded.len() <= STORE_LIMIT && (try private_write(std.path.join_in(std.path.host_flavor(), dir, "preferences.json"), encoded)).is_ok()
 }
 
 priv fn edit_profile(mut p: Preferences, input: str, create: bool, avatar: u64) -> bool {
@@ -300,7 +300,7 @@ test "profile progress, recommendations and avatars stay isolated across restart
         assert !prefs_valid(saved)
         assert saved.es && saved.player.surround && saved.profiles[0].records[0].plays == 1
         assert !std.json.encode(saved).contains("private.test")
-        private_write("/prefs/preferences.json", r#"{"selected":9}"#)?
+        private_write(std.path.join_in(std.path.host_flavor(), "/prefs", "preferences.json"), r#"{"selected":9}"#)?
         assert (try load_prefs("/prefs")).is_err()
     }
 }

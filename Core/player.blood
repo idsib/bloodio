@@ -9,6 +9,7 @@ priv enum PlayerMsg {
     Audio(u64)
     Subtitle(u64)
     ProviderSubtitle(u64)
+    Tracks { audio: bool, page: u64 }
     Fullscreen
 }
 
@@ -45,6 +46,9 @@ priv struct PlayerUi {
     seekable: bool = false,
     aid: u64 = 0,
     sid: u64 = 0,
+    manual_audio: u64 = 0,
+    audio_page: u64 = 0,
+    sub_page: u64 = 0,
     audio: Vec<Track> = [],
     subs: Vec<Track> = [],
     last_save: u64 = 0,
@@ -123,11 +127,18 @@ priv fn rebuild_providers(mut s: App) {
         for entry in slot.items {
             if list.len() >= 500 { break }
             if !seen.insert("${entry.id}|${entry.url}") { continue }
-            let id = slot.order * 1000u64 + entry.index + 1
+            // The original row index includes rejected entries, even beyond the 500 valid rows.
+            let id = (slot.order << 32) + entry.index + 1
             let item = provider_track(entry, slot.key, slot.name, id)
             if s.player.sub_failed.contains(item.url) { item.failed = true }
             list.push(move item)
         }
+    }
+    // A slower, higher-priority provider can fill the list after a manual choice.
+    let active = s.player.sub_pending ?? s.player.sub_selected ?? 0
+    if active != 0 && track_index(list, active).is_none() && track_index(s.player.providers, active) is .Some(i) {
+        if list.len() == 500 { list[499] = s.player.providers[i].clone() }
+        else { list.push(s.player.providers[i].clone()) }
     }
     s.player.providers = move list
     s.player.sub_loading = pending
@@ -145,7 +156,8 @@ priv fn apply_tracks(mut s: App) {
     let prefs = s.p.player
     let (saved_audio, saved_sub) = saved_choices(s)
     let audio_prefs = targets(prefs.audio, prefs.audio_alt, s.device, s.player.original)
-    let audio_id = choose_audio(s.player.audio, audio_prefs, s.player.aid, saved_audio)
+    let audio_id = if track_index(s.player.audio, s.player.manual_audio).is_some() { s.player.manual_audio }
+        else { choose_audio(s.player.audio, audio_prefs, s.player.aid, saved_audio) }
     if audio_id != 0 && audio_id != s.player.aid {
         queue_line(mut s, mpv_property("aid", "$audio_id"))
         s.player.aid = audio_id
@@ -282,6 +294,14 @@ priv fn player_hash_result(mut s: App, work: Work, move payload: Payload) {
     s.redraw = true
 }
 
+priv fn cancel_subtitle(mut s: App) {
+    s.queue.retain { w => w.job != .SubtitleFile }
+    s.player.sub_pending = .None
+    s.player.sub_selected = .None
+    s.player.sub_file_gen += 1
+    s.player.sub_message = ""
+}
+
 priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, std.sys.Net, PipeHost } {
     if !s.player.active { return }
     match move msg {
@@ -297,15 +317,23 @@ priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, std.sys.
             queue_line(mut s, mpv_property("volume", "$value"))
         }
         .Audio(id) => {
+            if track_index(s.player.audio, id).is_none() { return }
+            let changed = s.player.aid != id
+            s.player.manual_audio = id
             s.player.aid = id
             queue_line(mut s, mpv_property("aid", "$id"))
             remember_track(mut s, true, id)
+            if changed && !s.player.sub_manual {
+                cancel_subtitle(mut s)
+                s.player.sid = 0
+                queue_line(mut s, mpv_property("sid", "\"no\""))
+                apply_tracks(mut s)
+            }
         }
         .Subtitle(id) => {
+            if id != 0 && track_index(s.player.subs, id).is_none() { return }
+            cancel_subtitle(mut s)
             s.player.sub_manual = true
-            s.player.sub_selected = .None
-            s.player.sub_pending = .None
-            s.player.sub_file_gen += 1
             s.player.sid = id
             if id == 0 { queue_line(mut s, mpv_property("sid", "\"no\"")) }
             else { queue_line(mut s, mpv_property("sid", "$id")) }
@@ -313,6 +341,9 @@ priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, std.sys.
             s.redraw = true
         }
         .ProviderSubtitle(id) => player_download_subtitle(mut s, id, true)
+        .Tracks { audio, page } => {
+            if audio { s.player.audio_page = page } else { s.player.sub_page = page }
+        }
         .Fullscreen => {
             s.player.fullscreen = !s.player.fullscreen
             queue_line(mut s, mpv_property("fullscreen", if s.player.fullscreen { "true" } else { "false" }))
@@ -377,7 +408,7 @@ priv fn player_subtitle_file(mut s: App, work: Work, move payload: Payload) need
         subtitle_failed(mut s, id, tr(s.p.es, "Could not prepare that subtitle.", "No se pudo preparar ese subtítulo."))
         return
     }
-    let target = std.path.join(s.player.mpv.dir, "subtitle-$id.srt")
+    let target = std.path.join_in(std.path.host_flavor(), s.player.mpv.dir, "subtitle-$id.srt")
     if (try private_write(target, loaded)).is_err() {
         subtitle_failed(mut s, id, tr(s.p.es, "Could not prepare that subtitle.", "No se pudo preparar ese subtítulo."))
         return
@@ -655,16 +686,14 @@ priv fn player_add_subtitle(mut s: App, path: str) needs { std.sys.Fs, std.sys.C
     }
     let body = srt(list)
     if body.is_empty() { return }
-    let target = std.path.join(s.player.mpv.dir, "manual-${std.sys.Clock.now()}.srt")
+    let target = std.path.join_in(std.path.host_flavor(), s.player.mpv.dir, "manual-${std.sys.Clock.now()}.srt")
     if (try private_write(target, body)).is_err() {
         s.notice = tr(s.p.es, "Could not prepare that subtitle file.", "No se pudo preparar ese archivo de subtítulos.")
         s.redraw = true
         return
     }
+    cancel_subtitle(mut s)
     s.player.sub_manual = true
-    s.player.sub_selected = .None
-    s.player.sub_pending = .None
-    s.player.sub_file_gen += 1
     queue_line(mut s, ipc_command("\"sub-add\",${std.json.encode(target)},\"select\""))
     s.notice = ""
     s.redraw = true
@@ -677,6 +706,56 @@ priv fn track_name(item: Track, es: bool) -> str {
         else { "${shortened(item.title, 32)} · $lang" }
     let base = if item.forced { "${title} (${tr(es, "forced", "forzado")})" } else { move title }
     if item.provider.is_empty() { base } else { shortened("$base · ${item.provider}", 64) }
+}
+
+priv fn track_buttons(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, audio: bool) {
+    let p = s.player
+    let es = s.p.es
+    let prefs = s.p.player
+    let preferred = targets(prefs.subtitle, prefs.subtitle_alt, s.device, p.original)
+    let rows: Vec<(bool, u64)> = []
+    if audio {
+        for i in 0..p.audio.len() { rows.push((false, i)) }
+    } else {
+        for i in 0..p.subs.len() {
+            let item = p.subs[i]
+            if !item.external && visible_track(item, item.id == p.sid, prefs.preferred_only, preferred) { rows.push((false, i)) }
+        }
+        for i in 0..p.providers.len() {
+            let item = p.providers[i]
+            let active = p.sub_selected == .Some(item.id) || p.sub_pending == .Some(item.id)
+            if !item.failed && visible_track(item, active, prefs.preferred_only, preferred) { rows.push((true, i)) }
+        }
+    }
+    if rows.is_empty() { return }
+    let key = if audio { "audio" } else { "subs" }
+    let page = std.num.min(if audio { p.audio_page } else { p.sub_page }, (rows.len() - 1) / 16)
+    let first = page * 16
+    let end = std.num.min(first + 16, rows.len())
+    if rows.len() > 16 {
+        v.row("$key-pages", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if page > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Player(.Tracks { audio, page: page - 1 })) }
+            line(mut v, "range", "${first + 1}–$end / ${rows.len()}", t.muted, t.font_sm)
+            if end < rows.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Player(.Tracks { audio, page: page + 1 })) }
+        }
+    }
+    let start = first
+    while start < end {
+        v.row("$key-$start", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            for n in start..std.num.min(start + 2, end) {
+                let (provider, i) = rows[n]
+                let item = if audio { p.audio[i] } else if provider { p.providers[i] } else { p.subs[i] }
+                let selected = if audio { item.id == p.aid } else if provider { p.sub_selected == .Some(item.id) }
+                    else { p.sub_selected.is_none() && item.id == p.sid }
+                let msg: PlayerMsg = if audio { .Audio(item.id) } else if provider { .ProviderSubtitle(item.id) } else { .Subtitle(item.id) }
+                hero.button(mut v, "$provider-${item.id}", track_name(item, es), t, hero.Button {
+                    variant: if selected { .Primary } else { .Tertiary }, radius: .Md, full_width: true,
+                    pending: provider && p.sub_pending == .Some(item.id),
+                }, .Player(move msg))
+            }
+        }
+        start += 2
+    }
 }
 
 priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
@@ -712,18 +791,7 @@ priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             if p.ready && !p.error.is_empty() { action(mut v, "close", tr(es, "Close player", "Cerrar reproductor"), t, true, .Player(.Stop)) }
             if !p.audio.is_empty() {
                 heading(mut v, "audio-title", tr(es, "Audio", "Audio"), t, t.font_md)
-                let row = 0u64
-                while row * 3 < p.audio.len() {
-                    v.row("arow$row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        for i in row * 3..std.num.min(p.audio.len(), row * 3 + 3) {
-                            let item = p.audio[i]
-                            if visible_track(item, item.id == p.aid, s.p.player.preferred_only, []) {
-                                action(mut v, "audio${item.id}", track_name(item, es), t, item.id == p.aid, .Player(.Audio(item.id)))
-                            }
-                        }
-                    }
-                    row += 1
-                }
+                track_buttons(s, mut v, t, true)
             }
             heading(mut v, "subs-title", tr(es, "Subtitles", "Subtítulos"), t, t.font_md)
             v.row("sub-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -735,40 +803,7 @@ priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             } else if !p.sub_message.is_empty() {
                 line(mut v, "sub-message", p.sub_message, t.muted, t.font_sm)
             }
-            let preferred = targets(s.p.player.subtitle, s.p.player.subtitle_alt, s.device, p.original)
-            let embedded: Vec<Track> = []
-            for item in p.subs {
-                if !item.external && visible_track(item, item.id == p.sid, s.p.player.preferred_only, preferred) { embedded.push(item.clone()) }
-            }
-            if !embedded.is_empty() {
-                let row = 0u64
-                while row * 2 < embedded.len() {
-                    v.row("srow$row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        for i in row * 2..std.num.min(embedded.len(), row * 2 + 2) {
-                            let item = embedded[i]
-                            let selected = p.sub_selected.is_none() && item.id == p.sid
-                            action(mut v, "sub${item.id}", track_name(item, es), t, selected, .Player(.Subtitle(item.id)))
-                        }
-                    }
-                    row += 1
-                }
-            }
-            let available: Vec<Track> = []
-            for item in p.providers {
-                if !item.failed && visible_track(item, p.sub_selected == .Some(item.id), s.p.player.preferred_only, preferred) { available.push(item.clone()) }
-            }
-            if !available.is_empty() {
-                let row = 0u64
-                while row * 2 < available.len() {
-                    v.row("prow$row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        for i in row * 2..std.num.min(available.len(), row * 2 + 2) {
-                            let item = available[i]
-                            action(mut v, "prov${item.id}", track_name(item, es), t, p.sub_selected == .Some(item.id), .Player(.ProviderSubtitle(item.id)))
-                        }
-                    }
-                    row += 1
-                }
-            }
+            track_buttons(s, mut v, t, false)
         }
     }
 }
@@ -803,7 +838,44 @@ test "subtitle discovery maps providers to safe tracks with forced flags and sta
         ProviderSlot { order: 1, key: "k", name: "P", items: [entry.clone(), entry.clone()], done: true },
     ] } }
     rebuild_providers(mut s)
-    assert s.player.providers.len() == 1 && s.player.providers[0].id == 1003 && s.player.sub_loading == 0
+    assert s.player.providers.len() == 1 && s.player.providers[0].id == (1u64 << 32) + 3 && s.player.sub_loading == 0
+}
+
+test "sparse subtitle rows cannot collide across providers or lose a pending manual choice" {
+    let first = Subtitle { index: 1000, id: "first", language: "en", url: "https://subs.example/first", label: "", name: "" }
+    let next = Subtitle { index: 0, id: "next", language: "fr", url: "https://subs.example/next", label: "", name: "" }
+    let s = App { player: PlayerUi { active: true, slots: [
+        ProviderSlot { order: 0, items: [first], done: true },
+        ProviderSlot { order: 1, items: [next], done: true },
+    ] } }
+    rebuild_providers(mut s)
+    let id = s.player.providers[1].id
+    assert id != s.player.providers[0].id
+    player_download_subtitle(mut s, id, true)
+    for i in 1..500 {
+        s.player.slots[0].items.push(Subtitle { index: i, id: "$i", url: "https://subs.example/$i", label: "", language: "en", name: "" })
+    }
+    rebuild_providers(mut s)
+    assert s.player.providers.len() == 500 && track_index(s.player.providers, id).is_some()
+}
+
+test "manual audio survives track updates without history and recalculates only automatic captions" {
+    provide { std.sys.Host, PipeHost } {
+        let s = App { player: PlayerUi {
+            active: true, ready: true, aid: 1, sid: 1,
+            audio: [track(1, "eng", ""), track(2, "spa", "")],
+            subs: [track(1, "eng", "Forced"), track(2, "eng", "English")],
+        } }
+        s.p.profiles[0].remember = false
+        s.p.player.subtitle = "en"
+        player_msg(mut s, .Audio(2))
+        assert s.player.aid == 2 && s.player.sid == 2
+        apply_tracks(mut s)
+        assert s.player.aid == 2 && s.player.sid == 2
+        player_msg(mut s, .Subtitle(0))
+        player_msg(mut s, .Audio(1))
+        assert s.player.aid == 1 && s.player.sid == 0 && s.p.profiles[0].records.is_empty()
+    }
 }
 
 test "subtitle probe reads the media and shares only matching hints and the episode ID" {
@@ -844,7 +916,7 @@ test "inline captions survive disabled discovery and stop after three distinct a
 
 test "only current mpv acknowledgements select provider tracks and a completed play is counted once" {
     provide { std.sys.Host, PipeHost } {
-        let s = App { player: PlayerUi {
+        let s = App { now: 12345, player: PlayerUi {
             active: true, video: "tt2", card: .Some(Card { kind: "movie", id: "tt2", name: "Movie" }),
             duration: 100.0, position: 91.0, sub_pending: .Some(1), sub_file_gen: 9, sub_manual: true,
             providers: [Track { id: 1, language: "en", key: "addon", url: "https://subs.example/track" }],
@@ -856,6 +928,6 @@ test "only current mpv acknowledgements select provider tracks and a completed p
         player_save(mut s)
         s.player.position = 100.0
         player_save(mut s)
-        assert s.p.profiles[0].records[0].plays == 1
+        assert s.p.profiles[0].records[0].plays == 1 && s.p.profiles[0].records[0].last == 12345000
     }
 }

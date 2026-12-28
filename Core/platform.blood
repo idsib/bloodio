@@ -93,9 +93,9 @@ priv fn open_browser(link: str) -> bool needs { ui.desktop.Host, std.sys.Process
 }
 
 priv fn reveal_update(updater: Updater) -> bool needs { ui.desktop.Host, std.sys.Process } {
-    if !updater.ready || !std.path.is_abs(updater.folder) { return false }
+    if !updater.ready || !std.path.is_abs_in(std.path.host_flavor(), updater.folder) { return false }
     if std.os.target() is .Linux { return xdg_open(updater.folder) }
-    (try ui.desktop.reveal_file(std.path.join(updater.folder, updater.name))).is_ok()
+    (try ui.desktop.reveal_file(std.path.join_in(std.path.host_flavor(), updater.folder, updater.name))).is_ok()
 }
 
 priv fn pick_file(es: bool, captions: bool) -> Option<str> needs { ui.desktop.Host, std.sys.Process, std.sys.Fs } fails { ui.desktop.Error } {

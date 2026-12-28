@@ -43,7 +43,7 @@ priv fn mpv_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     }
     if std.os.target() is .Windows {
         let programs = std.sys.Env.var("ProgramFiles") ?? "C:\\Program Files"
-        let binary = std.path.join(programs, "mpv\\mpv.exe")
+        let binary = std.path.join_in(.Windows, programs, "mpv\\mpv.exe")
         if std.sys.which(binary, .BinaryOnly).is_some() { return .Some(move binary) }
     }
     std.sys.which(if std.os.target() is .Windows { "mpv.exe" } else { "mpv" }, .BinaryOnly)
@@ -52,9 +52,9 @@ priv fn mpv_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 priv fn scratch() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
     let .Ok(uuid) = try std.Uuid.v4() else { return .None }
     let parent = std.sys.temp_dir()
-    if !std.path.is_abs(parent) { return .None }
+    if !std.path.is_abs_in(std.path.host_flavor(), parent) { return .None }
     if !(std.os.target() is .Windows) && parent.len() > 52 { parent = "/tmp" }
-    let dir = std.path.join(parent, "bloodio-${uuid.text()}")
+    let dir = std.path.join_in(std.path.host_flavor(), parent, "bloodio-${uuid.text()}")
     if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() { return .None }
     .Some(move dir)
 }
@@ -81,7 +81,7 @@ priv fn open_mpv(binary: str, p: PlayerPrefs, headless: bool) -> Option<Mpv>
     let .Ok(uuid) = try std.Uuid.v4() else { return .None }
     let .Some(dir) = scratch() else { return .None }
     let endpoint = if std.os.target() is .Windows { "\\\\.\\pipe\\bloodio-${uuid.text()}" } else { std.path.join(dir, "ipc") }
-    let keys = std.path.join(dir, "input.conf")
+    let keys = std.path.join_in(std.path.host_flavor(), dir, "input.conf")
     let step = std.num.clamp(p.seek_seconds, 1, 120)
     let escape = if p.escape { "set fullscreen no" } else { "ignore" }
     let bindings = "LEFT seek -$step relative+exact\nRIGHT seek $step relative+exact\nESC $escape\n"
@@ -238,8 +238,8 @@ priv fn player_check() -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, PipeHost } {
     let .Some(binary) = mpv_path() else { return 10 }
     let .Some(dir) = scratch() else { return 11 }
-    let wav = std.path.join(dir, "tone.wav")
-    let srt_path = std.path.join(dir, "probe.srt")
+    let wav = std.path.join_in(std.path.host_flavor(), dir, "tone.wav")
+    let srt_path = std.path.join_in(std.path.host_flavor(), dir, "probe.srt")
     let sub = "1\n00:00:00,000 --> 00:00:00,800\nBloodio subtitle probe\n"
     if !write_test_wav(wav) || (try private_write(srt_path, sub)).is_err() {
         let _ = try std.sys.Fs.remove_tree(dir)

@@ -84,7 +84,7 @@ priv fn download_update(mut s: App) {
     if !newer(release.version) || s.updater.folder.is_empty() || s.updater.busy || s.updater.ready { return }
     s.queue.push(Work {
         job: .Download, request: Request { url: asset.url.clone(), policy: .Download, limit: asset.size },
-        key: asset.digest.clone(), path: std.path.join(s.updater.folder, s.updater.name),
+        key: asset.digest.clone(), path: std.path.join_in(std.path.host_flavor(), s.updater.folder, s.updater.name),
     })
     s.updater.busy = true
     s.updater.failed = false
@@ -92,7 +92,7 @@ priv fn download_update(mut s: App) {
 
 priv fn stage_update(work: Work, bytes: [u8]) -> bool needs { std.sys.Fs } {
     if bytes.len() != work.request.limit || std.enc.hex_32(std.crypto.sha256(bytes)) != work.key { return false }
-    let .Ok(parent) = try std.path.parent(work.path) else { return false }
+    let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), work.path) else { return false }
     if (try std.sys.Fs.create_dir_mode(parent, 448)) is .Err(err) && err.kind != .Exists { return false }
     let .Ok(info) = try std.sys.Fs.lstat(parent) else { return false }
     if info.kind != .Dir || (!(std.os.target() is .Windows) && (info.mode & 18) != 0) { return false }

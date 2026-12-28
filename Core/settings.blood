@@ -459,11 +459,14 @@ priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         9 => updates_view(s, mut v, t)
         8 => settings_group(mut v, "shortcuts", t) { mut v =>
             let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl + " }
-            let labels = [section_name(es, 0), section_name(es, 1), section_name(es, 2), section_name(es, 3), section_name(es, 4), section_name(es, 5), tr(es, "Back", "Volver")]
+            let labels = [section_name(es, 0), section_name(es, 1), section_name(es, 2), section_name(es, 3), section_name(es, 4), section_name(es, 5),
+                tr(es, "Back", "Volver"), tr(es, "Open file", "Abrir archivo"), tr(es, "Open URL", "Abrir URL"),
+                tr(es, "Play or pause", "Reproducir o pausar"), tr(es, "Seek", "Saltar"), tr(es, "Fullscreen", "Pantalla completa")]
+            let extra = ["Esc", "${mod_key}O", "${mod_key}L", tr(es, "Space", "Espacio"), "← / →", "F"]
             for i in 0..labels.len() {
                 v.row_ix(i, ui.Box { align: .Center }) { mut v =>
                     line(mut v, "name", labels[i], t.foreground, t.font_md)
-                    hero.chip(mut v, "key", if i == 6 { "Esc" } else { "${mod_key}${i + 1}" }, t, hero.Chip {})
+                    hero.chip(mut v, "key", if i < 6 { "${mod_key}${i + 1}" } else { extra[i - 6].clone() }, t, hero.Chip {})
                 }
             }
         }

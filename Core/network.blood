@@ -168,7 +168,7 @@ priv fn split_response(move bytes: std.bytes.Bytes, limit: u64) -> Reply {
 
 priv fn curl_path() -> str needs { std.sys.Env } {
     if std.os.target() is .Windows {
-        std.path.join(std.sys.Env.var("SystemRoot") ?? "C:\\Windows", "System32\\curl.exe")
+        std.path.join_in(.Windows, std.sys.Env.var("SystemRoot") ?? "C:\\Windows", "System32\\curl.exe")
     } else { "/usr/bin/curl" }
 }
 

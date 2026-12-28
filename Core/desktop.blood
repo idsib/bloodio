@@ -102,7 +102,7 @@ priv enum Msg {
 
 priv fn load_art(mut sh: ui.Window, folder: str) -> Option<Art> needs { ui.WindowHost, std.sys.Fs } {
     let size = (384u64 * 384 + 10 * 66 * 66 + AVATAR_COUNT * 192 * 192) * 4
-    let .Ok(data) = try std.sys.Fs.read_regular_bounded(std.path.join(folder, "bloodio.rgba"), size) else { return .None }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(std.path.join_in(std.path.host_flavor(), folder, "bloodio.rgba"), size) else { return .None }
     if data.len() != size { return .None }
     let art = Art {}
     let at = 0u64
@@ -162,9 +162,16 @@ priv fn draw(window: u64, s: App, mut v: ui.View<Msg>) {
         v.key(.Char('['), ui.Mods { cmd: true }, .Back)
         v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
         if s.player.active {
+            let step = s.p.player.seek_seconds.to_i64()
+            v.key(.Space, ui.Mods {}, .Player(.Toggle))
+            v.key(.Left, ui.Mods {}, .Player(.SeekRel(-step)))
+            v.key(.Right, ui.Mods {}, .Player(.SeekRel(step)))
+            v.key(.Char('f'), ui.Mods {}, .Player(.Fullscreen))
             player_view(s, mut v, t)
             return
         }
+        v.key(.Char('o'), ui.Mods { cmd: true }, .PickFile(false))
+        v.key(.Char('l'), ui.Mods { cmd: true }, .OpenUrl)
         if s.url_open {
             url_prompt(s, mut v, t)
             return
@@ -198,6 +205,8 @@ priv fn navigate(mut s: App, index: u64) {
     leave_title(mut s)
     s.section = index
     s.grid_page = 0
+    s.url_open = false
+    s.url_text = ""
     s.notice = ""
     s.new_addon = ""
     if index >= 4 {
@@ -266,7 +275,8 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Back => {
             s.notice = ""
             if s.player.active {
-                if s.player.fullscreen && s.p.player.escape {
+                if s.player.fullscreen {
+                    if !s.p.player.escape { return }
                     s.player.fullscreen = false
                     queue_line(mut s, mpv_property("fullscreen", "false"))
                 } else { player_stop(mut s) }
@@ -329,7 +339,11 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Player { change } => player_msg(mut s, move change)
         .PlayerTick => player_step(mut s)
         .UrlInput { value } => s.url_text = move value
-        .OpenUrl => { s.url_open = true; s.url_text = ""; s.notice = ""; s.redraw = true }
+        .OpenUrl => {
+            s.url_open = true
+            s.notice = ""
+            cmds.focus(ui.key("desktop").child("url-page").child("url-row").child("url"))
+        }
         .PlayUrl => {
             let raw = s.url_text.trim()
             if raw.len() > 4096 || address(raw) is .None {
@@ -354,7 +368,11 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             }
             if picked is .Some(path) {
                 if captions { player_add_subtitle(mut s, path) }
-                else { s.pending = .Some(local_request(move path)) }
+                else {
+                    s.url_open = false
+                    s.url_text = ""
+                    s.pending = .Some(local_request(move path))
+                }
             }
         }
     }
@@ -370,7 +388,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
     let s = App { now: std.sys.Clock.wall().ns / 1000000000, device: device_language() }
     let dir = if snapshot.is_empty() { directory() ?? "" } else { "" }
     s.updater.name = distribution()
-    if !dir.is_empty() { s.updater.folder = std.path.join(dir, "Updates") }
+    if !dir.is_empty() { s.updater.folder = std.path.join_in(std.path.host_flavor(), dir, "Updates") }
     if snapshot.is_empty() {
         if dir.is_empty() { s.readonly = true }
         else {
@@ -412,7 +430,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
             "streaming" => { navigate(mut s, 4); s.settings.page = 6 }
             "trakt" => { navigate(mut s, 4); s.settings.page = 4 }
             "profiles" => navigate(mut s, 5)
-            "playing" => {
+            "playing" | "tracks" => {
                 navigate(mut s, 0)
                 s.player = PlayerUi {
                     active: true, ready: true, label: "Big Buck Bunny", volume: 80.0,
@@ -426,6 +444,12 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
                         Track { id: 102, language: "pt-br", title: "Português", forced: true, url: "https://sub.example/b", provider: "OpenSubtitles", key: "opensubs" },
                     ],
                     sub_discovered: true,
+                }
+                if scene == "tracks" {
+                    for i in 3..501 {
+                        s.player.providers.push(Track { id: i + 100, language: "en", title: "Captions $i", provider: "OpenSubtitles" })
+                    }
+                    s.player.sub_page = 31
                 }
             }
             "spanish" => { s.p.es = true; s.p.dark = false; navigate(mut s, 4); s.settings.page = 2 }
@@ -505,7 +529,8 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Vault, DesktopHost, PipeHost } {
         let exe = std.sys.Process.self_path() ?? ""
-        let dir = std.path.parent(exe) ?? ""
+        let dir = std.path.parent_in(std.path.host_flavor(), exe) ?? ""
+        if dir.is_empty() { return 1 }
         let folder = if std.os.target() is .MacOs && dir.ends_with("/Contents/MacOS") {
             "$dir/../Resources"
         } else { dir.clone() }
