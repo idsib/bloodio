@@ -39,7 +39,7 @@ for package in Artwork Core; do
     if [[ $(uname -s) == Linux ]]; then
       cp "$root/.build/toolchain/wgpu/lib/libwgpu_native.so" "$out/"
       patchelf --set-rpath '$ORIGIN' "$out/Bloodio"
-      ldd "$out/Bloodio" | grep 'libwgpu_native.so => .*desktop/libwgpu_native.so'
+      env -u LD_LIBRARY_PATH ldd "$out/Bloodio" | grep 'libwgpu_native.so => .*desktop/libwgpu_native.so'
     fi
   fi
 done

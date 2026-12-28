@@ -53,7 +53,7 @@ if [[ -e $out || -L $out ]]; then echo "Use a fresh .build/toolchain directory."
 download "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-$archive" "$archive" "$sum"
 mkdir tools
 if [[ $archive == *.zip ]]; then
-  unzip -q "$archive" -d tools
+  7z x "$archive" -otools -y -bso0
 else
   tar xzf "$archive" -C tools
 fi
