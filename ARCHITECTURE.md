@@ -1,115 +1,82 @@
 # Architecture
 
-Bloodio uses a native Blood library loaded by a macOS application. The two
-targets share a source tree. See [ADR 001](docs/adr/001-blood.md) for the
-compiler and [ADR 002](docs/adr/002-addons.md) for the protocol boundary.
+`Core/` builds one Blood desktop executable. The same application state,
+views, player and network code run on all five targets. [ADR 001](docs/adr/001-blood.md)
+records the toolchain and [ADR 002](docs/adr/002-addons.md) describes the
+addon protocol.
 
-## Request path
+## Desktop
 
-1. The native client validates a manifest URL and fetches at most 512 KiB.
-2. `Core/manifest.blood` validates the manifest and derives the catalog
-   menu, filters, search and pagination capabilities. `Core/addons.blood`
-   uses the same rules for required and supported extras. It checks types,
-   resource descriptors and ID prefixes and emits a relative path.
-   Unsupported combinations produce no request.
-3. `Sources/Engine.swift` owns the input and result buffers across the C
-   ABI. The generated header and dynamic library come from the same build.
-   The caller checks the thread-local trap code before using a result.
-4. `Sources/Addon.swift` preserves the configured prefix and query string.
-   `Sources/Client.swift` uses a cookie-free, ephemeral URLSession with
-   system TLS. Responses are bounded while downloading. Redirects normally
-   stay on the original HTTPS host and port. `Core/redirects.blood` matches
-   the complete source and destination for two public HTTPS exceptions:
-   Cinemeta's catalog server and MetaHub's small poster server. Neither
-   exception permits a configured prefix, search text, query or fragment.
-5. `Core/catalogs.blood` reads `metas` or `metasDetailed`, filters incomplete
-   cards and honors `hasMore`. The next `skip` counts all provider rows,
-   including duplicates and rejected entries. An empty array ends paging;
-   a missing array or entirely invalid page reports a provider error.
-   The interface merges cards by type and ID, keeping provider order.
-6. Blood retains inline video lists as JSON strings in preview cards.
-   Opening a title requests its full metadata and checks the returned ID
-   and type. `Core/videos.blood` expands only the selected title's list,
-   deduplicates IDs and sorts seasons and episodes. The preview remains
-   available if metadata fails. `Core/playback.blood` normalizes provider
-   and inline streams, strips proxy-only addresses and recognizes external
-   video IDs. macOS validates the final URL.
-7. `Core/subtitles.blood` filters individual descriptors and preserves row
-   indices. `Core/captions.blood` parses bounded UTF-8 WebVTT, SubRip and
-   standard ASS/SSA dialogue into timed plain text.
+`desktop.blood` owns the native `ui.app.Runner`, windows, timers and
+message handling. Blood's UI package uses Metal on macOS, Direct3D 12
+on Windows and wgpu-native with Vulkan on Linux. BloodHeroUI supplies the
+theme, buttons, sliders, switches and progress indicators. `Artwork/`
+uses BloodUI to rasterize the cherry and navigation glyphs. It packs those
+pixels and the twelve avatars into `bloodio.rgba`. The desktop checks
+the exact size before uploading textures. Build tools stay out of the app.
 
-No addon code executes in the app. Each provider sees the queries and IDs
-sent to it. Manifest matching prevents a non-search catalog from receiving
-search text. Network peers are still a trust decision for the user.
+`jobs.blood` runs four workers. Each receives owned requests and returns
+typed results. Interactive requests take priority over artwork. Generations
+prevent stale responses from changing the current title, episode, subtitle
+choice, server or Trakt authorization. Image decoding limits input geometry,
+then resizes before upload. `artwork.blood` evicts unused GPU textures
+and limits cached remote image data to 32 MiB.
 
-## Native interface and playback
+## Network and media
 
-`Sources/App/main.swift` starts AppKit. `Core/design.blood` builds native
-BloodHeroUI declarations against the pinned `hero`, `hero.core`, `hero.theme`
-and `ui` packages in `Core/package.lock`. `Hero` resolves one set of paints
-per appearance and caches native images for requested Lucide icons.
-AppKit owns window layout, controls, focus, accessibility and AVKit.
+1. `network.blood` accepts HTTPS manifest links and translates `stremio://`
+   to HTTPS. It sends a curl configuration on stdin. The app bounds time
+   and bytes, keeps TLS verification on, and validates each redirect before
+   another request. `redirects.blood` defines the public catalog and poster
+   exceptions. Loopback HTTP is limited to streaming server settings.
+2. `manifest.blood` and `addons.blood` validate a manifest of up to 512 KiB,
+   check types, resources, ID prefixes and required extras, and derive
+   relative resource paths. `catalogs.blood` counts rejected and duplicate
+   rows in `skip` so pagination stays aligned with the provider.
+3. `browse.blood` merges results and checks metadata against the requested
+   type and ID. `videos.blood` expands a title's video list when opened.
+   `playback.blood` separates direct media from external destinations.
+   The latter require confirmation. Addon code never executes.
+4. `mpv.blood` launches the installed mpv with fixed arguments and a
+   restricted set of optional display settings. Bloodio sends `loadfile`
+   and control commands over a private Unix socket or a random Windows
+   named pipe with a server PID check. mpv handles subsequent media
+   requests, decoding, rendering and video-window input. `player.blood`
+   consumes newline-delimited IPC events, saves progress every 15 seconds
+   and at stop, counts completion once, and removes temporary files.
 
-`Browser` owns navigation and cancels pending operations on page changes.
-The collection view inserts new cards on pagination and keeps its scroll
-position except when re-sorting the full list by date. Reusable items fetch
-thumbnails as they become visible. ImageIO decodes thumbnails up to 480
-pixels, with a 24 MiB cache cost limit. Poster input is capped at 5 MiB and
-36 megapixels. Custom installation links go in Keychain.
+## Subtitle policy
 
-`Profiles` persists one versioned local store. A failed decode leaves the
-original data intact. `Core/library.blood` uses a BloodHeroUI collection to
-search and sort by original row identity, compute recommendations and
-recognize completed plays. Library records omit provider artwork and
-stream addresses. Restoring a known MetaHub poster requires Cinemeta to
-be installed. Trakt device authorization and watchlist import are optional.
-All authorization requests use fixed HTTPS destinations without redirects.
-Each profile's tokens live in Keychain.
+The behavioral reference is [Nuvio Desktop at `1dc9690`](https://github.com/NuvioMedia/NuvioDesktop/tree/1dc9690ced55cad4b093d3ab43d0b8b2d62c50e8)
+(GPLv3). Bloodio implements the behavior independently in Blood. No Nuvio
+code or binary is included.
 
-`PlayerWindow` owns one `AVPlayer` and `AVPlayerView`. AVFoundation chooses
-the decoder, uses VideoToolbox where available and handles media networking.
-Bloodio requests six seconds of forward buffering for network media by default.
-AVFoundation can adjust this hint. The host supplies the current seekable
-range to Blood and applies its clamped target. Audio and embedded subtitle
-menus follow AVFoundation's media selection groups. Cross-references between local
-and remote media are blocked. The URLSession redirect policy above applies
-to addon requests, posters and sidecars; AVFoundation handles its own media
-redirects and HLS segments. Host syntax validation cannot prevent a domain
-from resolving to a private address. Install trusted providers only.
+- Stream-provided tracks precede addon results. If discovery is enabled
+  and a compatible addon needs a missing hash, a HEAD request and two
+  verified 64 KiB ranges supply OpenSubtitles MovieHash. Failed probes
+  preserve available hints. Provider requests run concurrently.
+- The list retains provider order and original row indices even when
+  results arrive out of order. `languages.blood` and `tracks.blood`
+  resolve device and original languages, regional variants, forced tracks
+  and fallback choices. A manual selection takes precedence. Automatic
+  downloads stop after three failures.
+- `captions.blood` converts timed SubRip, WebVTT and standard ASS/SSA
+  dialogue to plain SRT before mpv receives a temporary file. The app
+  remembers a manual remote choice once mpv acknowledges it. Stored
+  fingerprints match the video and current provider results without
+  retaining a playable address. Local paths are transient.
 
-mpv is opt-in. The native host checks Launch Services and known installation
-paths on demand. Blood writes a single validated file or HTTPS address into
-a bounded M3U playlist. A `Process` reads it through stdin, with fixed
-arguments, TLS verification enabled, and user scripts, configuration,
-automatic file discovery and resume disabled. No shell is involved. mpv
-handles all subsequent media requests independently.
+## Storage and integrations
 
-### Subtitle discovery and playback
+`preferences.blood` validates the versioned profile store, reads at most
+16 MiB and uses atomic replacement. An unreadable current file activates
+read-only mode. On macOS, `platform.blood` can import compatible
+`profiles.v1` data if the new file is absent. `vault.blood` stores
+custom manifests and Trakt sessions behind random identifiers in Keychain,
+Credential Manager or Secret Service.
 
-The behavioral reference is [Nuvio Desktop, Dev at `1dc9690`](https://github.com/NuvioMedia/NuvioDesktop/tree/1dc9690ced55cad4b093d3ab43d0b8b2d62c50e8)
-(GPLv3). Bloodio implements the behavior independently in Blood and Swift
-using ISO language codes and native AVFoundation media selection. No
-Nuvio source or binary is included.
-
-- Blood matches subtitle resources, type and ID prefixes before any
-  optional media probe. Without a supplied hash, an HTTPS HEAD and two
-  bounded 206 responses allow the Blood core to compute OpenSubtitles
-  MovieHash. Failed probes retain the original hints. Public HTTPS and
-  redirect rules apply to every request.
-- `Library` fetches providers concurrently with a ten-second limit per
-  provider. Results arrive progressively in installation order. Remote
-  stream sidecars precede provider results. Only the local file picker
-  can open a local subtitle file.
-- `SubtitlePlan` uses the selected audio, primary and secondary targets,
-  regional tags and forced flags. The player waits for AVFoundation's
-  initial track scan. Manual choices and restored tracks take precedence
-  over asynchronous results. Failed automatic downloads can fall back to
-  other matches. The menu groups tracks by language and retains the
-  current selection when filtered.
-- `TrackMemory` keys selections by profile and parent title. Provider URLs
-  are stored in Keychain only after manual selection. Reusing an address
-  requires the same video, season, episode and active provider. Hashes of
-  URLs and provider IDs allow matching without saving them in preferences.
-- Native boundary callbacks and time-jump notifications update captions.
-  A separate 15-second player observer saves catalog progress where enabled.
-  Closing the window cancels tasks, removes observers and detaches the player.
+`trakt.blood` handles device authorization, refresh and opt-in watchlist
+imports. `streaming.blood` validates server options before posting changes.
+`updates.blood` checks stable release metadata on request. Only the exact
+platform asset with matching size and SHA-256 can be staged in `Updates`.
+Installation remains an explicit user action.

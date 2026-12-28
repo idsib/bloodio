@@ -1,95 +1,114 @@
-name: Native macOS build
+name: Native package
 on:
   workflow_call:
     inputs:
-      arch:
-        required: true
-        type: string
-      installers:
-        required: true
-        type: boolean
+      host: { type: string, required: true }
+      target: { type: string, required: true }
 permissions:
   contents: read
 jobs:
   native:
-    runs-on: ${{ inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: ${{ inputs.arch == 'arm64' && 45 || 15 }}
+    runs-on: ${{ inputs.host }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     env:
-      ARCH: ${{ inputs.arch }}
+      TARGET: ${{ inputs.target }}
       BLOOD_TOOLCHAIN_AUTO: "0"
+      BLOOD_JOBS: "3"
+      BLOOD_THREADS: "4"
     steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: test "$(uname -m)" = "$ARCH"
-      - name: Bootstrap Blood and stage the Intel compiler
-        if: inputs.arch == 'arm64'
+      - name: Fetch pinned Blood and build the Intel compiler
+        if: inputs.target == 'macOS-arm64'
         run: |
           bash scripts/bootstrap-blood.sh --with-intel
           cd .build/toolchain
           mkdir intel
           mv blood-x86_64 intel/blood
-          COPYFILE_DISABLE=1 tar czf "$GITHUB_WORKSPACE/blood-x86_64.tgz" LICENSE REVISION -C intel blood
-          shasum -a 256 "$GITHUB_WORKSPACE/blood-x86_64.tgz"
+          COPYFILE_DISABLE=1 tar czf "$GITHUB_WORKSPACE/intel.tgz" LICENSE REVISION -C intel blood
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.arch == 'arm64'
+        if: inputs.target == 'macOS-arm64'
         with:
           name: bootstrap-macos
-          path: blood-x86_64.tgz
+          path: intel.tgz
           compression-level: 0
           if-no-files-found: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: inputs.arch == 'x86_64'
+        if: inputs.target == 'macOS-x86_64'
         with:
           name: bootstrap-macos
-      - name: Seal the Intel standard library
-        if: inputs.arch == 'x86_64'
+      - name: Seal the standard library on Intel
+        if: inputs.target == 'macOS-x86_64'
         run: |
           mkdir -p .build/toolchain
-          tar xzf blood-x86_64.tgz -C .build/toolchain
+          tar xzf intel.tgz -C .build/toolchain
           bash scripts/bootstrap-blood.sh --native-store
-      - name: Compile and run on the native CPU
+      - name: Verify the native compiler and renderer
+        if: runner.os != 'macOS'
+        run: bash scripts/bootstrap-blood.sh
+      - name: Build, test and mount macOS packages
+        if: runner.os == 'macOS'
         run: |
-          cd .build/toolchain
-          ./blood --version
-          ./blood new smoke
-          cd smoke
-          ../blood test
-          ../blood run
-          cd ..
-          COPYFILE_DISABLE=1 tar czf "$GITHUB_WORKSPACE/blood-$ARCH.tgz" blood std-store LICENSE REVISION
-          shasum -a 256 "$GITHUB_WORKSPACE/blood-$ARCH.tgz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: blood-${{ inputs.arch }}
-          path: blood-${{ inputs.arch }}.tgz
-          compression-level: 0
-          if-no-files-found: error
-      - name: Test, package and launch from a read-only mount
-        if: inputs.installers
+          test "$(uname -m)" = "${TARGET#macOS-}"
+          # Homebrew no longer provides Intel bottles. Use mpv's macOS 15 test bundles.
+          if [[ $TARGET == macOS-arm64 ]]; then
+            cpu=arm
+            sha=be1b8d2445e6880860869c080b8710dee189721f1fa4689840db6a2c10d7be69
+          else
+            cpu=intel
+            sha=2d2f34350ff844b6014c35f21ca142937275e19c0c673150a8564fcd2f3bfa14
+          fi
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o .build/mpv.zip \
+            "https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-macos-15-$cpu.zip"
+          echo "$sha  .build/mpv.zip" | shasum -a 256 -c -
+          unzip -p .build/mpv.zip mpv.tar.gz | tar -xzf - -C .build
+          lipo .build/mpv.app/Contents/MacOS/mpv -verify_arch "$(uname -m)"
+          export PATH="$PWD/.build/mpv.app/Contents/MacOS:$PATH"
+          bash scripts/package.sh --player-check --live
+      - name: Build and launch Linux packages with Vulkan on X11
+        if: runner.os == 'Linux'
         run: |
-          sw_vers
-          xcrun swiftc --version
-          bash scripts/package.sh --live
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19 patchelf libwayland-dev \
+            libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev \
+            libfontconfig-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core xvfb xauth mpv \
+            dbus-daemon gnome-keyring libsecret-tools
+          sudo install -Dm644 .build/toolchain/wgpu/include/webgpu/*.h -t /usr/local/include/bloodio-v29/webgpu
+          export XDG_RUNTIME_DIR=$(mktemp -d)
+          xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/package.sh --player-check
+          dbus-run-session -- bash -eu <<'EOF'
+          printf 'temporary' | gnome-keyring-daemon --unlock --components=secrets
+          .build/desktop/Bloodio --vault-check
+          EOF
+      - name: Build and launch Windows packages with Direct3D WARP
+        if: runner.os == 'Windows'
+        env:
+          BLOOD_UI_FORCE_WARP: "1"
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o .build/mpv.7z \
+            https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z
+          echo 'f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a  .build/mpv.7z' | sha256sum -c -
+          7z x .build/mpv.7z -o.build/mpv -y
+          export PATH="$PWD/.build/mpv:$PATH"
+          bash scripts/package.sh --player-check --vault-check
+      - name: Check pinned dependencies and hash both packages
+        run: |
+          git diff --exit-code -- Artwork/package.lock Core/package.lock
           cd dist
-          shasum -a 256 "Bloodio-macOS-$ARCH.dmg" "Bloodio-macOS-$ARCH.zip" > "SHA256-$ARCH.txt"
-          shasum -a 256 -c "SHA256-$ARCH.txt"
-      - name: Measure catalog browsing and 1080p playback
-        if: inputs.installers
-        run: bash scripts/benchmark.sh > "workload-$ARCH.jsonl"
+          files=(Bloodio-"$TARGET"*)
+          test "${#files[@]}" -eq 2
+          if command -v sha256sum >/dev/null; then hash=(sha256sum); else hash=(shasum -a 256); fi
+          "${hash[@]}" "${files[@]}" > "SHA256-$TARGET.txt"
+          "${hash[@]}" -c "SHA256-$TARGET.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.installers
         with:
-          name: workload-${{ inputs.arch }}
-          path: workload-${{ inputs.arch }}.jsonl
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.installers
-        with:
-          name: Bloodio-macOS-${{ inputs.arch }}
-          path: |
-            dist/Bloodio-macOS-${{ inputs.arch }}.dmg
-            dist/Bloodio-macOS-${{ inputs.arch }}.zip
-            dist/SHA256-${{ inputs.arch }}.txt
+          name: Bloodio-${{ inputs.target }}
+          path: dist/
           compression-level: 0
           if-no-files-found: error

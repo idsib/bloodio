@@ -1,17 +1,36 @@
-name: macOS installers
+name: Desktop packages
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 permissions:
   contents: read
 concurrency:
-  group: installers-${{ github.ref }}
+  group: desktop-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  toolchain:
-    uses: ./.github/workflows/toolchain.yml
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: ubuntu-24.04, target: Linux-x86_64 }
+          - { host: ubuntu-24.04-arm, target: Linux-arm64 }
+          - { host: windows-2025, target: Windows-x86_64 }
+    uses: ./.github/workflows/native.yml
     with:
-      installers: true
+      host: ${{ matrix.host }}
+      target: ${{ matrix.target }}
+  apple:
+    uses: ./.github/workflows/native.yml
+    with:
+      # Use the other hosted image on retry if GitHub cannot assign a macOS 15 runner.
+      host: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-26' }}
+      target: macOS-arm64
+  intel:
+    needs: apple
+    uses: ./.github/workflows/native.yml
+    with:
+      host: ${{ github.run_attempt == '1' && 'macos-15-intel' || 'macos-26-intel' }}
+      target: macOS-x86_64

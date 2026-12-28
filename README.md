@@ -1,71 +1,55 @@
 <p align="center">
-  <img src="assets/branding/logo.png" width="560" alt="Bloodio — a bitten cherry with one drop of juice beside the lowercase wordmark">
+  <img src="assets/branding/logo.png" width="560" alt="Bloodio — a red cherry with a play cutout and a falling drop">
 </p>
 
-**Bloodio** brings native streaming to macOS on Apple Silicon and Intel.
-Its [Blood](https://blood-lang.org/) core handles catalogs, library ordering,
-episode selection, stream requests, seeking and subtitle files.
-[BloodHeroUI](https://github.com/Porabuild/BloodHeroUI) supplies the components,
-themes and icons for the native AppKit interface. AVKit plays compatible files
-and web streams with hardware acceleration where available.
+**Bloodio** is a native media client for macOS, Windows and Linux. Browse
+movies, series and anime, keep a separate library for each profile, and
+play your files or HTTPS streams with [mpv](https://mpv.io/installation/).
 
-Bloodio is an independent open-source client for the
-[Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md).
-It is unaffiliated with Stremio or Anomaly. Users supply their own lawful sources.
+The desktop application is written in [Blood](https://blood-lang.org/).
+[BloodHeroUI](https://github.com/Porabuild/BloodHeroUI) supplies controls and
+themes. [BloodUI](https://github.com/Mail-0/BloodUI) renders the original
+artwork at build time.
 
-**macOS 15 or later** · Apple Silicon and Intel · [Roadmap](ROADMAP.md) · [Build from source](CONTRIBUTING.md)
+## Download [Bloodio 0.3.0](https://github.com/idsib/bloodio/releases/tag/v0.3.0)
 
-## Download
-
-**[Bloodio 0.2.0](https://github.com/idsib/bloodio/releases/tag/v0.2.0)** · macOS 15+
-
-| Mac | Disk image | Standalone app |
+| Platform | Installer | Archive |
 | --- | --- | --- |
-| Apple Silicon (arm64) | [DMG](https://github.com/idsib/bloodio/releases/download/v0.2.0/Bloodio-macOS-arm64.dmg) | [ZIP](https://github.com/idsib/bloodio/releases/download/v0.2.0/Bloodio-macOS-arm64.zip) |
-| Intel (x86_64) | [DMG](https://github.com/idsib/bloodio/releases/download/v0.2.0/Bloodio-macOS-x86_64.dmg) | [ZIP](https://github.com/idsib/bloodio/releases/download/v0.2.0/Bloodio-macOS-x86_64.zip) |
+| macOS 15+ · Apple Silicon | [DMG](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-macOS-arm64.dmg) | [ZIP](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-macOS-arm64.zip) |
+| macOS 15+ · Intel | [DMG](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-macOS-x86_64.dmg) | [ZIP](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-macOS-x86_64.zip) |
+| Windows x64 · experimental | [Setup](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-Windows-x86_64-Setup.exe) | [ZIP](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-Windows-x86_64.zip) |
+| Linux x86_64 · Ubuntu 24.04 | [DEB](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-Linux-x86_64.deb) | [tar.gz](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-Linux-x86_64.tar.gz) |
+| Linux arm64 · Ubuntu 24.04 | [DEB](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-Linux-arm64.deb) | [tar.gz](https://github.com/idsib/bloodio/releases/download/v0.3.0/Bloodio-Linux-arm64.tar.gz) |
 
-Choose one file. Compare `shasum -a 256` for your download with
-[SHA256SUMS](https://github.com/idsib/bloodio/releases/download/v0.2.0/SHA256SUMS).
-Open the disk image or unzip the archive and drag **Bloodio** to **Applications**.
-Each app includes its compiled Blood library, artwork and licenses.
+Choose one file and compare its SHA-256 with
+[SHA256SUMS](https://github.com/idsib/bloodio/releases/download/v0.3.0/SHA256SUMS).
+The Mac apps are ad-hoc signed and unnotarized. The disk images and Windows
+builds are unsigned. Gatekeeper or SmartScreen may block them.
 
-The app and its Blood library are ad-hoc signed. The disk images are
-unsigned. This release has no Developer ID signature or Apple notarization,
-so Gatekeeper may block it.
+**Playback requires mpv.** The DEB requests it as a dependency. See
+[installation and upgrades](docs/usage.md#installation) for the other packages
+and details of the 0.2.0 Mac library import.
 
 ## Get started
 
-- **Home** (⌘1) brings together Continue Watching, local recommendations
-  and catalog previews. Choose **Browse Cinemeta** to get started.
-- **Discover** (⌘2) offers movies, series and anime. Choose Popular, New or
-  Featured, filter the catalog or press ⌘F to search. Select a season and
-  episode for its sources. Cinemeta supplies metadata. Playback requires a
-  compatible source.
-- **Library** (⌘3) keeps saved titles, progress and watched status in the
-  active profile. Sort by last watched, title or play count.
-- **Addons** (⌘4) installs Cinemeta, Anime Kitsu, OpenSubtitles and trusted
-  HTTPS or `stremio://` manifests. Providers see the requests sent to them.
-- **Settings** (⌘5 or ⌘,) saves your appearance, profile, language and playback
-  choices. Select a preferred subtitle language under **Player** for
-  automatic captions. You can also import your Trakt watchlist.
-- **Open File** (⌘O) and **Open URL** (⌘L) play compatible local media or
-  direct HTTPS streams, including HLS, without a catalog or account.
-- Use Space to pause, ←/→ to seek ten seconds and ⌃⌘F for full screen.
-  Manual audio and subtitle choices take priority in the built-in player.
-  **Default Player…** lets you use an installed [mpv](https://mpv.io/).
+1. Select **Browse Cinemeta** on Home, or open a local file or direct HTTPS
+   URL. Cinemeta supplies catalog information. You supply a compatible,
+   lawful playback source.
+2. In **Addons**, install a trusted stream provider. Add **OpenSubtitles**
+   for subtitle discovery. Choose a language under **Settings → Player**.
+3. Open a title, choose an episode if applicable, then select **Play**.
+   The video opens in mpv. Bloodio keeps the playback controls, track
+   choices and progress together.
+4. Choose **Manage Profiles** to create separate libraries. Pick one of six
+   red squirrels or six new cherry-themed foxes.
 
-[Using Bloodio](docs/usage.md) covers search, episodes, playback, subtitles,
-privacy and unsupported transports. [Report an issue](https://github.com/idsib/bloodio/issues)
-without sharing personal links or viewing history.
+![Bloodio profile editor with twelve avatars](docs/screenshots/profiles.png)
 
-The [visual identity](docs/branding.md) pairs an original cherry with a
-wide lowercase wordmark set in [Anton](docs/licenses/Anton.OFL). The
-transparent logo, app accents and installer share the same red, `#DC1F3A`.
-See the [welcome screen](docs/screenshots/welcome.png), [player preferences](docs/screenshots/player-settings.png) and
-[resource measurements](Benchmarks/README.md).
+[User guide](docs/usage.md) · [Changelog](CHANGELOG.md) ·
+[Build from source](CONTRIBUTING.md) · [Architecture](ARCHITECTURE.md) ·
+[Roadmap](ROADMAP.md) · [Security](SECURITY.md)
 
-## License
-
-[MIT](LICENSE). See [third-party notices](docs/licenses/) for Blood,
-BloodHeroUI, Lucide, Anton and Stremio Core. The
-[architecture notes](ARCHITECTURE.md) describe the subtitle behavior reference.
+Bloodio is an independent implementation of the
+[Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md).
+It is unaffiliated with Stremio or Anomaly. See the [MIT license](LICENSE),
+[third-party notices](docs/licenses/) and [visual identity](docs/branding.md).

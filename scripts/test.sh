@@ -1,11 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out="$PWD/.build/$(uname -m)"
 bash scripts/core.sh test
-xcrun swiftc -target "$(uname -m)-apple-macosx15.0" -O -warnings-as-errors \
-  -import-objc-header "$out/BloodioCore.h" -L "$out" -lBloodioCore \
-  -Xlinker -rpath -Xlinker @executable_path \
-  Sources/*.swift Tests/*.swift Benchmarks/Workload.swift -o "$out/tests"
-"$out/tests" "$@" | tee "$out/test.log"
-grep -qx 'All native tests passed' "$out/test.log"
+if [[ $(uname -s) == Darwin ]]; then python3 scripts/check-migration.py; fi
+bin=.build/desktop/Bloodio
+case $(uname -s) in MINGW*|MSYS*) bin+=.exe ;; esac
+for scene in home profiles player playing tracks; do
+  echo "Rendering $scene"
+  rm -f ".build/$scene.png"
+  "$bin" --snapshot ".build/$scene.png" "$scene"
+  test -s ".build/$scene.png"
+done
+for check in "$@"; do
+  echo "Running $check"
+  case "$check" in
+    --live|--player-check|--vault-check) "$bin" "$check" ;;
+    *) echo "Unknown check: $check" >&2; exit 1 ;;
+  esac
+done

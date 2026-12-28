@@ -1,15 +1,17 @@
 # Bloodio benchmarks
 
+These are historical Mac measurements of the 0.1.0 application. The
+0.3.0 desktop uses a different renderer and a separate mpv process.
+The figures below apply only to the versions and workloads specified.
+
 ## 0.1.0 build 2 · Browse and play
 
-[Raw Intel sample](workload-intel-2026-12-26.jsonl) · [Harness](Workload.swift)
+[Raw Intel sample](workload-intel-2026-12-26.jsonl) · [Historical harness](https://github.com/idsib/bloodio/blob/5a89123/Benchmarks/Workload.swift)
 
 One run on 2026-12-26 on a MacBookPro15,2, Intel Core i7-8559U, 16 GiB,
 macOS 15.8.5 (24H350), Swift 6.1.2, optimized x86_64 integration executable
-from the sources in `5a89123`. Power state was not recorded. Run
+from the sources in `5a89123`. Power state was not recorded. At that revision, run
 `bash scripts/test.sh` followed by `bash scripts/benchmark.sh > workload.jsonl`.
-The installer jobs retain their own `workload-arm64` and `workload-x86_64`
-artifacts with machine details in the job logs.
 
 The test uses fresh preferences, opens Cinemeta Popular, appends the second
 movie page, switches to series and leaves the grid open during playback.
@@ -35,7 +37,8 @@ references to the surface and player. It is not a leak test.
 
 ## Alpha · Launch benchmark
 
-`Launch.swift` measures the time from starting a fresh process to its first
+[The launch harness](https://github.com/idsib/bloodio/blob/v0.2.0/Benchmarks/Launch.swift)
+measures the time from starting a fresh process to its first
 visible window. It samples the next 10 seconds without user input. See the
 [raw Intel samples](launch-intel-2026-12-26.jsonl).
 
@@ -47,7 +50,7 @@ visible window. It samples the next 10 seconds without user input. See the
 - Stremio 5.1.33 (`/Applications/Stremio.app`, Developer ID signed by its vendor)
 - Date: 2026-12-26, no media playing
 
-Build and run the harness on the machine under test:
+Build and run the historical harness from the `v0.2.0` checkout:
 
 ```sh
 xcrun swiftc -O -warnings-as-errors Benchmarks/Launch.swift -o .build/launch

@@ -61,6 +61,7 @@ priv fn dialogue(line: str) -> Option<Cue> {
 }
 
 priv fn cues(source: str) -> Vec<Cue> {
+    if source.len() > 2097152 { return [] }
     let result: Vec<Cue> = []
     let pos = 0u64
     let events = false
@@ -101,15 +102,35 @@ priv fn cues(source: str) -> Vec<Cue> {
     move result
 }
 
-@export("bloodio_captions")
-pub fn captions(data: [u8], mut out: [u8]) -> u64 {
-    if data.len() > 2097152 { return 0 }
-    let source = std.text.from_utf8_slice(data) ?? ""
-    let list = cues(source)
-    if list.is_empty() { return 0 }
-    let encoded = std.json.encode(list)
-    if encoded.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, encoded) }
-    encoded.len()
+priv fn srt_time(ms: u64) -> str {
+    let h = ms / 3600000
+    let m = (ms / 60000) % 60
+    let s = (ms / 1000) % 60
+    let f = ms % 1000
+    let hh = if h < 10 { "0$h" } else { "$h" }
+    let mm = if m < 10 { "0$m" } else { "$m" }
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    let ff = if f < 10 { "00$f" } else if f < 100 { "0$f" } else { "$f" }
+    "$hh:$mm:$ss,$ff"
+}
+
+/// Re-emit parsed cues as plain SubRip so mpv never reads provider ASS or embedded files.
+priv fn srt(list: Vec<Cue>) -> str {
+    let out = ""
+    let index = 0u64
+    for cue in list {
+        index += 1
+        let block = "$index\n${srt_time(cue.start)} --> ${srt_time(cue.end)}\n${cue.text}\n\n"
+        if out.len() + block.len() > 2097152 { break }
+        out.push(block)
+    }
+    move out
+}
+
+test "safe SubRip output keeps only parsed dialogue" {
+    let raw = "1\n00:00:01,000 --> 00:00:02,500\nHello\n\n[Events]\nDialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\i1}Next{\\i0}"
+    let text = srt(cues(raw))
+    assert text == "1\n00:00:01,000 --> 00:00:02,500\nHello\n\n2\n00:00:03,000 --> 00:00:04,000\nNext\n\n"
 }
 
 test "WebVTT cue settings and CRLF SubRip blocks" {

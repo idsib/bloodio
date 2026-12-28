@@ -1,0 +1,271 @@
+namespace bloodio
+
+priv fn clock_text(seconds: u64) -> str {
+    let m = (seconds / 60) % 60
+    let s = seconds % 60
+    let mm = if m < 10 { "0$m" } else { "$m" }
+    let ss = if s < 10 { "0$s" } else { "$s" }
+    if seconds >= 3600 { "${seconds / 3600}:$mm:$ss" } else { "$m:$ss" }
+}
+
+priv fn details_line(c: Card) -> str {
+    let fields: Vec<str> = []
+    if c.release is .Some(release) && !release.is_empty() { fields.push(shortened(release, 32)) }
+    if c.runtime is .Some(runtime) && !runtime.is_empty() { fields.push(shortened(runtime, 24)) }
+    let rating = std.json.decode<str>(c.rating) ?? ""
+    if !rating.is_empty() { fields.push("★  ${shortened(rating, 6)}  IMDb") }
+    if c.genres is .Some(tags) {
+        for i in 0..std.num.min(tags.len(), 3u64) { fields.push(shortened(tags[i], 32)) }
+    }
+    std.text.join(fields, "   ·   ")
+}
+
+priv fn external(src: Source) -> Option<str> {
+    if src.external is .Some(url) && address(url).is_some() { return .Some(url.clone()) }
+    .None
+}
+
+priv fn direct(src: Source) -> Option<str> {
+    if src.url is .Some(url) && address(url).is_some() { return .Some(url.clone()) }
+    .None
+}
+
+priv fn playable(src: Source) -> bool {
+    direct(src).is_some() || external(src).is_some()
+}
+
+priv fn title_actions(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
+    let es = s.p.es
+    let profile = s.p.profiles[s.p.selected]
+    let saved = false
+    let watched = false
+    if record_index(profile, info.item) is .Some(i) {
+        saved = profile.records[i].saved
+        watched = profile.records[i].plays > 0
+    }
+    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        action(mut v, "save", if saved { tr(es, "✓ Saved", "✓ Guardado") } else { tr(es, "+ Library", "+ Biblioteca") }, t, saved, .Save)
+        action(mut v, "watched", if watched { tr(es, "✓ Watched", "✓ Visto") } else { tr(es, "Mark watched", "Marcar visto") }, t, false, .Watched)
+        for i in 0..info.trailers.len() {
+            if playable(info.trailers[i]) {
+                action(mut v, "trailer", tr(es, "Trailer", "Tráiler"), t, false, .Play { index: i, trailer: true })
+                break
+            }
+        }
+    }
+}
+
+priv fn marquee(s: App, mut v: ui.View<Msg>, info: Details, width: f32) {
+    let es = s.p.es
+    let t = theme(true)
+    let c = info.item
+    let height = 406.0f32
+    let black = ui.Color.from_rgb(0x0d0e13, 1.0)
+    v.stack("marquee", ui.Box { h: .Fixed(height), style: panel(mut v, t.background, 0.0) }) { mut v =>
+        if c.background is .Some(url) && texture(s.art, url) is .Some(image) {
+            fitted(mut v, "backdrop", image, width, height, true, 0.0)
+            v.decorative()
+        } else if c.poster is .Some(url) && texture(s.art, url) is .Some(image) {
+            v.row("poster", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                fitted(mut v, "artwork", image, height * 0.67, height, true, 0.0)
+            }
+        }
+        let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black, to: black.with_alpha(0.06) }) })
+        let shadow = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black.with_alpha(0.0), to: black.with_alpha(0.86), vertical: true }) })
+        v.rect("shade", ui.Box { h: .Fill, style: fade })
+        v.rect("shadow", ui.Box { h: .Fill, style: shadow })
+        v.col("about", ui.Box { w: .Fixed(std.f32.min(width - 48.0, 660.0)), h: .Fill, gap: 12.0, pad: ui.Insets.xy(32.0, 22.0) }) { mut v =>
+            v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                action(mut v, "back", tr(es, "‹  Back", "‹  Volver"), t, false, .Back)
+                if s.detail.metadata {
+                    line(mut v, "loading", tr(es, "Loading details…", "Cargando ficha…"), t.muted, t.font_sm)
+                } else if s.detail.failed {
+                    action(mut v, "retry", tr(es, "Retry details", "Reintentar"), t, false, .Retry)
+                }
+            }
+            v.spacer("air", .Fill, .Fill)
+            if c.logo is .Some(url) && texture(s.art, url) is .Some(logo) {
+                let fit = std.f32.min(350.0 / logo.width, 94.0 / logo.height)
+                picture(mut v, "title", logo.id, logo.width * fit, logo.height * fit)
+                v.describe_image(c.name)
+            } else {
+                line(mut v, "title", c.name, t.foreground, 34.0, ui.FACE_BOLD)
+                v.describe_heading()
+            }
+            let facts = details_line(c)
+            if !facts.is_empty() { line(mut v, "facts", facts, t.foreground, t.font_sm, ui.FACE_MEDIUM) }
+            if c.description is .Some(plot) && !plot.is_empty() {
+                let style = v.style(ui.Style { font: font(15.0, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(0xe4e5ee, 1.0)) })
+                v.text_box("description", shortened(plot, 280), .Fill, .Fixed(78.0), style)
+            }
+            title_actions(s, mut v, t, info)
+        }
+    }
+}
+
+priv fn episode_name(video: Video, es: bool) -> str {
+    if video.episode is .Some(n) {
+        if !video.title.is_empty() { return "$n.  ${shortened(video.title, 150)}" }
+        return tr(es, "Episode $n", "Episodio $n")
+    }
+    if video.title.is_empty() { tr(es, "Video", "Vídeo") } else { shortened(video.title, 150) }
+}
+
+priv fn episode_date(video: Video, es: bool, now: i64) -> str {
+    let .Some(release) = video.released else { return "" }
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns: release * 1000000000 })
+    let day = date[0..10].clone()
+    if release > now { tr(es, "Upcoming  ·  $day", "Próximamente  ·  $day") } else { move day }
+}
+
+priv fn episodes(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    let es = s.p.es
+    let d = s.detail
+    let sel = d.selection
+    if sel.season >= sel.seasons.len() { return }
+    let season = sel.seasons[sel.season]
+    let start = d.season_page * SEASONS
+    let end = std.num.min(start + SEASONS, sel.seasons.len())
+    v.row("seasons", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        if width >= 480.0 { heading(mut v, "season", tr(es, "Season", "Temporada"), t, t.font_md) }
+        if start > 0 { action(mut v, "prev", "‹", t, false, .Seasons(d.season_page - 1)) }
+        for i in start..end {
+            let n = sel.seasons[i].number
+            let label = if n is .Some(value) { "$value" } else { "–" }
+            action(mut v, "season$i", label, t, i == sel.season, .Season(i))
+        }
+        if end < sel.seasons.len() { action(mut v, "next", "›", t, false, .Seasons(d.season_page + 1)) }
+    }
+    let first = d.episode_page * EPISODES
+    let last = std.num.min(first + EPISODES, season.episodes.len())
+    for i in first..last {
+        let video = season.episodes[i]
+        let active = sel.episode == i
+        let style = v.style(ui.Style {
+            bg: .Some(ink(if active { t.surface_secondary } else { t.surface })), radius: 14.0,
+            hover_bg: .Some(ink(t.surface_secondary)), border_w: 1.5,
+            border: .Some(if active { ink(t.accent) } else { ui.Color.clear() }),
+        })
+        let title = episode_name(video, es)
+        v.row_ix(i, ui.Box { h: .Fixed(108.0), gap: 14.0, pad: ui.Insets.all(10.0), align: .Center, style }) { mut v =>
+            let w = if width >= 480.0 { 155.0f32 } else { 124.0f32 }
+            if video.thumbnail is .Some(link) && texture(s.art, link) is .Some(image) {
+                fitted(mut v, "thumbnail", image, w, w * 0.5625, true, 8.0)
+            } else {
+                v.col("number", ui.Box { w: .Fixed(w), h: .Fixed(w * 0.5625), align: .Center, justify: .Center, style: panel(mut v, t.background, 8.0) }) { mut v =>
+                    heading(mut v, "episode", "E${video.episode ?? i + 1}", t, t.font_lg)
+                }
+            }
+            v.col("summary", ui.Box { gap: 4.0 }) { mut v =>
+                line(mut v, "title", title, t.foreground, t.font_sm, ui.FACE_BOLD)
+                let day = episode_date(video, es, s.now)
+                if !day.is_empty() { line(mut v, "released", day, t.muted, t.font_xs) }
+                if video.overview is .Some(plot) {
+                    let st = v.style(ui.Style { font: font(13.0, ui.FACE_REGULAR), color: .Some(ink(t.muted)) })
+                    v.text_box("overview", shortened(plot, 180), .Fill, .Fixed(36.0), st)
+                }
+            }
+        }
+        v.on_click(.Episode(i))
+        v.describe_click_label(title)
+    }
+    v.row("episodes", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        if first > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Episodes(d.episode_page - 1)) }
+        line(mut v, "count", "${first + 1}–$last  /  ${season.episodes.len()}", t.muted, t.font_sm)
+        if last < season.episodes.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Episodes(d.episode_page + 1)) }
+    }
+}
+
+priv fn resume_position(profile: Profile, card: Card, video: str) -> u64 {
+    if profile.resume && record_index(profile, card) is .Some(i) && profile.records[i].video is .Some(id) && id == video {
+        return profile.records[i].position
+    }
+    0
+}
+
+priv fn play_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
+    let d = s.detail
+    let es = s.p.es
+    let sel = d.selection
+    heading(mut v, "streams", tr(es, "Playback options", "Opciones de reproducción"), t, t.font_lg)
+    if sel.season < sel.seasons.len() && sel.episode < sel.seasons[sel.season].episodes.len() {
+        let video = sel.seasons[sel.season].episodes[sel.episode]
+        line(mut v, "video", episode_name(video, es), t.foreground, t.font_md, ui.FACE_MEDIUM)
+        if video.overview is .Some(plot) { paragraph(mut v, "plot", shortened(plot, 700), t.muted, t.font_sm) }
+    }
+    if d.metadata { return }
+    let position = resume_position(s.p.profiles[s.p.selected], info.item, d.video)
+    if position > 0 { line(mut v, "resume", tr(es, "Resume at ${clock_text(position)}", "Continuar en ${clock_text(position)}"), t.muted, t.font_sm) }
+    if d.loading > 0 { line(mut v, "loading", tr(es, "Finding streams…", "Buscando fuentes…"), t.muted, t.font_sm) }
+    else if d.failures > 0 { line(mut v, "failure", tr(es, "Some providers didn’t respond.", "Algunos proveedores no respondieron."), t.muted, t.font_sm) }
+    let first = d.source_page * 6
+    let last = std.num.min(first + 6, d.sources.len())
+    for i in first..last {
+        let item = d.sources[i]
+        let web = direct(item).is_none()
+        let title = if web { tr(es, "Open", "Abrir") } else if position > 0 { tr(es, "Resume", "Continuar") } else { tr(es, "Play", "Reproducir") }
+        v.row_ix(i, ui.Box { pad: ui.Insets.all(12.0), align: .Center, gap: 8.0, style: panel(mut v, t.surface, 12.0) }) { mut v =>
+            v.col("source", ui.Box { gap: 4.0 }) { mut v =>
+                let name = item.name.clone() ?? tr(es, "Source ${i + 1}", "Fuente ${i + 1}")
+                line(mut v, "provider", shortened(name, 100), t.foreground, t.font_sm, ui.FACE_MEDIUM)
+                let description = item.description.clone() ?? item.title.clone() ?? ""
+                if !description.is_empty() { line(mut v, "description", shortened(description, 100), t.muted, t.font_xs) }
+            }
+            action(mut v, "play", title, t, true, .Play { index: i, trailer: false })
+        }
+    }
+    if d.sources.len() > 6 {
+        v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            if first > 0 { action(mut v, "prev", "‹", t, false, .Sources(d.source_page - 1)) }
+            line(mut v, "count", "${first + 1}–$last  /  ${d.sources.len()}", t.muted, t.font_sm)
+            if last < d.sources.len() { action(mut v, "next", "›", t, false, .Sources(d.source_page + 1)) }
+        }
+    }
+    if d.loading == 0 {
+        if d.searched && d.sources.is_empty() {
+            paragraph(mut v, "none", tr(es, "No playable stream found. Choose another episode or add a provider.", "Sin fuentes reproducibles. Elige otro episodio o añade un proveedor."), t.muted, t.font_sm)
+        }
+        v.row("find", ui.Box { gap: 10.0 }) { mut v =>
+            action(mut v, "search", if d.searched { tr(es, "Retry", "Reintentar") } else { tr(es, "Find streams", "Buscar fuentes") }, t, !d.searched, .Find)
+            action(mut v, "addons", section_name(es, 3), t, false, .Nav(3))
+        }
+    }
+}
+
+priv fn title_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
+    let width = std.f32.max(640.0, v.width() - 80.0)
+    let episodes_width = (width - 88.0) * 0.58
+    let es = s.p.es
+    v.scroll("details", ui.Box.fill()) { mut v =>
+        marquee(s, mut v, info, width)
+        v.col("lower", ui.Box { gap: 14.0, pad: ui.Insets.xy(32.0, 22.0) }) { mut v =>
+            if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
+            if address(s.confirm) is .Some(link) {
+                v.row("confirm", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    line(mut v, "question", tr(es, "Open ${link.host} in your browser?", "¿Abrir ${link.host} en el navegador?"), t.foreground, t.font_md)
+                    action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Back)
+                    action(mut v, "open", tr(es, "Open", "Abrir"), t, true, .OpenBrowser)
+                }
+            }
+            v.row("content", ui.Box { gap: 24.0 }) { mut v =>
+                v.col("left", ui.Box { w: .Fixed(episodes_width), gap: 12.0 }) { mut v =>
+                    if !s.detail.selection.seasons.is_empty() {
+                        episodes(s, mut v, t, episodes_width)
+                    } else {
+                        heading(mut v, "title", shortened(info.item.name, 150), t, t.font_lg)
+                        if info.item.description is .Some(plot) && plot.len() > 280 { paragraph(mut v, "plot", shortened(plot, 4096), t.muted, t.font_md) }
+                    }
+                    if !info.directors.is_empty() {
+                        let directors = shortened(std.text.join(info.directors, ", "), 280)
+                        paragraph(mut v, "director", tr(es, "Directed by  ·  $directors", "Dirección  ·  $directors"), t.muted, t.font_sm)
+                    }
+                    if !info.cast.is_empty() {
+                        let cast = shortened(std.text.join(info.cast, ", "), 370)
+                        paragraph(mut v, "cast", tr(es, "Cast  ·  $cast", "Reparto  ·  $cast"), t.muted, t.font_sm)
+                    }
+                }
+                v.col("right", ui.Box { gap: 12.0 }) { mut v => play_options(s, mut v, t, info) }
+            }
+        }
+    }
+}

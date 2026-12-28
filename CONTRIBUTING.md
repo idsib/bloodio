@@ -1,6 +1,6 @@
 # Contributing
 
-Start with an issue describing the observable behavior, affected macOS version
+Start with an issue describing the observable behavior, operating system version
 and CPU. Remove keys, configured URLs and viewing history from examples.
 Use [private reporting](SECURITY.md) for security issues.
 
@@ -13,7 +13,7 @@ Use [private reporting](SECURITY.md) for security issues.
 | `fix/*` | Regression and its test. |
 | `perf/*` | Measurement or optimization with reproducible evidence. |
 | `docs/*` | Documentation and editorial work. |
-| `release/*` | Prepare a version from `main`, validate both installers and merge to `main`. |
+| `release/*` | Prepare a version from `main`, validate the native packages and merge to `main`. |
 
 Target `main` or the active release branch. Delete a short-lived branch
 only after confirming its commits reached `main`.
@@ -31,39 +31,33 @@ Do not submit media, private addon configuration or personal information.
 
 ## Local checks
 
-On macOS 15+ install Xcode Command Line Tools and follow
-[the compiler guide](docs/adr/001-blood.md). Run `blood pkg fetch` in `Core/`
-to verify the locked packages before your first `blood test`. Run `bash scripts/test.sh`
-for Blood checks, release-mode tests, a generated C header, and native
-Swift integration tests against offline URL fixtures. `bash scripts/test.sh --live`
-also sends fixed public queries to Cinemeta, Anime Kitsu, OpenSubtitles and Stremio's
-static example addon. It checks live movie and series pages, metadata,
-poster images, search, pagination, retry and native rendering. It retrieves
-stream descriptors and parses a public Big Buck Bunny subtitle without playing remote media. The offline suite
-generates a short silent H.264 clip, checks playback and exercises AppKit
-with synthetic provider responses and isolated preferences. It also serves
-generated HLS fragments and WebVTT on loopback, switches two silent AAC
-tracks and verifies sidecars after seeking. Add `--fullscreen` for actual
-full-screen transitions and `--mpv` to decode a generated clip in the
-detected mpv installation. Run in a
-logged-in macOS session. `bash scripts/test.sh --screenshots` also captures
-the fresh welcome window and Player settings in `.build/`. With `--live --screenshots`
-the test also captures `.build/movie.png` and `.build/series.png` locally.
-Keep provider artwork out of commits.
+Follow [the compiler guide](docs/adr/001-blood.md) for your platform.
+Use Bash from the repository root, including Git Bash on Windows.
 
-After building the tests, `bash scripts/benchmark.sh` writes resource
-samples as JSON lines. It contacts Cinemeta. See the
-[benchmark notes](Benchmarks/README.md) for what the samples cover.
+```sh
+bash scripts/core.sh
+bash scripts/test.sh --player-check
+```
 
-Run `bash scripts/app.sh` for an optimized application. After the tests
-pass, `bash scripts/app.sh --tested-core` can reuse the tested library and
-its generated header from the same checkout. The app is in
-`.build/$(uname -m)/Bloodio.app`. The build verifies the bundle signature,
-both Mach-O architectures against the host, artwork and launch.
+The first command verifies both package locks and builds the artwork and
+optimized app in `.build/desktop`. The second also checks and lints Blood,
+runs release-mode tests and captures native Home, profile and player
+screens in `.build/`. Use a desktop session with the platform renderer
+available. On macOS, a separate fixture checks migration in a temporary home.
 
-Use `xcrun swift-format format --in-place --recursive Sources Tests Benchmarks`
-for Swift. See [branding](docs/branding.md) for export and artwork checks.
+- `--player-check` requires mpv. It uses a generated silent WAV and SRT
+  to verify IPC, pause, seek, subtitle loading and end-of-file handling.
+- `--vault-check` writes, reads, changes and deletes an isolated test
+  credential in the operating system's credential store.
+- `--live` contacts Cinemeta, Anime Kitsu, OpenSubtitles and a fixed public
+  GitHub fixture for browsing, search, pagination, metadata and byte ranges.
 
-Run `bash scripts/package.sh` for the tests, app, verified DMG and standalone ZIP
-in `dist/`. Add `--live` for release validation. See [releasing](docs/releasing.md)
-for signing and validation.
+For focused work, run `blood test -k 'test name'` in `Core/` with the
+matching compiler and native environment. Keep provider art, user profiles
+and credentials out of commits. Use `--snapshot FILE profiles` on the built
+executable for the synthetic avatar picker. See [branding](docs/branding.md).
+
+`bash scripts/package.sh --player-check --live` runs checks and creates
+the native installer and archive in `dist/`. See [releasing](docs/releasing.md)
+for platform verification and signing. The [benchmarks](Benchmarks/README.md)
+are historical measurements from earlier Mac releases.

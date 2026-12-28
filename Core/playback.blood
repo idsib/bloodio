@@ -1,5 +1,49 @@
 namespace bloodio
 
+priv struct PlayRequest {
+    source: Source,
+    card: Option<Card> = .None,
+    video: str = "",
+    original: str = "",
+    local: bool = false,
+    path: str = "",
+    label: str = "",
+    start: u64 = 0,
+}
+
+priv fn choose_source(mut s: App, index: u64, trailer: bool) {
+    let .Some(info) = s.detail.details else { return }
+    let sources = if trailer { info.trailers } else { s.detail.sources }
+    if index >= sources.len() { return }
+    let item = sources[index]
+    if direct(item) is .Some(link) {
+        let name = if trailer { tr(s.p.es, "Trailer", "Tráiler") } else { info.item.name.clone() }
+        let label = name.clone()
+        let sel = s.detail.selection
+        if !trailer && sel.season < sel.seasons.len() && sel.episode < sel.seasons[sel.season].episodes.len() {
+            let ep = sel.seasons[sel.season].episodes[sel.episode]
+            if ep.episode.is_some() || !ep.title.is_empty() {
+                label = "${shortened(name, 90)} · ${episode_name(ep, s.p.es)}"
+            }
+        }
+        let start = if trailer { 0 } else { resume_position(s.p.profiles[s.p.selected], info.item, s.detail.video) }
+        s.pending = .Some(PlayRequest {
+            source: item.clone(), card: if trailer { .None } else { .Some(info.item.clone()) },
+            video: if trailer { "" } else { s.detail.video.clone() }, original: original_language(info.language, info.country),
+            path: link, start, label,
+        })
+    } else if external(item) is .Some(url) {
+        s.confirm = move url
+    }
+}
+
+priv fn local_request(move path: str) -> PlayRequest {
+    let cut = std.num.max(std.text.rfind(path, "/") ?? 0, std.text.rfind(path, "\\") ?? 0)
+    let start = if cut > 0 && (path.byte(cut) == '/' || path.byte(cut) == '\\') { cut + 1 } else { 0u64 }
+    let label = shortened(path[start..path.len()].clone(), 90)
+    PlayRequest { source: Source { name: .Some(label.clone()) }, local: true, path: path, label: label }
+}
+
 @derive(std.Json)
 priv struct Source {
     name: Option<str> = .None,
@@ -59,25 +103,17 @@ priv fn sources(rows: std.json.Cursor) -> Vec<Source> fails { std.json.Bad } {
     move result
 }
 
-priv fn listings(data: [u8]) -> str fails { std.json.Bad } {
+priv fn sources_from_reply(data: [u8]) -> Vec<Source> fails { std.json.Bad } {
+    if data.len() > 6291456 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { return "" }
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
     let items = sources(root.field("streams")?)?
-    if !docs.at_end() { return "" }
-    std.json.encode(items)
-}
-
-@export("bloodio_streams")
-pub fn streams(data: [u8], mut out: [u8]) -> u64 {
-    if data.len() > 6291456 { return 0 }
-    let result = listings(data) ?? ""
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
+    if !docs.at_end() { fail invalid() }
+    move items
 }
 
 /// One URL on stdin keeps media addresses out of the process list.
-@export("bloodio_playlist")
-pub fn playlist(data: [u8], local: bool, mut out: [u8]) -> u64 {
+priv fn playlist(data: [u8], local: bool, mut out: [u8]) -> u64 {
     if data.is_empty() || data.len() > 16384 { return 0 }
     let url = std.text.from_utf8_slice(data) ?? ""
     if local {
@@ -93,8 +129,7 @@ pub fn playlist(data: [u8], local: bool, mut out: [u8]) -> u64 {
 }
 
 /// Relative jumps stay within the seekable range, including a sliding HLS window.
-@export("bloodio_seek")
-pub fn seek(current: i64, delta: i64, start: i64, end: i64) -> i64 {
+priv fn seek(current: i64, delta: i64, start: i64, end: i64) -> i64 {
     if end <= start { return current }
     let target = current.checked_add(delta) ?? if delta < 0 { start } else { end }
     std.num.clamp(target, start, end)
@@ -102,11 +137,11 @@ pub fn seek(current: i64, delta: i64, start: i64, end: i64) -> i64 {
 
 test "direct, proxy-only and external sources stay separate" {
     let data = r#"{"streams":[null,{"url":"https://video.example.org/item.m3u8","subtitles":[]},{"url":"https://video.example.org/private","behaviorHints":{"proxyHeaders":{"request":{}}}},{"ytId":"abcdefgh_1-"},{"ytId":"abc&efgh_1-"},{"infoHash":"unsupported"}]}"#
-    let list = std.json.decode<Vec<Source>>(listings(data)?)?
+    let list = sources_from_reply(data)?
     assert list.len() == 5 && list[0].url.is_some() && list[1].url.is_none()
     assert list[2].external == .Some("https://www.youtube.com/watch?v=abcdefgh_1-")
     assert list[3].external.is_none() && list[4].url.is_none()
-    assert (listings("{}") ?? "") == ""
+    assert (try sources_from_reply("{}")).is_err()
 }
 
 test "seek bounds and invalid ranges" {

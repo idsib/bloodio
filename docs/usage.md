@@ -1,178 +1,159 @@
 # Using Bloodio
 
-Bloodio uses macOS 15 or later. No account is required. The initial window
-does not contact an addon until you choose one. You can play a file or
-direct stream without installing anything.
+## Installation
 
-## Choose a source
+Download the [package for your platform](../README.md#download-bloodio-030)
+and compare its hash with `SHA256SUMS` from the same release. Use
+`shasum -a 256 FILE` on macOS, `Get-FileHash FILE -Algorithm SHA256` in
+PowerShell or `sha256sum FILE` on Linux.
 
-**Browse Cinemeta** installs the Cinemeta catalog and metadata provider.
-In **Addons** (⌘4), install OpenSubtitles for subtitle discovery or Anime
-Kitsu for anime catalogs. To install a custom provider, choose **Add addon**
-and paste its complete manifest link. Use
-`https://example.org/manifest.json` as a format example. A `stremio://`
-link uses the same path over HTTPS. Configure providers that need accounts
-on their own websites before installing them. **Configure** accepts a new
-manifest link from the same host. Bloodio checks it before replacing the
-saved link. **Reload** retries unavailable providers.
+- **macOS 15 or later:** open the DMG or extract the ZIP, then drag
+  Bloodio to Applications. Install [mpv](https://mpv.io/installation/) in
+  Applications. On Apple Silicon you can also use `brew install mpv`.
+  Bloodio also checks your personal
+  Applications folder, MacPorts and `PATH`. Mac builds are ad-hoc signed,
+  without Developer ID or notarization. Gatekeeper may block the download.
+- **Windows x64 (experimental):** run Setup for the current user or extract
+  the entire ZIP. Keep the executable and `bloodio.rgba` together.
+  Install `mpv.exe` under `Program Files\mpv` or add its folder to `PATH`,
+  then restart Bloodio. Use a current Windows installation with Direct3D 12
+  and system curl. SmartScreen may warn about the unsigned installer.
+- **Linux:** the DEB targets Ubuntu 24.04 on Intel/AMD or arm64. Run
+  `sudo apt install ./Bloodio-Linux-x86_64.deb` with the matching filename.
+  Alternatively extract the tarball and run `./Bloodio/Bloodio` with its
+  bundled `libwgpu_native.so` and `bloodio.rgba`. You need glibc 2.39+,
+  X11 or Wayland, a Vulkan driver, the [desktop libraries](../scripts/linux/package.sh),
+  curl, mpv, `xdg-utils`, Zenity or KDialog, and `secret-tool` with an
+  unlocked Secret Service keyring for credentials.
 
-## Home and Library
+**Upgrading from 0.2.0 on a Mac:** quit the old app before launching
+0.3.0. With no existing 0.3.0 preferences, Bloodio copies compatible
+profiles, bookmarks, watched counts and resume positions. It leaves the
+old preferences and Keychain entries intact. Reinstall addons, reconnect
+Trakt and choose languages and avatars again. Keep your old data until you
+have checked the import. The [previous release](https://github.com/idsib/bloodio/releases/tag/v0.2.0)
+remains available.
 
-**Home** (⌘1) shows in-progress titles, recommendations based on the genres
-in your local library and previews of installed catalogs. Choose **See all**
-to open a catalog in Discover. **Save** on a title adds a bookmark to
-**Library** (⌘3). Click **Saved** to remove the bookmark. Watch history
-keeps previously played titles in the list until cleared.
+## Find something to play
 
-Library supports search, Last Watched, A–Z, Z–A, Most Watched, Watched and
-Not Watched. **Mark watched** and **Watched** let you set or clear that
-status. In the built-in player, reaching 90% counts a play and clears the
-resume position. The latest episode and play count belong to the title.
-Open a partially watched title and choose **Resume** to continue.
+![Home before installing any addons](screenshots/welcome.png)
 
-## Browse and search
+- **Home** offers **Browse Cinemeta** on first use. Later it shows titles
+  in progress and catalog picks based on genres you save or watch.
+- **Discover** lets you choose a catalog and genre, search and load more
+  results. Select a poster for details, credits, trailers and sources.
+  Choose a season and episode to see the relevant sources. Disable
+  **Settings → Content → Search Streams** to wait for **Find streams**.
+- **Library** lists bookmarks and history for the selected profile.
+  Use **+ Library** or **✓ Saved** on the title page to toggle a bookmark.
+  Mark a title watched or unwatched, or filter and sort the library.
+- **Addons** offers Cinemeta, Anime Kitsu and OpenSubtitles. To add
+  another provider, paste its configured HTTPS or `stremio://` link ending
+  in `/manifest.json`. Install only trusted providers. **Retry** reconnects
+  an offline provider. Confirm **Remove** to forget its saved configuration.
 
-1. In **Discover** (⌘2), switch between **Movie**, **Series** and **Anime**.
-   Cinemeta offers **Popular** and **Featured** with genre filters. **New**
-   starts with the first year offered by the provider. **Cinema** filters
-   movies released in the past 120 days. Cinemeta anime uses its Anime
-   series filter. Anime **New** sorts by premiere date. These local filters
-   and extra genre filters on year pages apply to loaded titles; use
-   **Load more** to include additional results.
-2. **Load more** appends the next page. Anime **New** reorders the loaded
-   titles by date and returns to the top. Other catalogs keep your place. If a
-   request fails, the current titles stay visible. Click **Load more** again
-   to retry. **Refresh** starts over at the first page. The grid holds up
-   to 2,000 titles and stops when the provider runs out of new results.
-3. Press ⌘F, enter a title and press Return. Search covers installed
-   searchable catalogs. The result tabs filter by type. **Clear** returns to the
-   selected catalog and filter. “No titles found” means the search returned
-   no matches. A request failure shows an error instead.
-4. Open a title for its poster, synopsis, runtime, genres, IMDb score and
-   credits when available. Choose a season, then an episode to see its
-   release date, summary and available sources. Specials follow numbered
-   seasons. Selecting another episode cancels the previous lookup.
-5. Choose a source and **Play**. A trailer is separate from the title.
-   Bloodio asks before opening an external site. Use **Retry details** or
-   **Retry streams** after a provider failure. Press ⌘[ to return.
-   Cinemeta supplies metadata. Playback requires a compatible source and
-   permission to watch it.
+Catalog and subtitle providers do not guarantee a playable source.
+Bloodio accepts direct HTTPS media and opens external links after confirmation.
+It skips sources that require proxy headers, torrent hashes alone, archives,
+DRM or unsupported transports. For your own media, **Open file** and
+**Open URL** work without an account or addon.
 
-If a first page fails, check your connection and click **Refresh**.
-Bloodio blocks unexpected redirects. Report a repeatable error with the
-provider name and HTTP status if available. Omit private links and searches.
+## Playback and subtitles
 
-The app supports up to 16 installations. If one fails to load, use
-**Addons → Reload** to try again, or **Remove** to forget its configuration.
-Only install providers you trust. They can see your IP address, searches
-and requested identifiers. An installed subtitle provider may also receive
-the filename, size and video hash for the chosen stream.
+![Bloodio playback controls and available tracks](screenshots/playback.png)
 
-## Playback
+mpv opens the video in a separate window. Keep Bloodio open to control
+pause, seek, volume, fullscreen, audio and subtitles. **Stop** or navigating
+to another section ends playback. Bloodio saves catalog progress periodically
+and when you stop. Resume applies to the matching video. A play counts
+once at 90% completion. Direct URLs and local files stay out of the library.
 
-Use ⌘O to open a local file or ⌘L to paste a direct HTTPS media link.
-AVKit provides floating controls, a scrubber and picture in picture.
-With the video focused, press Space to play or pause and ←/→ to move
-ten seconds by default within the available range. Change the interval in
-**Settings → Shortcuts**. Use ⌃⌘F for full screen.
-For live HLS the server determines how far back you can seek.
-Available containers, codecs, hardware acceleration and HDR depend on
-macOS and the Mac's hardware. H.264 MP4 is a useful starting point.
-An HTTPS HLS playlist also needs compatible tracks and accessible segments.
+Under **Settings → Player**, use the **Subtitles**, **Audio** and **Control**
+sections to set preferred and secondary languages, subtitle size, volume,
+initial fullscreen, seek interval, buffer and adaptive bitrate.
 
-Direct playback skips streams that require custom proxy headers. External
-HTTPS destinations open in your browser only after confirmation. Torrent,
-IPFS, archive, legacy JSON-RPC, DRM and insecure HTTP transports are outside
-this release. When a provider has no compatible source, try another
-provider or open a supported file.
+![Player settings](screenshots/player-settings.png)
 
-### Automatic audio and subtitles
+1. **Device language** follows the operating system. **Original language**
+   uses title metadata, then country and the device language. **Default**
+   keeps mpv's audio choice unless a secondary language matches.
+2. **None** and **Forced** skip automatic full captions. With **Use Forced
+   Subtitles** on, matching audio uses a forced track for translated phrases
+   or signs. With no regular subtitle language, the audio must match a
+   preferred audio language. Disable forced matching for full captions in
+   the same language as the audio.
+3. **Find Subtitles** asks compatible addons concurrently for catalog
+   streams. They can receive the video ID, filename, size and movie hash.
+   To obtain a missing hash, Bloodio can read the first and last 64 KiB of
+   a range-capable HTTPS source. Turning discovery off skips these requests.
+   Embedded tracks and subtitles included with a stream remain available.
+4. A matching embedded track takes priority. Fallback languages wait for
+   provider results. Bloodio distinguishes regional variants and tries up
+   to three automatic downloads. **Show Only Preferred Languages** keeps
+   the selected track and tracks with unknown languages visible.
+5. Choose an audio or subtitle track in Bloodio to override the automatic
+   selection. **Off** disables subtitles. With history enabled, choices are
+   remembered by profile and title. Remote choices require the same video
+   and a matching current provider result. **Open subtitle file** accepts
+   UTF-8 SRT, WebVTT and standard ASS/SSA dialogue up to 2 MiB. Formatting,
+   drawings and embedded fonts are discarded. Local paths are never saved.
 
-1. In **Settings → Player**, choose **Preferred Audio Language**. The
-   default follows the Mac's language. **Original language** uses title
-   metadata, then country information, then the device language. **Default
-   (media file)** keeps the player's choice unless a secondary language matches.
-2. Set **Preferred Language** for subtitles and optionally a fallback.
-   **None** (the default) and **Forced** skip regular automatic captions.
-   With **Use Forced Subtitles** on, matching audio uses a forced track for
-   translated phrases or signs when available. With no regular language
-   selected, this applies when the audio matches a preferred audio language.
-   Turn this switch off to request full captions in the same language as
-   the audio. If the player reports no audio track, forced matching waits
-   for one; manual choices remain available.
-3. **Find subtitles** asks compatible installed addons in parallel for
-   catalog streams. Where the source supports byte ranges, Bloodio can read
-   the first and last 64 KiB to compute a missing movie hash. A rejected
-   range falls back to the available hints. Turn discovery off to skip
-   provider requests and matching reads. Embedded tracks and subtitles
-   supplied with the stream remain available. Direct files and pasted URLs
-   never trigger a catalog lookup.
-4. Open the player's subtitles menu to see languages, track counts and
-   sources. **Show Only Preferred Languages** also keeps the current
-   selection and tracks with unknown languages visible. A preferred
-   embedded track wins; a fallback language waits for provider results.
-   A provider failure leaves the video playing. Try another track or file
-   if captions are absent or mistimed.
-5. Use **Audio**, select a subtitle track, or choose **Subtitles off** to
-   override automatic selection. Choices are remembered per profile and
-   catalog title. External provider choices apply to the same episode;
-   a previous episode's subtitle URL is never applied to a different one.
-   Clearing watch history removes remembered track choices.
+## Settings
 
-**Open subtitle file…** accepts UTF-8 `.srt`, `.vtt`, `.ass` and `.ssa`
-files up to 2 MiB. File paths are never saved. ASS/SSA support covers
-standard timed dialogue rendered as plain text. Rich styles, drawings,
-fonts, archives and sidecar overlays in picture in picture are unsupported.
+- **Interface → UI Language** switches between English and Spanish.
+  **Theme** changes appearance. **Content** controls the board, stream
+  searches, recommendations and history. **Clear history** keeps bookmarks
+  and removes resume positions and remembered tracks.
+- **Integrations → Trakt:** enter a client ID from your registered Trakt app,
+  choose **Connect**, open the activation page and approve the device code.
+  Import up to 100 movies and 100 shows with IMDb IDs. Importing again
+  skips existing bookmarks. Bloodio does not send viewing history to Trakt.
+  **Disconnect** deletes local credentials. Revoke access on Trakt separately.
+- **Device → Playback → Playback** controls surround sound, hardware decoding,
+  pausing when the mpv window is minimized and **Custom MPV Config**.
+  Enter display options such as `deband=yes; scale=lanczos` and save.
+  Only [approved presentation options](../Core/settings.blood) are accepted.
+  **Desktop App** controls **Quit on Close** and **Escape Key Exits Fullscreen**.
+  With Quit on Close off, a small window lets you reopen Bloodio or quit.
+- **Device → Streaming** checks a compatible server you operate. HTTPS is
+  required outside loopback. Review the server address before checking.
+  **Server Options** can change the HTTPS endpoint, cache size, caching
+  drive, torrent profile and transcode profile on that server. These changes
+  affect its other clients. Bloodio does not ship a streaming server.
+- **Account → Manage Profiles:** create up to eight profiles with up to 1,000
+  library records per profile. Profiles share addons and device settings.
+  Deleting a profile removes its local library and Trakt credentials.
+- **Help → Updates → Check now** contacts GitHub for the latest stable
+  release. Download verifies the exact asset size and SHA-256 supplied by
+  GitHub. **Show download** reveals the local file for manual installation.
+  Use the release page for a Windows installer or Linux DEB.
 
-### Optional mpv
+## Shortcuts
 
-The built-in player is the default. Choose **Player…** or **Bloodio →
-Default Player…**, select **mpv**, then **Save**. Bloodio checks for the
-registered `io.mpv` application, `mpv.app` in Applications or your own
-Applications folder, and the standard Homebrew and MacPorts locations.
-Reopen the dialog after installing mpv. Bloodio does not bundle it.
+Use Command on macOS and Ctrl on Windows and Linux. The shortcuts also
+appear under **Help → Shortcuts**.
 
-The preference applies to files, direct streams and compatible addon
-sources. The external process receives the selected address, including any
-access parameters, over a private pipe. Only select a trusted installation.
-mpv manages its own tracks, controls, media requests and redirects. Bloodio
-can pass a saved position to mpv. Watch progress, subtitle discovery and
-the sidecar overlay use the built-in player. If mpv
-is missing or reports a playback error, you can retry in Bloodio.
+| Keys | Action |
+| --- | --- |
+| Command/Ctrl + 1 through 6 | Home, Discover, Library, Addons, Settings, Manage Profiles |
+| Command/Ctrl + O or L | Open a file or URL outside playback |
+| Command/Ctrl + comma | Settings |
+| Space, Left/Right, F | Pause or resume, seek, toggle fullscreen during playback |
+| Escape | Back, exit fullscreen when enabled, or stop playback |
+| Command/Ctrl + Q | Quit |
 
-## Settings and local data
+## Your data
 
-Use **Settings** (⌘5 or ⌘,) to change the startup page, light or dark
-appearance, poster density, recommendations, playback behavior, seek
-interval and subtitle size. **Streaming** sets the preferred forward
-buffer and adaptive bitrate for the next stream. AVFoundation can adjust
-both. **Updates → Check now** contacts GitHub for the latest stable version.
+`preferences.json` holds settings, addon names and identifiers, the server
+address, profile names, titles, video IDs, history and track preferences.
+The `Updates` folder sits beside it.
 
-**Account → Manage Profiles** switches between up to eight local profiles.
-Each holds up to 1,000 library titles, its own watch history and its own
-Trakt connection. **Content → Clear history** keeps bookmarks. Deleting a
-profile removes its library and local credentials. Addons and app-wide
-preferences are shared. Profiles do not restrict access on a shared Mac.
+| Platform | Default folder | Custom manifest links and Trakt credentials |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/Bloodio` | Keychain |
+| Windows | `%APPDATA%\Bloodio` | Credential Manager |
+| Linux | `$XDG_CONFIG_HOME/Bloodio` or `~/.config/Bloodio` | Secret Service |
 
-**Integrations → Trakt** requires a client ID from an app you register with
-Trakt. Enter the ID, select **Connect**, open Trakt's activation page and
-approve the device code. **Import** adds up to 100 recent movies and 100
-shows with IMDb IDs to your library. Importing again skips existing
-bookmarks. Bloodio does not send viewing history to Trakt. **Disconnect**
-removes the local credentials. Revoke authorization on Trakt separately.
-
-Local preferences hold settings, titles, video IDs, viewing progress, track
-preferences, public presets and addon names and hosts. macOS Keychain holds
-custom manifest links, Trakt credentials and manually selected provider
-subtitle URLs. Removing an addon deletes its manifest link and prevents
-automatic reuse of its saved URL while absent. Ad-hoc builds can trigger
-Keychain prompts after upgrades. Keep a separate copy of the provider's
-setup instructions.
-
-Bloodio maintains an in-memory poster cache. It sends no player events or
-library updates to addons. Cinemeta can redirect public catalog pages to
-`cinemeta-catalogs.strem.io` and small posters to `live.metahub.space`.
-These hosts can see your IP address and the requested page or poster.
-macOS, the browser, providers and media hosts
-have their own network and history policies. Never share configured links
-or media addresses in screenshots or diagnostics.
+Profiles share the same operating system account. Keep preferences, device
+codes, configured links, screenshots of your library and media addresses
+private. See [Security](../SECURITY.md) for what providers can observe.

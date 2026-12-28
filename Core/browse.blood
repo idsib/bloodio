@@ -1,0 +1,411 @@
+namespace bloodio
+
+priv struct Addon {
+    key: str,
+    url: str,
+    data: str,
+    info: Manifest,
+}
+
+@derive(std.Json)
+priv struct Query {
+    resource: str,
+    @std.Json(rename: "type") kind: str,
+    id: str,
+    search: str = "",
+    genre: str = "",
+    skip: str = "",
+    @std.Json(rename: "videoHash") hash: str = "",
+    @std.Json(rename: "videoSize") size: str = "",
+    filename: str = "",
+}
+
+priv struct Feed {
+    key: str,
+    name: str,
+    kind: str,
+    id: str,
+    genres: Vec<str>,
+    paged: bool,
+    required: bool,
+    anime: bool = false,
+}
+
+priv struct Browse {
+    feeds: Vec<Feed> = [],
+    feed: u64 = 0,
+    genre: str = "",
+    search: str = "",
+    query: str = "",
+    titles: Vec<Card> = [],
+    next: Option<u64> = .None,
+    loading: u64 = 0,
+    failed: bool = false,
+    generation: u64 = 0,
+}
+
+priv struct Inspector {
+    details: Option<Details> = .None,
+    selection: Selection = Selection {},
+    metadata: bool = false,
+    failed: bool = false,
+    remaining: Vec<Work> = [],
+    generation: u64 = 0,
+    sources: Vec<Source> = [],
+    loading: u64 = 0,
+    searched: bool = false,
+    failures: u64 = 0,
+    season_page: u64 = 0,
+    episode_page: u64 = 0,
+    source_page: u64 = 0,
+    video: str = "",
+}
+
+priv fn add_feeds(mut b: Browse, addon: Addon) {
+    for cat in addon.info.catalogs {
+        if !cat.browsable || cat.kind.is_empty() || cat.id.is_empty() { continue }
+        let feed = Feed {
+            key: addon.key.clone(), kind: cat.kind.clone(), name: cat.name.clone() ?? cat.id.clone(), id: cat.id.clone(),
+            genres: cat.genres.clone(), paged: cat.paged, required: cat.genre_required,
+        }
+        b.feeds.push(feed.clone())
+        if addon.key == CINEMETA && cat.kind == "series" && (cat.id == "top" || cat.id == "imdbRating") {
+            feed.kind = "anime"
+            feed.anime = true
+            feed.genres = []
+            b.feeds.push(move feed)
+        }
+        if b.feeds.len() >= 500 { break }
+    }
+}
+
+priv fn install(mut s: App, url: str, key: str) {
+    let .Some(link) = manifest_url(url) else {
+        s.notice = tr(s.p.es, "Use a public HTTPS manifest address.", "Usa un manifiesto con dirección HTTPS pública.")
+        return
+    }
+    for addon in s.addons {
+        if addon.url == link {
+            s.notice = tr(s.p.es, "Already installed.", "Ya está instalado.")
+            return
+        }
+    }
+    if s.installing.contains(link) { return }
+    if s.installing.len() + s.addons.len() >= 32 {
+        s.notice = tr(s.p.es, "You can install up to 32 addons.", "Puedes instalar hasta 32 complementos.")
+        return
+    }
+    s.installing.push(link.clone())
+    s.queue.push(Work { job: .Install, request: Request { url: move link, limit: 524288 }, key: key.clone() })
+}
+
+priv fn restore_addons(mut s: App) needs { std.sys.Process, Vault } {
+    for i in 0..s.p.installed.len() { restore_addon(mut s, i) }
+}
+
+priv fn restore_addon(mut s: App, i: u64) needs { std.sys.Process, Vault } {
+    if i >= s.p.installed.len() { return }
+    let key = s.p.installed[i].key.clone()
+    let url = if preset(key) { key.clone() } else { secret(.Read, ADDON_SERVICE, key) ?? "" }
+    if url.is_empty() {
+        s.notice = tr(s.p.es, "An addon could not be unlocked.", "No se pudo desbloquear un complemento.")
+        return
+    }
+    s.notice = ""
+    install(mut s, url, key)
+}
+
+priv fn installed(mut s: App, work: Work, move info: Manifest, move data: str)
+    needs { std.sys.Random, std.sys.Process, Vault } {
+    let key = work.key.clone()
+    if !key.is_empty() {
+        let present = false
+        for record in s.p.installed {
+            if record.key == key && (record.id.is_empty() || record.id == info.id) { present = true }
+        }
+        if !present { return }
+    } else {
+        if s.p.installed.len() >= 32 { return }
+        for record in s.p.installed {
+            if record.id == info.id {
+                s.notice = tr(s.p.es, "Remove the previous installation first.", "Elimina primero la instalación anterior.")
+                return
+            }
+        }
+        if preset(work.request.url) {
+            key = work.request.url.clone()
+        } else {
+            let .Ok(uuid) = try std.Uuid.v4() else { return }
+            key = uuid.text()
+            if secret(.Write, ADDON_SERVICE, key, work.request.url).is_none() {
+                s.notice = tr(s.p.es, "Unlock your system credential store to install this addon.", "Desbloquea el almacén de credenciales para instalar el complemento.")
+                return
+            }
+        }
+        s.p.installed.push(Installation { key: key.clone(), name: info.name.clone(), id: info.id.clone() })
+        s.dirty = true
+        s.notice = tr(s.p.es, "Addon installed.", "Complemento instalado.")
+    }
+    let addon = Addon { key: move key, url: work.request.url.clone(), data: move data, info: move info }
+    add_feeds(mut s.browse, addon)
+    s.addons.push(move addon)
+    if s.browse.loading == 0 && s.browse.titles.is_empty() && !s.browse.feeds.is_empty() && (s.p.board || s.section == 1) {
+        browse(mut s, false)
+    }
+}
+
+priv fn uninstall(mut s: App, index: u64) needs { std.sys.Process, Vault } {
+    if index >= s.p.installed.len() { return }
+    let key = s.p.installed[index].key.clone()
+    if !preset(key) && secret(.Erase, ADDON_SERVICE, key).is_none() {
+        s.notice = tr(s.p.es, "Could not remove the saved address.", "No se pudo eliminar la dirección guardada.")
+        return
+    }
+    if (try s.p.installed.remove(index)).is_err() { return }
+    s.dirty = true
+    s.addons.retain { addon => addon.key != key }
+    s.browse = Browse { generation: s.browse.generation + 1 }
+    for addon in s.addons { add_feeds(mut s.browse, addon) }
+    leave_title(mut s)
+    if s.p.board && !s.browse.feeds.is_empty() { browse(mut s, false) }
+    refresh_cards(mut s)
+}
+
+priv fn enqueue_catalog(mut s: App, key: str, query: Query, offset: u64) {
+    for addon in s.addons {
+        if addon.key != key { continue }
+        let .Some(url) = endpoint(addon.url, addon.data, std.json.encode(query)) else { return }
+        s.queue.push(Work { job: .Catalog, request: Request { url: move url }, key: key.clone(), generation: s.browse.generation, offset })
+        s.browse.loading += 1
+        return
+    }
+}
+
+priv fn browse(mut s: App, more: bool) {
+    if more && (s.browse.loading != 0 || s.browse.next.is_none()) { return }
+    s.browse.generation += 1
+    s.queue.retain { w => w.job != .Catalog }
+    s.browse.loading = 0
+    s.browse.failed = false
+    s.menu = ""
+    if !more {
+        s.browse.titles.clear()
+        s.browse.next = .None
+        s.grid_page = 0
+        refresh_cards(mut s)
+    }
+    if s.browse.query.is_empty() {
+        if s.browse.feed >= s.browse.feeds.len() { return }
+        let feed = s.browse.feeds[s.browse.feed].clone()
+        if feed.required && s.browse.genre.is_empty() && !feed.genres.is_empty() { s.browse.genre = feed.genres[0].clone() }
+        let skip = s.browse.next ?? 0
+        let q = Query {
+            resource: "catalog", kind: if feed.anime { "series" } else { feed.kind.clone() }, id: feed.id.clone(),
+            genre: if feed.anime { "Anime" } else { s.browse.genre.clone() }, skip: if skip == 0 { "" } else { "$skip" },
+        }
+        enqueue_catalog(mut s, feed.key, q, skip)
+    } else {
+        for i in 0..s.addons.len() {
+            let key = s.addons[i].key.clone()
+            for j in 0..s.addons[i].info.catalogs.len() {
+                if s.browse.loading >= 24 { break }
+                let cat = s.addons[i].info.catalogs[j]
+                if !cat.searchable { continue }
+                let q = Query { resource: "catalog", kind: cat.kind.clone(), id: cat.id.clone(), search: s.browse.query.clone() }
+                enqueue_catalog(mut s, key, q, 0)
+            }
+        }
+    }
+    if s.browse.loading == 0 { s.notice = tr(s.p.es, "No compatible catalog.", "No hay catálogos compatibles.") }
+}
+
+priv fn merge_titles(mut s: App, move result: Page) {
+    let before = s.browse.titles.len()
+    let seen = std.BTreeSet.new<str>()
+    for c in s.browse.titles { let _ = seen.insert("${c.kind.len()}:${c.kind}${c.id}") }
+    for c in move result.items {
+        if s.browse.titles.len() >= 1000 { break }
+        if seen.insert("${c.kind.len()}:${c.kind}${c.id}") { s.browse.titles.push(move c) }
+    }
+    let count = s.browse.titles.len()
+    let b = s.browse
+    if b.query.is_empty() && b.feed < b.feeds.len() && b.feeds[b.feed].paged && count > before && count < 1000 {
+        s.browse.next = result.next_skip
+    } else { s.browse.next = .None }
+    refresh_cards(mut s)
+}
+
+priv const GRID: u64 = 18
+priv const EPISODES: u64 = 8
+priv const SEASONS: u64 = 6
+
+priv fn refresh_cards(mut s: App) {
+    let profile = s.p.profiles[s.p.selected]
+    if s.section == 2 {
+        s.cards = library_cards(profile, profile.order, s.library_query, [])
+    } else if s.section == 0 {
+        s.cards = library_cards(profile, "continue", "", [])
+        s.continuing = s.cards.len()
+        if s.p.board {
+            let picks = if profile.recommendations { library_cards(profile, "picks", "", s.browse.titles) } else { s.browse.titles.clone() }
+            for c in move picks {
+                if s.cards.len() >= s.continuing + 18 { break }
+                s.cards.push(move c)
+            }
+        }
+    } else if s.section == 1 { s.cards = s.browse.titles.clone() }
+    else { s.cards.clear() }
+    if s.grid_page * GRID >= s.cards.len() { s.grid_page = 0 }
+    s.refresh_art = true
+}
+
+priv fn leave_title(mut s: App) {
+    s.detail = Inspector { generation: s.detail.generation + 1 }
+    s.confirm = ""
+    s.queue.retain { w => w.job != .Metadata && w.job != .Streams && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
+    s.menu = ""
+    s.refresh_art = true
+}
+
+priv fn open_title(mut s: App, card: Card) {
+    leave_title(mut s)
+    s.notice = ""
+    s.detail.details = .Some(Details { item: card.clone(), cast: [], directors: [], trailers: [], language: "", country: "" })
+    let q = std.json.encode(Query { resource: "meta", kind: card.kind.clone(), id: card.id.clone() })
+    for addon in s.addons {
+        if endpoint(addon.url, addon.data, q) is .Some(url) {
+            let work = Work { job: .Metadata, generation: s.detail.generation, request: Request { url: move url } }
+            if s.browse.feed < s.browse.feeds.len() && addon.key == s.browse.feeds[s.browse.feed].key {
+                if (try s.detail.remaining.insert(0, move work)).is_err() { continue }
+            } else { s.detail.remaining.push(move work) }
+        }
+    }
+    next_meta(mut s, false)
+}
+
+priv fn next_meta(mut s: App, failed: bool) {
+    if !s.detail.remaining.is_empty() {
+        let .Ok(next) = try s.detail.remaining.remove(0) else { return }
+        s.detail.metadata = true
+        s.queue.push(move next)
+        return
+    }
+    s.detail.failed = failed
+    if failed { s.notice = tr(s.p.es, "Could not refresh details. Showing the catalog entry.", "No se pudieron actualizar los detalles. Se muestra la ficha del catálogo.") }
+    prepare_video(mut s)
+}
+
+priv fn prepare_video(mut s: App) {
+    s.detail.metadata = false
+    s.detail.remaining.clear()
+    let .Some(details) = s.detail.details else { return }
+    let item = details.item
+    let preferred = ""
+    if item.hints is .Some(hints) { preferred = hints.default_id.clone() ?? "" }
+    let profile = s.p.profiles[s.p.selected]
+    if profile.resume && record_index(profile, item) is .Some(i) && profile.records[i].video is .Some(id) { preferred = id.clone() }
+    if item.kind != "tv" && item.videos != "null" {
+        match try selection(item.videos, preferred, s.now) {
+            .Ok(result) => s.detail.selection = move result
+            .Err(_) => s.detail.failed = true
+        }
+    }
+    s.detail.season_page = s.detail.selection.season / SEASONS
+    s.detail.episode_page = s.detail.selection.episode / EPISODES
+    let auto = s.p.search_streams
+    select_video(mut s, auto)
+}
+
+priv fn select_video(mut s: App, search: bool) {
+    let .Some(details) = s.detail.details else { return }
+    if s.detail.metadata { return }
+    s.detail.generation += 1
+    s.confirm = ""
+    s.queue.retain { w => w.job != .Streams }
+    s.detail.sources.clear()
+    s.detail.source_page = 0
+    s.detail.failures = 0
+    s.detail.loading = 0
+    s.detail.searched = search
+    s.refresh_art = true
+    let sel = s.detail.selection
+    if sel.season < sel.seasons.len() && sel.episode < sel.seasons[sel.season].episodes.len() {
+        let video = sel.seasons[sel.season].episodes[sel.episode]
+        s.detail.video = video.id.clone()
+        for src in video.streams {
+            if playable(src) { s.detail.sources.push(src.clone()) }
+        }
+    } else {
+        s.detail.video = details.item.id.clone()
+        if details.item.hints is .Some(hints) && hints.default_id is .Some(id) && !id.is_empty() && id.len() <= 2048 {
+            s.detail.video = id.clone()
+        }
+    }
+    if !search { return }
+    let q = std.json.encode(Query { resource: "stream", kind: details.item.kind.clone(), id: s.detail.video.clone() })
+    for addon in s.addons {
+        if s.detail.loading >= 24 { break }
+        if endpoint(addon.url, addon.data, q) is .Some(url) {
+            s.queue.push(Work { job: .Streams, generation: s.detail.generation, key: addon.info.name.clone(), request: Request { url: move url } })
+            s.detail.loading += 1
+        }
+    }
+}
+
+priv fn receive(mut s: App, move response: Response) needs { std.sys.Random, std.sys.Process, std.sys.Fs, Vault } {
+    let Response { work, payload } = move response
+    match work.job {
+        .Release | .Download => update_result(mut s, move payload)
+        .Server => server_result(mut s, work, move payload)
+        .Trakt => trakt_result(mut s, work, move payload)
+        .Subtitles => player_subtitle_list(mut s, work, move payload)
+        .SubtitleFile => player_subtitle_file(mut s, work, move payload)
+        .FileHash => player_hash_result(mut s, work, move payload)
+        .Install => {
+            s.installing.retain { link => link != work.request.url }
+            if move payload is .Addon { info, data } { installed(mut s, work, move info, move data) }
+            else { s.notice = tr(s.p.es, "Addon unavailable. Check its configuration and retry.", "Complemento no disponible. Revisa la configuración y vuelve a intentarlo.") }
+        }
+        .Catalog => {
+            if work.generation != s.browse.generation || s.browse.loading == 0 { return }
+            s.browse.loading -= 1
+            if move payload is .Titles(result) { merge_titles(mut s, move result) }
+            else { s.browse.failed = true }
+        }
+        .Metadata => {
+            if work.generation != s.detail.generation { return }
+            let .Some(current) = s.detail.details else { return }
+            if move payload is .Title(info) {
+                if info.item.id == current.item.id && info.item.kind == current.item.kind {
+                    if info.item.videos == "null" { info.item.videos = current.item.videos.clone() }
+                    if info.item.hints.is_none() { info.item.hints = current.item.hints.clone() }
+                    if info.item.poster.is_none() { info.item.poster = current.item.poster.clone() }
+                    if info.item.logo.is_none() { info.item.logo = current.item.logo.clone() }
+                    if info.item.background.is_none() { info.item.background = current.item.background.clone() }
+                    s.detail.details = .Some(move info)
+                    prepare_video(mut s)
+                    return
+                }
+            }
+            next_meta(mut s, true)
+        }
+        .Streams => {
+            if work.generation != s.detail.generation || s.detail.loading == 0 { return }
+            s.detail.loading -= 1
+            if move payload is .Streams(items) {
+                for item in move items {
+                    if s.detail.sources.len() >= 500 { break }
+                    if !playable(item) { continue }
+                    if item.name.is_none() { item.name = .Some(work.key.clone()) }
+                    s.detail.sources.push(move item)
+                }
+            } else { s.detail.failures += 1 }
+        }
+        .Image => {
+            s.art.loading.retain { url => url != work.request.url }
+            if move payload is .Image(bitmap) {
+                s.art.ready.push(Decoded { url: work.request.url, bitmap: move bitmap })
+            }
+        }
+    }
+}

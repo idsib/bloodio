@@ -1,0 +1,306 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct DeviceCode {
+    user_code: str,
+    device_code: str,
+    verification_url: str,
+    expires_in: i64,
+    interval: i64,
+}
+
+@derive(std.Json)
+priv struct Grant {
+    access_token: str,
+    refresh_token: str,
+    expires_in: i64,
+}
+
+// Keep the Keychain payload compatible with the 0.2.0 Date reference epoch.
+priv const APPLE_EPOCH: i64 = 978307200
+
+@derive(std.Json)
+priv struct Session {
+    @std.Json(rename: "clientID") client: str,
+    access: str,
+    refresh: str,
+    expires: f64,
+}
+
+priv struct Trakt {
+    client: str = "",
+    code: Option<DeviceCode> = .None,
+    until: i64 = 0,
+    due: i64 = 0,
+    pending: u64 = 0,
+    generation: u64 = 0,
+    titles: Vec<Card> = [],
+    import_list: bool = false,
+    disconnect: bool = false,
+}
+
+priv enum TraktMsg {
+    Client { text: str }
+    Connect
+    Activate
+    Cancel
+    Import
+    Disconnect
+}
+
+priv fn valid_client(id: str) -> bool {
+    id.len() >= 8 && id.len() <= 128 && token_chars(id) && !id.contains(".")
+}
+
+priv fn device_code(bytes: [u8]) -> DeviceCode fails { std.json.Bad } {
+    let code = std.json.decode_bytes<DeviceCode>(bytes)?
+    if (code.verification_url != "https://auth.trakt.tv/activate" && code.verification_url != "https://trakt.tv/activate") ||
+        code.expires_in < 1 || code.expires_in > 1800 || code.interval < 1 || code.interval > 60 ||
+        !token_chars(code.device_code) || code.device_code.len() > 512 || code.user_code.len() < 4 || code.user_code.len() > 24 ||
+        !token_chars(code.user_code) || code.user_code.contains("_") || code.user_code.contains(".") { fail invalid() }
+    move code
+}
+
+priv fn session_from(bytes: [u8], client: str, now: i64) -> Session fails { std.json.Bad } {
+    let grant = std.json.decode_bytes<Grant>(bytes)?
+    if !valid_client(client) || !token_chars(grant.access_token) || !token_chars(grant.refresh_token) ||
+        grant.expires_in < 1 || grant.expires_in > 31536000 { fail invalid() }
+    Session { client: client.clone(), access: grant.access_token, refresh: grant.refresh_token, expires: (now - APPLE_EPOCH + grant.expires_in).to_f64() }
+}
+
+priv fn watchlist(bytes: [u8], shows: bool) -> Vec<Card> fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(bytes)
+    let .Some(list) = docs.next_doc()? else { fail invalid() }
+    if !docs.at_end() { fail invalid() }
+    let rows = list
+    let cards: Vec<Card> = []
+    for _ in 0..100 {
+        let .Some(row) = rows.next_elem()? else { break }
+        let .Ok(title) = try row.field(if shows { "show" } else { "movie" }) else { continue }
+        let .Ok(ids) = try title.field("ids") else { continue }
+        let id = ids.str_or("imdb", "") ?? ""
+        let name = (title.str_or("title", "") ?? "").trim()
+        if !imdb(id) || name.is_empty() || name.len() > 2048 { continue }
+        let year = title.u64_or("year", 0) ?? 0
+        cards.push(Card { kind: if shows { "series" } else { "movie" }, name: move name,
+            poster: .Some("https://images.metahub.space/poster/small/$id/img"), id: move id,
+            release: if year >= 1800 && year < 10000 { .Some("$year") } else { .None } })
+    }
+    move cards
+}
+
+priv fn cancel_trakt(mut s: App) {
+    s.trakt = Trakt { generation: s.trakt.generation + 1 }
+    s.queue.retain { w => w.job != .Trakt }
+}
+
+priv fn auth_request(mut s: App, route: str, fields: str) {
+    let client = s.trakt.client.clone()
+    if !valid_client(client) { return }
+    let body = "{\"client_id\":\"$client\"$fields}"
+    s.queue.push(Work { job: .Trakt, generation: s.trakt.generation, key: route.clone(), request: Request {
+        url: "https://auth.trakt.tv/oauth/$route", policy: .Account, client: move client, body: move body, limit: 32768,
+    } })
+    s.trakt.pending += 1
+}
+
+priv fn trakt_action(mut s: App, move msg: TraktMsg) {
+    match move msg {
+        .Client(text) => if s.trakt.pending == 0 && s.trakt.code.is_none() { s.trakt.client = move text }
+        .Connect => {
+            if s.readonly || s.trakt.pending != 0 || s.trakt.code.is_some() || !s.p.profiles[s.p.selected].account.is_empty() { return }
+            s.trakt.client = s.trakt.client.trim()
+            if !valid_client(s.trakt.client) {
+                s.notice = tr(s.p.es, "Check your Trakt client ID.", "Comprueba el ID de cliente de Trakt.")
+                return
+            }
+            s.notice = ""
+            auth_request(mut s, "device/code", "")
+        }
+        .Activate => if s.trakt.code is .Some(code) && s.now < s.trakt.until { s.browser = code.verification_url.clone() }
+        .Cancel => { cancel_trakt(mut s); s.notice = "" }
+        .Import => if s.trakt.pending == 0 && !s.readonly { s.trakt.import_list = true }
+        .Disconnect => if s.menu == "disconnect" && !s.readonly {
+            cancel_trakt(mut s)
+            s.menu = ""
+            s.trakt.disconnect = true
+        }
+    }
+}
+
+priv fn request_lists(mut s: App, session: Session) {
+    for key in ["movies", "shows"] {
+        s.queue.push(Work { job: .Trakt, generation: s.trakt.generation, key: key.clone(), request: Request {
+            url: "https://api.trakt.tv/sync/watchlist/$key/added/desc?limit=100",
+            policy: .Account, client: session.client.clone(), token: session.access.clone(), limit: 2097152,
+        } })
+    }
+    s.trakt.pending = 2
+}
+
+priv fn trakt_failure(mut s: App) {
+    cancel_trakt(mut s)
+    s.notice = tr(s.p.es, "Trakt could not complete the request. Check the connection and credential store, then retry.", "Trakt no pudo completar la solicitud. Comprueba la conexión y las credenciales e inténtalo de nuevo.")
+    s.redraw = true
+}
+
+priv fn trakt_tick(mut s: App) needs { std.sys.Process, Vault } {
+    if s.trakt.code is .Some(code) {
+        if s.now >= s.trakt.until {
+            cancel_trakt(mut s)
+            s.notice = tr(s.p.es, "The device code expired. Connect again.", "El código ha caducado. Vuelve a conectar.")
+            s.redraw = true
+        } else if s.now >= s.trakt.due && s.trakt.pending == 0 {
+            let fields = ",\"code\":${std.json.encode(code.device_code)}"
+            auth_request(mut s, "device/token", fields)
+        }
+        return
+    }
+    if !s.trakt.import_list && !s.trakt.disconnect { return }
+    let key = s.p.profiles[s.p.selected].account.clone()
+    s.notice = ""
+    s.redraw = true
+    if key.is_empty() || s.readonly { trakt_failure(mut s); return }
+    if s.trakt.disconnect {
+        if secret(.Erase, ACCOUNT_SERVICE, key).is_none() { trakt_failure(mut s); return }
+        cancel_trakt(mut s)
+        s.p.profiles[s.p.selected].account = ""
+        s.dirty = true
+        return
+    }
+    s.trakt.import_list = false
+    let .Some(raw) = secret(.Read, ACCOUNT_SERVICE, key) else { trakt_failure(mut s); return }
+    let .Ok(session) = try std.json.decode<Session>(raw) else { trakt_failure(mut s); return }
+    if !valid_client(session.client) || !token_chars(session.access) || !token_chars(session.refresh) { trakt_failure(mut s); return }
+    if session.expires <= (s.now - APPLE_EPOCH + 60).to_f64() {
+        s.trakt.client = session.client.clone()
+        auth_request(mut s, "token", ",\"refresh_token\":${std.json.encode(session.refresh)},\"grant_type\":\"refresh_token\",\"redirect_uri\":\"urn:ietf:wg:oauth:2.0:oob\"")
+    } else { request_lists(mut s, session) }
+}
+
+priv fn import_titles(mut profile: Profile, titles: Vec<Card>) -> (u64, u64) {
+    let added = 0u64
+    let skipped = 0u64
+    for item in titles {
+        let .Some(i) = record_for(mut profile, item) else { skipped += 1; continue }
+        if !profile.records[i].saved { profile.records[i].saved = true; added += 1 }
+    }
+    (added, skipped)
+}
+
+priv fn trakt_result(mut s: App, work: Work, move payload: Payload) needs { std.sys.Random, std.sys.Process, Vault } {
+    if work.generation != s.trakt.generation || s.trakt.pending == 0 { return }
+    s.trakt.pending -= 1
+    if work.key == "device/token" && payload is .Failed(status) && (status == 400 || status == 429) && s.trakt.code is .Some(code) {
+        let next = code.clone()
+        if status == 429 { next.interval = std.num.min(code.interval + 5, 120) }
+        s.trakt.due = s.now + next.interval
+        s.trakt.code = .Some(move next)
+        return
+    }
+    let .Bytes(data) = move payload else { trakt_failure(mut s); return }
+    match work.key {
+        "device/code" => {
+            let .Ok(code) = try device_code(data.view_of()) else { trakt_failure(mut s); return }
+            s.trakt.until = s.now + code.expires_in
+            s.trakt.due = s.now + code.interval
+            s.trakt.code = .Some(move code)
+        }
+        "device/token" | "token" => {
+            let .Ok(session) = try session_from(data.view_of(), s.trakt.client, s.now) else { trakt_failure(mut s); return }
+            let key = s.p.profiles[s.p.selected].account.clone()
+            if work.key == "device/token" {
+                if s.trakt.code.is_none() || s.now >= s.trakt.until || !key.is_empty() { trakt_failure(mut s); return }
+                let .Ok(uuid) = try std.Uuid.v4() else { trakt_failure(mut s); return }
+                key = uuid.text()
+            }
+            if s.readonly || secret(.Write, ACCOUNT_SERVICE, key, std.json.encode(session)).is_none() { trakt_failure(mut s); return }
+            s.p.profiles[s.p.selected].account = move key
+            s.dirty = true
+            cancel_trakt(mut s)
+            if work.key == "token" { request_lists(mut s, session) }
+            else { s.notice = tr(s.p.es, "Trakt connected.", "Trakt conectado.") }
+        }
+        "movies" | "shows" => {
+            let .Ok(items) = try watchlist(data.view_of(), work.key == "shows") else { trakt_failure(mut s); return }
+            for item in move items { s.trakt.titles.push(move item) }
+            if s.trakt.pending == 0 {
+                let (added, skipped) = import_titles(mut s.p.profiles[s.p.selected], s.trakt.titles)
+                cancel_trakt(mut s)
+                s.dirty = true
+                s.notice = tr(s.p.es, "New bookmarks: $added. Skipped: $skipped.", "Nuevos favoritos: $added. Omitidos: $skipped.")
+                refresh_cards(mut s)
+            }
+        }
+        _ => trakt_failure(mut s)
+    }
+}
+
+priv fn trakt_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let profile = s.p.profiles[s.p.selected]
+    settings_group(mut v, "trakt", t) { mut v =>
+        heading(mut v, "title", "Trakt   ·   ${profile.name}", t, t.font_lg)
+        paragraph(mut v, "privacy", tr(es, "Import up to 100 movies and 100 series from your Trakt watchlist. Watch history stays on this device.", "Importa hasta 100 películas y 100 series de tu lista de Trakt. El historial permanece en este dispositivo."), t.muted, t.font_md)
+        if s.readonly { return }
+        if s.trakt.code is .Some(code) {
+            line(mut v, "hint", tr(es, "Enter this code on Trakt:", "Introduce este código en Trakt:"), t.foreground, t.font_md)
+            heading(mut v, "code", code.user_code, t, t.font_xl)
+            v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "open", tr(es, "Open Trakt", "Abrir Trakt"), t, true, .Trakt(.Activate))
+                action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Trakt(.Cancel))
+            }
+        } else if s.trakt.pending > 0 {
+            line(mut v, "status", tr(es, "Contacting Trakt…", "Conectando con Trakt…"), t.muted, t.font_md)
+            action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Trakt(.Cancel))
+        } else if profile.account.is_empty() {
+            v.row("connect", ui.Box { gap: 8.0 }) { mut v =>
+                v.field("id", tr(es, "Trakt client ID", "ID de cliente de Trakt"), s.trakt.client, field_style(mut v, t)) { move id => .Trakt(.Client(move id)) }
+                v.on_key(.Enter, ui.Mods {}, .Trakt(.Connect))
+                action(mut v, "connect", tr(es, "Connect", "Conectar"), t, true, .Trakt(.Connect))
+            }
+        } else {
+            action(mut v, "import", tr(es, "Import watchlist", "Importar lista"), t, true, .Trakt(.Import))
+            confirm_action(s, mut v, t, "disconnect", tr(es, "Disconnect", "Desconectar"),
+                tr(es, "Remove local credentials? You can revoke access on Trakt.", "¿Eliminar las credenciales locales? Puedes revocar el acceso en Trakt."), .Trakt(.Disconnect))
+        }
+    }
+}
+
+test "Trakt device activation pins the origin and isolates cancelled profile requests" {
+    let data = r#"{"user_code":"ABCD","device_code":"opaque","verification_url":"https://trakt.tv/activate","interval":5,"expires_in":600}"#
+    assert device_code(data)?.interval == 5
+    assert (try device_code(data.replace("trakt.tv", "example.org"))).is_err()
+    assert (try device_code(data.replace(":5,", ":0,"))).is_err()
+    let s = App { now: 1700000000 }
+    trakt_action(mut s, .Client("public-client"))
+    trakt_action(mut s, .Connect)
+    assert s.queue.len() == 1 && s.queue[0].request.policy == .Account
+    let work = s.queue[0].clone()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(data)
+    provide { std.sys.Host, Vault } {
+        trakt_result(mut s, work, .Bytes(move bytes))
+        assert s.trakt.due == s.now + 5
+        s.now += 5
+        trakt_tick(mut s)
+        let token = s.queue[1].clone()
+        trakt_result(mut s, token, .Failed(429))
+        assert s.trakt.due == s.now + 10
+        cancel_trakt(mut s)
+        trakt_result(mut s, token, .Failed(401))
+        assert s.notice.is_empty() && s.trakt.code.is_none() && s.queue.is_empty()
+    }
+    assert !std.json.encode(s.p).contains("opaque")
+}
+
+test "Trakt watchlist imports are bounded, idempotent and preserve local history" {
+    let data = r#"[null,{"show":{"ids":{"imdb":"tt123"},"title":"Show","year":2024}},{"show":{"ids":{"imdb":"bad"},"title":"Invalid"}}]"#
+    let items = watchlist(data, true)?
+    assert items.len() == 1 && items[0].kind == "series" && items[0].release == .Some("2024")
+    let p = Profile {}
+    let _ = progress(mut p, items[0], "tt123:1:1", 10, 100, 1)
+    let (a, _) = import_titles(mut p, items)
+    let (b, _) = import_titles(mut p, items)
+    assert a == 1 && b == 0 && p.records[0].position == 10 && p.records[0].saved
+}

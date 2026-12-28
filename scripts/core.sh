@@ -1,23 +1,42 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-blood=${BLOOD_BIN:-"$root/.build/toolchain/blood"}
+exe=
+case "$(uname -s)" in
+  MINGW*|MSYS*) exe=.exe; compiler=bin/blood.exe ;;
+  Darwin) compiler=blood; export MACOSX_DEPLOYMENT_TARGET=15.0 ;;
+  Linux) compiler=blood; export BLOOD_CC="$root/scripts/linux/clang" ;;
+  *) exit 1 ;;
+esac
+blood=${BLOOD_BIN:-"$root/.build/toolchain/$compiler"}
 if [[ ! -x $blood ]]; then
   echo "Missing Blood compiler. Follow docs/adr/001-blood.md." >&2
   exit 1
 fi
-export BLOOD_TOOLCHAIN_AUTO=0 MACOSX_DEPLOYMENT_TARGET=15.0
-out="$root/.build/$(uname -m)"
+export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CPU=generic
+"$blood" --version | grep -E '^blood 0\.0\.25( |$)'
+out="$root/.build/desktop"
 mkdir -p "$out"
-cd "$root/Core"
-"$blood" pkg fetch
-if [[ ${1:-} == test ]]; then
-  "$blood" check
-  "$blood" lint
-  "$blood" test --release
-fi
-lib="$out/libBloodioCore.dylib"
-"$blood" build bloodio --release --emit cdylib --emit-header "$out/BloodioCore.h" -o "$lib"
-install_name_tool -id @rpath/libBloodioCore.dylib "$lib"
-lipo "$lib" -verify_arch "$(uname -m)"
-codesign --force --sign - "$lib"
+for package in Artwork Core; do
+  cd "$root/$package"
+  "$blood" pkg fetch
+  if [[ ${1:-} == test ]]; then
+    # Scope the generator to its source; unused BloodUI app services need no host privileges.
+    scope=.
+    if [[ $package == Artwork ]]; then scope=main.blood; fi
+    "$blood" check "$scope"
+    "$blood" lint "$scope"
+    "$blood" test --release
+  fi
+  if [[ $package == Artwork ]]; then
+    "$blood" build --release -o "$out/artwork$exe"
+    "$out/artwork$exe" ../assets ../.build/desktop/bloodio.rgba
+  else
+    "$blood" build --release -o "$out/Bloodio$exe"
+    if [[ $(uname -s) == Linux ]]; then
+      cp "$root/.build/toolchain/wgpu/lib/libwgpu_native.so" "$out/"
+      patchelf --set-rpath '$ORIGIN' "$out/Bloodio"
+      env -u LD_LIBRARY_PATH ldd "$out/Bloodio" | grep 'libwgpu_native.so => .*desktop/libwgpu_native.so'
+    fi
+  fi
+done

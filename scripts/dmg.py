@@ -76,7 +76,7 @@ def verify(image):
             for name, pos in positions.items():
                 assert tuple(store[name]["Iloc"]) == pos
         check_call(["bash", "scripts/check-app.sh", volume / "Bloodio.app"], cwd=root)
-    print("Validated Finder layout, volume icon, app, embedded library and launch:", arch)
+    print("Validated Finder layout, volume icon, native app and launch:", arch)
 
 
 def build():

@@ -34,6 +34,13 @@
       remember manual choices and keep subtitle loading separate from playback.
 - [x] Build standalone application archives alongside the installers.
 
+## 0.3.0 · Blood desktop
+
+- [x] Move the application and interface to Blood, using BloodHeroUI and BloodUI.
+- [x] Package both Mac architectures, Linux x86_64 and arm64, and Windows x64.
+- [x] Control mpv over native IPC and preserve progress and manual track choices.
+- [x] Add six fox avatars, Spanish settings, streaming server controls and verified downloads.
+
 ## Streaming and reliability
 
 - [x] Addon installation and removal, catalogs, search, metadata and episodes.
@@ -49,9 +56,8 @@
 - Compiler bootstrap, artwork, addon engine and native app landed through
   PRs #6–#10. The Intel compiler needs its own sealed `std-store`; see the
   [compiler guide](docs/adr/001-blood.md) before rebuilding.
-- `Benchmarks/` holds the paired launch harness, Intel measurements, raw JSON
-  and limitations. Measure on Apple Silicon hardware before making claims
-  about arm64 performance; the hosted arm64 job validates each installer.
-- The apps and libraries are ad-hoc signed. Their disk images are
-  unsigned. Developer ID signing and notarization require credentials on
-  a trusted build host; see [the release guide](docs/releasing.md).
+- `Benchmarks/` preserves older Mac measurements, raw JSON, limitations
+  and links to the original harnesses. Measure the new desktop and mpv
+  together before making performance claims.
+- Mac apps are ad-hoc signed. Disk images and Windows builds are unsigned.
+  See [the release guide](docs/releasing.md) for signing requirements.

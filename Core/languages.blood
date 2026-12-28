@@ -1,0 +1,178 @@
+namespace bloodio
+
+// Preference code, English and Spanish labels, container and provider aliases.
+priv const LANGUAGES: [(str, str, str, str); 78] = [
+    ("af", "Afrikaans", "Afrikáans", "afr"), ("sq", "Albanian", "Albanés", "alb sqi"),
+    ("am", "Amharic", "Amárico", "amh"), ("ar", "Arabic", "Árabe", "ara"),
+    ("hy", "Armenian", "Armenio", "arm hye"), ("az", "Azerbaijani", "Azerí", "aze"),
+    ("eu", "Basque", "Euskera", "baq eus"), ("be", "Belarusian", "Bielorruso", "bel"),
+    ("bn", "Bengali", "Bengalí", "ben"), ("bs", "Bosnian", "Bosnio", "bos"),
+    ("bg", "Bulgarian", "Búlgaro", "bul"), ("my", "Burmese", "Birmano", "bur mya"),
+    ("ca", "Catalan", "Catalán", "cat"), ("zh", "Chinese", "Chino", "chi zho mandarin"),
+    ("zh-cn", "Chinese (Simplified)", "Chino simplificado", "zhs chi-cn zh-hans"),
+    ("zh-tw", "Chinese (Traditional)", "Chino tradicional", "zht chi-tw zh-hant"),
+    ("hr", "Croatian", "Croata", "hrv"), ("cs", "Czech", "Checo", "ces cze"),
+    ("da", "Danish", "Danés", "dan"), ("nl", "Dutch", "Neerlandés", "dut nld"),
+    ("en", "English", "Inglés", "eng"), ("et", "Estonian", "Estonio", "est"),
+    ("tl", "Filipino", "Filipino", "fil tgl"), ("fi", "Finnish", "Finés", "fin"),
+    ("fr", "French", "Francés", "fra fre"), ("gl", "Galician", "Gallego", "glg"),
+    ("ka", "Georgian", "Georgiano", "geo kat"), ("de", "German", "Alemán", "deu ger"),
+    ("el", "Greek", "Griego", "ell gre"), ("gu", "Gujarati", "Guyaratí", "guj"),
+    ("he", "Hebrew", "Hebreo", "heb"), ("hi", "Hindi", "Hindi", "hin"),
+    ("hu", "Hungarian", "Húngaro", "hun"), ("is", "Icelandic", "Islandés", "ice isl"),
+    ("id", "Indonesian", "Indonesio", "ind"), ("ga", "Irish", "Irlandés", "gle"),
+    ("it", "Italian", "Italiano", "ita"), ("ja", "Japanese", "Japonés", "jpn"),
+    ("kn", "Kannada", "Canarés", "kan"), ("kk", "Kazakh", "Kazajo", "kaz"),
+    ("km", "Khmer", "Jemer", "khm"), ("ko", "Korean", "Coreano", "kor"),
+    ("lo", "Lao", "Lao", "lao"), ("lv", "Latvian", "Letón", "lav"),
+    ("lt", "Lithuanian", "Lituano", "lit"), ("mk", "Macedonian", "Macedonio", "mac mkd"),
+    ("ms", "Malay", "Malayo", "may msa"), ("ml", "Malayalam", "Malabar", "mal"),
+    ("mt", "Maltese", "Maltés", "mlt"), ("mr", "Marathi", "Maratí", "mar"),
+    ("mn", "Mongolian", "Mongol", "mon"), ("ne", "Nepali", "Nepalí", "nep"),
+    ("no", "Norwegian", "Noruego", "nor nob nno nb nn"), ("pa", "Punjabi", "Punyabí", "pan"),
+    ("fa", "Persian", "Persa", "fas per"), ("pl", "Polish", "Polaco", "pol"),
+    ("pt", "Portuguese (Portugal)", "Portugués (Portugal)", "por pt-pt"),
+    ("pt-br", "Portuguese (Brazil)", "Portugués (Brasil)", "br pob ptbr"),
+    ("ro", "Romanian", "Rumano", "ron rum"), ("ru", "Russian", "Ruso", "rus"),
+    ("sr", "Serbian", "Serbio", "srp"), ("si", "Sinhala", "Cingalés", "sin"),
+    ("sk", "Slovak", "Eslovaco", "slk slo"), ("sl", "Slovenian", "Esloveno", "slv"),
+    ("es", "Spanish", "Español", "spa es-es"), ("es-419", "Spanish (Latin America)", "Español (Latinoamérica)", "es-la es-lat spl es419"),
+    ("sw", "Swahili", "Suajili", "swa"), ("sv", "Swedish", "Sueco", "swe"),
+    ("ta", "Tamil", "Tamil", "tam"), ("te", "Telugu", "Telugu", "tel"),
+    ("th", "Thai", "Tailandés", "tha"), ("tr", "Turkish", "Turco", "tur"),
+    ("uk", "Ukrainian", "Ucraniano", "ukr"), ("ur", "Urdu", "Urdu", "urd"),
+    ("uz", "Uzbek", "Uzbeko", "uzb"), ("vi", "Vietnamese", "Vietnamita", "vie"),
+    ("cy", "Welsh", "Galés", "cym wel"), ("zu", "Zulu", "Zulú", "zul"),
+]
+
+priv fn language_label(es: bool, code: str) -> str {
+    match code {
+        "" => return tr(es, "None", "Ninguno")
+        "device" => return tr(es, "Device language", "Idioma del dispositivo")
+        "original" => return tr(es, "Original language", "Idioma original")
+        "default" => return tr(es, "Media default", "Predeterminado del vídeo")
+        "forced" => return tr(es, "Forced", "Forzados")
+        _ => {}
+    }
+    for (id, en, label, _) in LANGUAGES {
+        if id == code { return tr(es, en, label) }
+    }
+    tr(es, "Unknown", "Desconocido")
+}
+
+priv fn regional(code: str, text: str) -> str {
+    if code == "pt" && (text.contains("brazil") || text.contains("brasil") || text.contains("pt-br") ||
+        text.contains("ptbr") || text.contains("(br)") || text.contains("pob")) &&
+        !text.contains("portugal") && !text.contains("pt-pt") && !text.contains("europe") { return "pt-br" }
+    if code == "es" && (text.contains("latin") || text.contains("latam") || text.contains("lat am") ||
+        text.contains("es-419") || text.contains("es-la") || text.contains("(419)")) &&
+        !text.contains("castill") && !text.contains("castellano") && !text.contains("spain") && !text.contains("es-es") { return "es-419" }
+    if code == "ms" && text.contains("indonesia") { return "id" }
+    code.clone()
+}
+
+priv fn language_code(raw: str) -> str {
+    if raw.is_empty() || raw.len() > 512 { return "" }
+    let tag = std.text.lower(raw.trim()).replace("_", "-")
+    if tag.is_empty() || tag == "und" || tag == "unk" || tag == "unknown" { return "" }
+    if tag.contains("portugues") || tag.contains("português") || tag.contains("portugués") { return regional("pt", tag) }
+    if tag.contains("spanish") || tag.contains("español") || tag.contains("espanol") || tag.contains("castellano") { return regional("es", tag) }
+    if tag.contains("indonesia") { return "id" }
+    if tag.contains("bahasa malaysia") || tag.contains("bahasa melayu") || tag.contains("malaysian") { return "ms" }
+    let first = tag[0..(tag.find("-") ?? tag.len())]
+    let found = ""
+    let longest = 0u64
+    for (id, en, es, aliases) in LANGUAGES {
+        if tag == id || (aliases.contains(tag) && aliases.split(" ").contains(tag)) { return id.clone() }
+        if first == id || (aliases.contains(first) && aliases.split(" ").contains(first)) { found = id.clone() }
+        if tag.len() > 3 && (tag.contains(std.text.lower(en)) || tag.contains(std.text.lower(es))) && en.len() > longest {
+            found = id.clone()
+            longest = en.len()
+        }
+    }
+    if found.is_empty() && tag.len() > 3 {
+        let parts = tag.replace("/", ".").replace(" ", ".").replace("-", ".").split(".")
+        for part in parts {
+            if part.len() == 3 {
+                let code = language_code(part)
+                if !code.is_empty() { return move code }
+            }
+        }
+    }
+    if found == "es" && (first == "es" || first == "spa") && tag.len() == first.len() + 3 {
+        let country = tag[first.len() + 1..tag.len()]
+        match country {
+            "mx" | "ar" | "bo" | "cl" | "co" | "cr" | "cu" | "do" | "ec" | "gt" | "hn" | "ni" | "pa" | "pe" | "pr" | "py" | "sv" | "uy" | "ve" => return "es-419"
+            _ => {}
+        }
+    }
+    regional(found, tag)
+}
+
+priv fn base_language(code: str) -> str {
+    code[0..(code.find("-") ?? code.len())].clone()
+}
+
+priv fn original_language(lang: str, country: str) -> str {
+    let code = language_code(lang)
+    if !code.is_empty() { return move code }
+    match std.text.lower(country.trim()) {
+        "jp" | "jpn" | "japan" => "ja"
+        "kr" | "kor" | "korea" | "south korea" => "ko"
+        "cn" | "chn" | "china" | "tw" | "twn" | "taiwan" => "zh"
+        "fr" | "fra" | "france" => "fr"
+        "de" | "deu" | "germany" => "de"
+        "it" | "ita" | "italy" => "it"
+        "es" | "esp" | "spain" => "es"
+        "pt" | "prt" | "portugal" => "pt"
+        "br" | "bra" | "brazil" => "pt-br"
+        "ru" | "rus" | "russia" => "ru"
+        "in" | "ind" | "india" => "hi"
+        "tr" | "tur" | "turkey" => "tr"
+        "pl" | "pol" | "poland" => "pl"
+        "nl" | "nld" | "netherlands" => "nl"
+        "se" | "swe" | "sweden" => "sv"
+        "no" | "nor" | "norway" => "no"
+        "dk" | "dnk" | "denmark" => "da"
+        "fi" | "fin" | "finland" => "fi"
+        "th" | "tha" | "thailand" => "th"
+        "il" | "isr" | "israel" => "he"
+        "cz" | "cze" | "czechia" => "cs"
+        "ro" | "rou" | "romania" => "ro"
+        "hu" | "hun" | "hungary" => "hu"
+        "ua" | "ukr" | "ukraine" => "uk"
+        "gr" | "grc" | "greece" => "el"
+        "us" | "usa" | "united states" | "gb" | "uk" | "united kingdom" => "en"
+        _ => ""
+    }
+}
+
+priv fn targets(first: str, second: str, device: str, original: str) -> Vec<str> {
+    let list: Vec<str> = []
+    for value in [first.clone(), second.clone()] {
+        let code = match value {
+            "" | "default" | "forced" => continue
+            "device" => device.clone()
+            "original" => if original.is_empty() { device.clone() } else { original.clone() }
+            _ => language_code(value)
+        }
+        if !code.is_empty() && !list.contains(code) { list.push(move code) }
+    }
+    move list
+}
+
+test "language choices normalize container tags, regional captions and original audio" {
+    for (id, en, es, _) in LANGUAGES {
+        assert language_code(id) == id
+        assert language_label(false, id) == en && language_label(true, id) == es
+    }
+    assert language_code(" ENG ") == "en" && language_code("English SDH") == "en"
+    assert language_code("Hindi Dutch") == "nl" && language_code("Malayalam SDH") == "ml"
+    assert language_code("zh_TW") == "zh-tw" && language_code("und").is_empty()
+    assert language_code("Português (Brasil)") == "pt-br" && language_code("por") == "pt"
+    assert language_code("spa_MX") == "es-419" && language_code("Spanish (Latin America)") == "es-419"
+    assert language_code("Bahasa Malaysia") == "ms" && language_code("dual.cze") == "cs"
+    assert original_language("jpn", "France") == "ja" && original_language("", "Japan") == "ja"
+    assert targets("original", "en", "fr", "") == ["fr", "en"]
+    assert targets("default", "jpn", "fr", "es") == ["ja"]
+}

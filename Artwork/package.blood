@@ -1,0 +1,9 @@
+Package {
+    name: "artwork"
+    entry: "artwork.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "bloodui", source: .Git { url: "https://github.com/Mail-0/BloodUI.git", rev: "8e129c536e8def87f799469c1e4cc00bcd188736" }, allow_ffi: true }
+    ]
+}

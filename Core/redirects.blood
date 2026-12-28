@@ -22,11 +22,18 @@ priv fn public_filter(value: str) -> bool {
 }
 
 /// Cross-host exceptions only. Match both complete URLs so no search, prefix or credentials can travel.
-@export("bloodio_redirect")
-pub fn redirect(source: [u8], target: [u8]) -> bool {
+priv fn redirect(source: [u8], target: [u8]) -> bool {
     if source.len() > 512 || target.len() > 512 { return false }
     let from = std.bytes.to_str_ascii(source) ?? ""
     let to = std.bytes.to_str_ascii(target) ?? ""
+    if from.starts_with("https://episodes.metahub.space/") {
+        let parts = (from.strip_prefix("https://episodes.metahub.space/") ?? "").split("/")
+        if parts.len() != 4 || !imdb(parts[0]) || !digits(parts[1]) || !digits(parts[2]) || parts[3] != "w780.jpg" { return false }
+        let file = (to.strip_prefix("https://image.tmdb.org/t/p/w780/") ?? "").strip_suffix(".jpg") ?? ""
+        if file.is_empty() || file.len() > 80 { return false }
+        for i in 0..file.len() { if !std.text.is_ascii_alnum(file.byte(i)) { return false } }
+        return true
+    }
     if from.starts_with("https://images.metahub.space/poster/small/tt") {
         let tail = from.strip_prefix("https://images.metahub.space/poster/small/tt") ?? ""
         return digits(tail.strip_suffix("/img") ?? "") && to == "https://live.metahub.space/poster/small/tt$tail"
@@ -58,4 +65,8 @@ test "only matching public Cinemeta catalogs and poster paths can change host" {
     let poster = "/poster/small/tt1254207/img"
     assert redirect("https://images.metahub.space$poster", "https://live.metahub.space$poster")
     assert !redirect("https://images.metahub.space$poster", "https://live.metahub.space$poster#extra")
+    let episode = "https://episodes.metahub.space/tt0903747/1/1/w780.jpg"
+    let still = "https://image.tmdb.org/t/p/w780/abc123.jpg"
+    assert redirect(episode, still)
+    assert !redirect("$episode?secret", still) && !redirect(episode, "$still?extra")
 }

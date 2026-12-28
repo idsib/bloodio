@@ -1,0 +1,112 @@
+namespace bloodio
+
+@derive(Copy, Eq)
+priv enum Job { Install, Catalog, Metadata, Streams, Subtitles, SubtitleFile, FileHash, Image, Release, Download, Server, Trakt }
+
+priv struct Work {
+    job: Job,
+    request: Request,
+    generation: u64 = 0,
+    key: str = "",
+    offset: u64 = 0,
+    path: str = "",
+}
+
+priv enum Payload {
+    Failed { status: u64 }
+    Addon { info: Manifest, data: str }
+    Titles { result: Page }
+    Title { info: Details }
+    Streams { items: Vec<Source> }
+    Image { bitmap: image.Image }
+    Release { info: Release }
+    Subtitles { items: Vec<Subtitle> }
+    Hash { hash: str, size: u64 }
+    Verified
+    Bytes { data: std.bytes.Bytes }
+}
+
+priv struct Response {
+    work: Work,
+    payload: Payload,
+}
+
+priv fn decode_art(bytes: [u8], side: u64) -> image.Image fails { image.Error } {
+    let caps = image.Caps { max_pixels: 8388608, max_chunks: 4096 }
+    let header = image.inspect(bytes, caps)?
+    if header.w == 0 || header.h == 0 || header.w > 8192 || header.h > 8192 || side == 0 { fail .Malformed }
+    let raw = image.decode(bytes, caps)?
+    let longest = std.num.max(raw.w, raw.h).to_u64()
+    if longest <= side { return move raw }
+    let w = std.num.max(1u64, raw.w.to_u64() * side / longest)
+    let h = std.num.max(1u64, raw.h.to_u64() * side / longest)
+    image.resize(raw, w.to_u32(), h.to_u32())?
+}
+
+priv fn decode_reply(work: Work, move reply: Reply) -> Payload needs { std.sys.Fs } fails { std.json.Bad } {
+    if reply.status != 200 && !(work.job == .Server && work.key == "apply" && reply.status >= 201 && reply.status < 300) { return .Failed(reply.status) }
+    let data = reply.body.view_of()
+    match work.job {
+        .Install => {
+            let info = manifest_info(data)?
+            if info.configure { return .Failed(422) }
+            .Addon { info: move info, data: reply.body.to_str() ?? "" }
+        }
+        .Catalog => .Titles(page(data, work.offset)?)
+        .Metadata => .Title(metadata(data)?)
+        .Streams => .Streams(sources_from_reply(data)?)
+        .Subtitles => .Subtitles { items: subtitle_list(data)? }
+        .Release => .Release(release_info(data, work.key)?)
+        .Download => if stage_update(work, data) { .Verified } else { .Failed(422) }
+        .Server | .Trakt | .SubtitleFile => .Bytes(reply.body)
+        .FileHash => .Failed(400)
+        .Image => {
+            let .Ok(bitmap) = try decode_art(data, work.offset) else { return .Failed(415) }
+            .Image(move bitmap)
+        }
+    }
+}
+
+priv fn worker(input: std.sync.Channel<Work>, output: std.sync.Channel<Response>, curl: str, stop: std.sync.Atomic<bool>)
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    while !stop.load(.Relaxed) {
+        let .Ok(work) = try input.recv() else { break }
+        let payload: Payload = if work.job == .FileHash {
+            match hash_probe(work.request.url, curl, stop) {
+                .Some(file) => .Hash { hash: file.hash.clone(), size: file.size },
+                .None => .Failed(400),
+            }
+        } else {
+            let reply = fetch(work.request, curl, stop)
+            decode_reply(work, move reply) ?? .Failed(400)
+        }
+        if stop.load(.Relaxed) { break }
+        let _ = output.try_send(Response { work: move work, payload: move payload })
+    }
+}
+
+priv fn pump(mut s: App, input: std.sync.Channel<Work>, output: std.sync.Channel<Response>)
+    needs { std.sys.Random, std.sys.Process, std.sys.Fs, Vault } {
+    while output.try_recv() is .Ok(response) {
+        s.running -= 1
+        receive(mut s, move response)
+        s.redraw = true
+    }
+    if s.refresh_art { request_art(mut s) }
+    while s.running < 4 && !s.queue.is_empty() {
+        let next = 0u64
+        for j in 0..s.queue.len() {
+            if s.queue[j].job != .Image { next = j; break }
+        }
+        let .Ok(work) = try s.queue.remove(next) else { break }
+        if input.try_send(move work).is_ok() { s.running += 1 }
+    }
+}
+
+test "remote artwork refuses unbounded geometry and malformed images" {
+    assert (try decode_art("bad", 200)).is_err()
+    let small = image.Image { w: 4, h: 2, pixels: Vec.filled<u8>(32, 255) }
+    let bytes = image.png_encode(small)?
+    let reduced = decode_art(bytes.view_of(), 2)?
+    assert reduced.w == 2 && reduced.h == 1 && reduced.pixels.len() == 8
+}

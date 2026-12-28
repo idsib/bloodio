@@ -2,6 +2,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bash scripts/test.sh "$@"
+mkdir -p dist
+case $(uname -s) in
+  Linux|MINGW*|MSYS*)
+    dest=.build/portable/Bloodio
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    cp .build/desktop/bloodio.rgba assets/branding/app-icon.png LICENSE docs/licenses/* "$dest/"
+    if [[ $(uname -s) == Linux ]]; then
+      cp .build/desktop/{Bloodio,libwgpu_native.so} "$dest/"
+      bash scripts/linux/package.sh
+    else
+      cp .build/desktop/Bloodio.exe "$dest/"
+      pwsh -NoProfile -File scripts/windows/package.ps1
+    fi
+    exit 0 ;;
+  Darwin) ;;
+  *) exit 1 ;;
+esac
 bash scripts/app.sh --tested-core
 /usr/bin/python3 -m venv .build/packaging
 python=.build/packaging/bin/python

@@ -65,21 +65,26 @@ priv struct Manifest {
     catalogs: Vec<Catalog>,
 }
 
-priv fn manifest_info(data: [u8]) -> str fails { std.json.Bad } {
+priv fn invalid() -> std.json.Bad {
+    std.json.Bad { at: 0, expected: "a valid addon response", found: .Other }
+}
+
+priv fn manifest_info(data: [u8]) -> Manifest fails { std.json.Bad } {
+    if data.len() > 524288 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { return "" }
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
     let id = root.field("id")?.as_str()?
     let name = root.field("name")?.as_str()?
-    if id.is_empty() || name.is_empty() || id.len() > 256 || name.len() > 256 || root.str_or("version", "")?.is_empty() { return "" }
+    if id.is_empty() || name.is_empty() || id.len() > 256 || name.len() > 256 || root.str_or("version", "")?.is_empty() { fail invalid() }
     let resources = root.field("resources")?
     let found = false
     loop {
         let .Some(entry) = resources.next_elem()? else { break }
         let resource = if entry.kind()? == .Str { entry.as_str()? } else { entry.field("name")?.as_str()? }
-        if resource.is_empty() { return "" }
+        if resource.is_empty() { fail invalid() }
         found = true
     }
-    if !found { return "" }
+    if !found { fail invalid() }
     let configure = false
     if root.opt_field("behaviorHints")? is .Some(hints) { configure = hints.bool_or("configurationRequired", false)? }
     let catalogs: Vec<Catalog> = []
@@ -87,7 +92,7 @@ priv fn manifest_info(data: [u8]) -> str fails { std.json.Bad } {
         let entries = list
         loop {
             let .Some(cat) = entries.next_elem()? else { break }
-            if catalogs.len() >= 500 { return "" }
+            if catalogs.len() >= 500 { fail invalid() }
             let f = filters(cat)?
             let browsable = permits(f, false, !f.genres.is_empty(), false)
             let searchable = permits(f, true, false, false)
@@ -100,21 +105,13 @@ priv fn manifest_info(data: [u8]) -> str fails { std.json.Bad } {
             })
         }
     }
-    if !docs.at_end() { return "" }
-    std.json.encode(Manifest { id: move id, name: move name, configure, catalogs: move catalogs })
-}
-
-@export("bloodio_manifest")
-pub fn manifest(data: [u8], mut out: [u8]) -> u64 {
-    if data.len() > 524288 { return 0 }
-    let info = manifest_info(data) ?? ""
-    if info.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, info) }
-    info.len()
+    if !docs.at_end() { fail invalid() }
+    Manifest { id: move id, name: move name, configure, catalogs: move catalogs }
 }
 
 test "browsing and search follow the same required extras as the wire requests" {
     let data = r#"{"id":"a","version":"1","name":"A","resources":["catalog",{"name":"meta"}],"catalogs":[{"type":"movie","id":"year","extra":[{"name":"genre","isRequired":true,"options":["2026"]},{"name":"skip"}]},{"type":"series","id":"top","extraSupported":["search","skip"],"extraRequired":["search"]},{"type":"series","id":"calendar","extra":[{"name":"calendarVideosIds","isRequired":true}]}]}"#
-    let m = std.json.decode<Manifest>(manifest_info(data)?)?
+    let m = manifest_info(data)?
     assert m.catalogs.len() == 3
     assert m.catalogs[0].browsable && m.catalogs[0].genre_required && m.catalogs[0].paged
     assert !m.catalogs[0].searchable

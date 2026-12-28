@@ -1,0 +1,303 @@
+namespace bloodio
+
+priv const CINEMETA: str = "https://v3-cinemeta.strem.io/manifest.json"
+priv const OPENSUBTITLES: str = "https://opensubtitles-v3.strem.io/manifest.json"
+priv const KITSU: str = "https://anime-kitsu.strem.fun/manifest.json"
+priv const GITHUB: str = "https://api.github.com/repos/idsib/bloodio/releases/latest"
+priv const VERSION: str = "0.3.0"
+
+priv fn address(raw: str, server: bool = false) -> Option<std.url.Url> {
+    if raw.len() > 16384 || raw.contains("\\") || raw.contains("\"") { return .None }
+    for i in 0..raw.len() {
+        if raw.byte(i) <= 32 || raw.byte(i) == 127 { return .None }
+    }
+    let .Ok(url) = try std.url.parse(raw) else { return .None }
+    if !url.userinfo.is_empty() || url.host.is_empty() || url.fragment.is_some() || url.port == .Some(0) { return .None }
+    let host = url.host
+    let loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]"
+    if server && loopback {
+        if url.scheme != "http" && url.scheme != "https" { return .None }
+    } else {
+        if url.scheme != "https" || host.contains(":") || host.contains("%") || host.ends_with(".localhost") ||
+            host.ends_with(".local") || host.ends_with(".internal") { return .None }
+        let .Ok(dot) = try std.text.rfind(host, ".") else { return .None }
+        if dot == 0 || dot + 1 == host.len() || !std.text.is_ascii_alpha(host.byte(dot + 1)) { return .None }
+        for i in 0..host.len() {
+            let b = host.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' { return .None }
+        }
+    }
+    if !std.text.ascii_lower_str(raw).starts_with("${url.scheme}://") { return .None }
+    .Some(move url)
+}
+
+priv fn manifest_url(raw: str) -> Option<str> {
+    let link = raw.trim()
+    if std.text.ascii_lower_str(link).starts_with("stremio://") { link = "https://${link[10..link.len()]}" }
+    let .Some(url) = address(link) else { return .None }
+    if !url.path.ends_with("/manifest.json") { return .None }
+    .Some(url.text)
+}
+
+priv fn endpoint(base: str, data: str, query: str) -> Option<str> {
+    let .Some(url) = address(base) else { return .None }
+    if !url.path.ends_with("/manifest.json") { return .None }
+    let route = plan(data, query) ?? ""
+    if route.is_empty() || route.len() > 8192 { return .None }
+    let .Ok(target) = try url.resolve(route) else { return .None }
+    if target.host != url.host || target.scheme != url.scheme || target.port != url.port { return .None }
+    if url.query is .Some(q) { return .Some("${target.text}?$q") }
+    .Some(target.text)
+}
+
+@derive(Copy, Eq)
+priv enum Policy { Provider, Server, Account, Release, Download }
+
+priv struct Request {
+    url: str,
+    policy: Policy = .Provider,
+    limit: u64 = 6291456,
+    body: str = "",
+    client: str = "",
+    token: str = "",
+    head: bool = false,
+    range: str = "",
+}
+
+priv struct Reply {
+    status: u64 = 0,
+    body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    location: str = "",
+    content_range: str = "",
+    content_length: str = "",
+    accept_ranges: str = "",
+}
+
+priv struct FileHash {
+    hash: str,
+    size: u64,
+}
+
+priv fn follow(from: std.url.Url, to: std.url.Url, policy: Policy) -> bool {
+    if from.port != to.port || from.scheme != "https" || to.scheme != "https" { return false }
+    if policy == .Download {
+        return from.host == "github.com" && from.path.starts_with("/idsib/bloodio/releases/download/") &&
+            to.host == "release-assets.githubusercontent.com" && to.port.is_none()
+    }
+    policy == .Provider && (from.host == to.host || redirect(from.text, to.text))
+}
+
+priv fn token_chars(text: str) -> bool {
+    if text.is_empty() || text.len() > 4096 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn range_ok(value: str) -> bool {
+    if !value.starts_with("bytes=") || value.len() > 64 { return false }
+    let i = 6u64
+    let start = i
+    while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+    if i == start || i >= value.len() || value.byte(i) != '-' { return false }
+    i += 1
+    let end = i
+    while i < value.len() && std.text.is_ascii_digit(value.byte(i)) { i += 1 }
+    i == value.len() && i > end
+}
+
+// Keep paths, authorization and request bodies out of the process list and diagnostics.
+priv fn curl_config(req: Request, url: std.url.Url) -> Option<str> {
+    if req.body.len() > 65536 || req.body.contains("\n") || req.body.contains("\r") { return .None }
+    let config = "url = ${std.json.encode(url.text)}\n"
+    if !req.range.is_empty() {
+        if !range_ok(req.range) { return .None }
+        config.push("header = \"Range: ${req.range}\"\n")
+    }
+    if req.head || !req.range.is_empty() { config.push("header = \"Accept-Encoding: identity\"\n") }
+    if req.policy == .Account {
+        if (url.host != "auth.trakt.tv" && url.host != "api.trakt.tv") || url.port.is_some() ||
+            !token_chars(req.client) || req.client.len() < 8 || req.client.len() > 128 { return .None }
+        config.push("header = \"trakt-api-key: ${req.client}\"\nheader = \"trakt-api-version: 2\"\n")
+        if !req.token.is_empty() {
+            if !token_chars(req.token) || url.host != "api.trakt.tv" { return .None }
+            config.push("header = \"Authorization: Bearer ${req.token}\"\n")
+        }
+    }
+    if !req.body.is_empty() {
+        if req.policy != .Server && req.policy != .Account { return .None }
+        if !req.body.starts_with("{") { return .None }
+        config.push("header = \"Content-Type: application/json\"\ndata-raw = ${std.json.encode(req.body)}\n")
+    }
+    .Some(move config)
+}
+
+priv fn trim_field(bytes: std.bytes.Bytes, from: u64, to: u64) -> str {
+    (std.text.from_utf8_slice(bytes.view_of()[from..to]) ?? "").trim()
+}
+
+priv fn split_response(move bytes: std.bytes.Bytes, limit: u64) -> Reply {
+    let end = bytes.len()
+    let bounds: [u64; 5] = [0; 5]
+    let found = 0u64
+    let i = end
+    while i > 0 && found < 5 {
+        i -= 1
+        if bytes.view_of()[i] == '\n' {
+            bounds[found] = i
+            found += 1
+        }
+    }
+    if found < 5 || bounds[4] > limit { return Reply {} }
+    if bounds[3] - bounds[4] - 1 > 16384 || bounds[2] - bounds[3] - 1 > 8 ||
+        bounds[1] - bounds[2] - 1 > 256 || bounds[0] - bounds[1] - 1 > 256 || end - bounds[0] - 1 > 256 {
+        return Reply {}
+    }
+    let code = trim_field(bytes, bounds[3] + 1, bounds[2])
+    let status = std.num.parse_u64(code) ?? 0
+    let location = trim_field(bytes, bounds[4] + 1, bounds[3])
+    let content_range = trim_field(bytes, bounds[2] + 1, bounds[1])
+    let content_length = trim_field(bytes, bounds[1] + 1, bounds[0])
+    let accept_ranges = trim_field(bytes, bounds[0] + 1, end)
+    bytes.truncate(bounds[4])
+    Reply { status, body: move bytes, location: move location, content_range: move content_range,
+        content_length: move content_length, accept_ranges: move accept_ranges }
+}
+
+priv fn curl_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        std.path.join_in(.Windows, std.sys.Env.var("SystemRoot") ?? "C:\\Windows", "System32\\curl.exe")
+    } else { "/usr/bin/curl" }
+}
+
+priv fn transfer(req: Request, url: std.url.Url, curl: str, stop: std.sync.Atomic<bool>) -> Reply
+    needs { std.sys.Process, std.sys.Clock } {
+    let .Some(config) = curl_config(req, url) else { return Reply {} }
+    let cmd = std.sys.command(curl)
+    let probe = req.head || !req.range.is_empty()
+    let seconds: u64 = if req.policy == .Download { 180 } else if req.policy == .Server || probe { 5 } else { 18 }
+    let fields = if probe { "\\n%header{content-range}\\n%header{content-length}\\n%header{accept-ranges}" } else { "\\n\\n\\n" }
+    cmd.args = [
+        "--disable", "--silent", "--globoff", "--proto", if url.scheme == "http" { "=http" } else { "=https" },
+        "--connect-timeout", "6", "--max-time", "$seconds",
+        "--user-agent", "Bloodio/$VERSION", "--write-out", "\\n%{redirect_url}\\n%{http_code}$fields", "--config", "-",
+    ]
+    if req.head {
+        cmd.args.push("--head")
+        cmd.args.push("--output")
+        cmd.args.push(if std.os.target() is .Windows { "NUL" } else { "/dev/null" })
+    } else {
+        cmd.args.push("--max-filesize")
+        cmd.args.push("${req.limit}")
+    }
+    if req.policy == .Server {
+        cmd.args.push("--noproxy")
+        cmd.args.push("*")
+    }
+    cmd.timeout_ns = (seconds + 1) * 1000000000
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return Reply {} }
+    if (try child.write_all(config)).is_err() { child.abort(); return Reply {} }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    let start = std.sys.Clock.now()
+    loop {
+        if stop.load(.Relaxed) || std.sys.Clock.now() - start > cmd.timeout_ns || bytes.len() > req.limit + 20480 {
+            child.abort()
+            return Reply {}
+        }
+        match try child.read_stdout_within(mut bytes, 150000000) {
+            .Ok(n) => if n == 0 { break }
+            .Err(e) => if e.kind != .TimedOut { child.abort(); return Reply {} }
+        }
+    }
+    if (child.close_exit() ?? .Unknown) != .Code(0) { return Reply {} }
+    split_response(move bytes, req.limit)
+}
+
+priv fn fetch(req: Request, curl: str, stop: std.sync.Atomic<bool>) -> Reply
+    needs { std.sys.Process, std.sys.Clock } {
+    let .Some(url) = address(req.url, req.policy == .Server) else { return Reply {} }
+    if req.policy == .Release && url.text != GITHUB { return Reply {} }
+    if req.policy == .Download && !url.text.starts_with("https://github.com/idsib/bloodio/releases/download/") { return Reply {} }
+    for _ in 0..4 {
+        if stop.load(.Relaxed) { return Reply {} }
+        let reply = transfer(req, url, curl, stop)
+        if reply.status < 300 || reply.status >= 400 { return move reply }
+        let .Some(target) = address(reply.location) else { return Reply {} }
+        if !follow(url, target, req.policy) { return Reply {} }
+        url = move target
+    }
+    Reply {}
+}
+
+priv fn range_header(value: str, offset: u64, size: u64) -> bool {
+    size >= 131072 && offset <= size - 65536 && std.text.lower(value.trim()) == "bytes $offset-${offset + 65535}/$size"
+}
+
+priv fn hex_u64(value: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(value, 16, .Lower)
+    out.to_str() ?? ""
+}
+
+priv fn hash_replies(size: u64, move head: Reply, move tail: Reply) -> Option<FileHash> {
+    if head.status != 206 || tail.status != 206 || head.body.len() != 65536 || tail.body.len() != 65536 { return .None }
+    if !range_header(head.content_range, 0, size) || !range_header(tail.content_range, size - 65536, size) { return .None }
+    let sum = movie_hash(size, head.body.view_of(), tail.body.view_of())
+    .Some(FileHash { hash: hex_u64(sum), size })
+}
+
+// OpenSubtitles MovieHash: HEAD for size, then two 64 KiB range reads, only on HTTPS providers.
+priv fn hash_probe(url: str, curl: str, stop: std.sync.Atomic<bool>) -> Option<FileHash>
+    needs { std.sys.Process, std.sys.Clock } {
+    let head = fetch(Request { url: url.clone(), limit: 0, head: true }, curl, stop)
+    if head.status != 200 || std.text.lower(head.accept_ranges.trim()) == "none" { return .None }
+    let size = std.num.parse_u64(head.content_length.trim()) ?? 0
+    if size < 131072 { return .None }
+    let first = fetch(Request { url: url.clone(), range: "bytes=0-65535", limit: 65536 }, curl, stop)
+    if first.status != 206 || first.body.len() != 65536 || !range_header(first.content_range, 0, size) { return .None }
+    let tail = fetch(Request { url: url.clone(), range: "bytes=${size - 65536}-${size - 1}", limit: 65536 }, curl, stop)
+    hash_replies(size, move first, move tail)
+}
+
+test "network policy keeps loopback, account tokens and configured addon paths separate" {
+    for bad in ["http://example.org/a", "file:///a", "https://user@example.org", "https://0x7f000001/",
+        "https://[::1]/", "https://x.local/", "https://x.localhost", "https://x.internal", "https://x.test\\a", "https://x.test/\na"] {
+        assert address(bad).is_none()
+    }
+    assert address("http://127.0.0.1:11470", true).is_some()
+    assert address("http://192.168.1.1", true).is_none()
+    let .Some(link) = manifest_url(" stremio://one.test/config/manifest.json?key=1 ") else { assert false; return }
+    let manifest = r#"{"types":["movie"],"resources":["meta"]}"#
+    let query = r#"{"resource":"meta","type":"movie","id":"a/b"}"#
+    assert endpoint(link, manifest, query) == .Some("https://one.test/config/meta/movie/a%2Fb.json?key=1")
+    let .Some(a) = address("https://one.test/a") else { assert false; return }
+    let .Some(b) = address("https://two.test/b") else { assert false; return }
+    assert !follow(a, b, .Provider) && !follow(a, a, .Account) && follow(a, a, .Provider)
+    assert curl_config(Request { url: a.text.clone(), policy: .Account, client: "testtest" }, a).is_none()
+    assert !token_chars("a\nX: test")
+}
+
+test "network framing preserves binary bodies and enforces the post-transfer limit" {
+    let body = std.bytes.Bytes.new()
+    body.push_str("a\nb\n\n200\n\n\n")
+    let result = split_response(move body, 3)
+    assert result.status == 200 && result.body.to_str()? == "a\nb"
+    assert result.content_range == "" && result.content_length == "" && result.accept_ranges == ""
+    let oversized = std.bytes.Bytes.new()
+    oversized.push_str("a\nb\n\n200\n\n\n")
+    assert split_response(move oversized, 2).status == 0
+    let ranged = std.bytes.Bytes.new()
+    ranged.push_str("abc\n\n206\nbytes 0-65535/131072\n65536\nbytes")
+    let parsed = split_response(move ranged, 3)
+    assert parsed.status == 206 && parsed.content_range == "bytes 0-65535/131072"
+    assert parsed.content_length == "65536" && parsed.accept_ranges == "bytes"
+    assert range_ok("bytes=0-65535") && range_ok("bytes=65536-131071") && !range_ok("bytes=0-\nX: 1") && !range_ok("bytes=-1")
+    assert range_header("bytes 0-65535/131072", 0, 131072) && !range_header("", 0, 131072)
+    assert !range_header("bytes 0-65535/131073", 0, 131072) && !range_header("bytes 1-65536/131072", 0, 131072)
+    assert hex_u64(0x0123456789abcdef) == "0123456789abcdef" && hex_u64(0) == "0000000000000000"
+}

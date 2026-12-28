@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.0 — 2026-12-28
+
+### Added
+
+- Native Windows x86_64 and Linux x86_64/arm64 builds alongside both Mac
+  architectures. Windows offers Setup and ZIP; Linux offers DEB and tar.gz.
+- Six new 3D red foxes with cherries, sunglasses, headphones and other
+  accessories alongside six red squirrels in **Manage Profiles**.
+- English and Spanish settings, a profile shortcut, server status and
+  configuration, and verified update downloads for each platform.
+
+### Changed
+
+- Rebuilt the desktop application in Blood with BloodHeroUI components and
+  BloodUI-rendered artwork. Removed the Swift application, generated header
+  and separate core library. The logo, navigation and installer use `#DC1F3A`.
+- Redesigned movie and series pages with backdrops, episode artwork, source
+  selection, progress, bookmarks and profile-specific recommendations.
+- Playback requires a separate installation of mpv. Bloodio controls its
+  video window over local IPC, tracks progress, and remembers track choices.
+- Subtitle matching uses stream hints or bounded MovieHash reads, concurrent
+  provider requests, forced and regional tracks, and up to three automatic
+  candidates. Provider and local subtitle files are converted to plain SRT.
+- On the first Mac launch, Bloodio copies compatible 0.2.0 profiles, bookmarks
+  and progress into its new store. The old data stays in place. Reinstall
+  addons, reconnect Trakt and choose your preferred tracks again.
+- macOS apps are ad-hoc signed. Installers and Windows builds are unsigned.
+  Apple notarization is unavailable. Windows support is experimental.
+
 ## 0.2.0 — 2026-12-27
 
 ### Added

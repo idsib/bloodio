@@ -1,0 +1,289 @@
+namespace bloodio
+
+priv fn kind_name(es: bool, kind: str) -> str {
+    match kind {
+        "movie" => tr(es, "Movies", "Películas")
+        "series" => tr(es, "Series", "Series")
+        "anime" => "Anime"
+        "tv" => tr(es, "Live TV", "TV en directo")
+        _ => shortened(kind, 25)
+    }
+}
+
+priv fn feed_label(es: bool, feed: Feed) -> str {
+    let name = match feed.name {
+        "Popular" | "top" => tr(es, "Popular", "Popular")
+        "New" | "year" => tr(es, "New", "Novedades")
+        "Featured" | "imdbRating" => tr(es, "Featured", "Destacados")
+        _ => shortened(feed.name, 28)
+    }
+    "${kind_name(es, feed.kind)} · $name"
+}
+
+priv fn order_name(es: bool, key: str) -> str {
+    match key {
+        "az" => "A–Z"
+        "za" => "Z–A"
+        "most" => tr(es, "Most watched", "Más vistos")
+        "watched" => tr(es, "Watched", "Vistos")
+        "unwatched" => tr(es, "Not watched", "Sin ver")
+        "continue" => tr(es, "Continue watching", "Seguir viendo")
+        _ => tr(es, "Recently watched", "Vistos recientemente")
+    }
+}
+
+priv fn addon_name(key: str) -> str {
+    if key == CINEMETA { "Cinemeta" } else if key == KITSU { "Anime Kitsu" } else { "OpenSubtitles" }
+}
+
+priv fn addon_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    heading(mut v, "custom", tr(es, "Install from a manifest", "Instalar desde un manifiesto"), t, t.font_lg)
+    paragraph(mut v, "privacy", tr(es,
+        "Paste an HTTPS or stremio:// manifest link. Installed addons can receive searches, title IDs and subtitle requests.",
+        "Pega un enlace HTTPS o stremio://. Los complementos instalados pueden recibir búsquedas, identificadores y solicitudes de subtítulos."), t.muted, t.font_sm)
+    v.row("link", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.field("url", tr(es, "Manifest URL", "URL del manifiesto"), s.new_addon, field_style(mut v, t)) { move value => .Addon(move value) }
+        v.on_key(.Enter, ui.Mods {}, .Install(s.new_addon.clone()))
+        action(mut v, "install", tr(es, "Install", "Instalar"), t, true, .Install(s.new_addon.clone()))
+    }
+    heading(mut v, "providers", tr(es, "Available addons", "Complementos disponibles"), t, t.font_lg)
+    v.row("suggested", ui.Box { gap: 12.0 }) { mut v =>
+        for key in [CINEMETA, KITSU, OPENSUBTITLES] {
+            let existing = false
+            for record in s.p.installed { if record.key == key { existing = true } }
+            v.col(addon_name(key), ui.Box { pad: ui.Insets.all(16.0), gap: 10.0, style: panel(mut v, t.surface, 14.0) }) { mut v =>
+                line(mut v, "name", addon_name(key), t.foreground, t.font_md, ui.FACE_BOLD)
+                let info = if key == CINEMETA { tr(es, "Movies and series", "Películas y series") }
+                    else if key == KITSU { tr(es, "Anime catalog", "Catálogo de anime") }
+                    else { tr(es, "Subtitle search", "Buscar subtítulos") }
+                line(mut v, "about", info, t.muted, t.font_sm)
+                if existing || s.installing.contains(key) {
+                    line(mut v, "status", if existing { tr(es, "Installed", "Instalado") } else { tr(es, "Connecting…", "Conectando…") }, t.muted, t.font_sm)
+                } else {
+                    action(mut v, "add", tr(es, "+ Install", "+ Instalar"), t, false, .Install(key.clone()))
+                }
+            }
+        }
+    }
+    if !s.p.installed.is_empty() {
+        heading(mut v, "installed", tr(es, "Installed", "Instalados"), t, t.font_lg)
+        for i in 0..s.p.installed.len() {
+            let record = s.p.installed[i]
+            let connected = false
+            for addon in s.addons { if addon.key == record.key { connected = true } }
+            v.row_ix(i, ui.Box { pad: ui.Insets.all(14.0), align: .Center, gap: 12.0, style: panel(mut v, t.surface, 12.0) }) { mut v =>
+                v.col("identity", ui.Box { gap: 4.0 }) { mut v =>
+                    line(mut v, "name", record.name, t.foreground, t.font_md, ui.FACE_MEDIUM)
+                    line(mut v, "health", if connected { tr(es, "Connected", "Conectado") } else { tr(es, "Offline", "Sin conexión") }, t.muted, t.font_sm)
+                }
+                if !connected && s.installing.is_empty() { action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, .Reconnect(i)) }
+                if s.menu == "remove$i" {
+                    action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Back)
+                    action(mut v, "confirm", tr(es, "Confirm removal", "Confirmar eliminación"), t, true, .Uninstall(i))
+                } else { action(mut v, "remove", tr(es, "Remove", "Eliminar"), t, false, .Menu("remove$i")) }
+            }
+        }
+    }
+}
+
+priv fn welcome(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let tint = if s.p.dark { ui.Color.from_rgb(0x451724, 1.0) } else { ui.Color.from_rgb(0xffdce2, 1.0) }
+    let surface = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(t.surface), to: tint }), radius: 22.0, clip_children: true })
+    v.row("welcome", ui.Box { h: .Fixed(302.0), align: .Center, pad: ui.Insets.all(36.0), gap: 28.0, style: surface }) { mut v =>
+        v.col("intro", ui.Box { gap: 16.0, max_w: 590.0 }) { mut v =>
+            heading(mut v, "greeting", tr(es, "What will you watch?", "¿Qué vas a ver?"), t, 32.0)
+            paragraph(mut v, "intro", tr(es,
+                "Browse movies and series with Cinemeta. Add a streaming provider to watch them, or start with your own addons.",
+                "Explora películas y series con Cinemeta. Añade un proveedor para verlas o empieza con tus propios complementos."), t.muted, t.font_md)
+            v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+                action(mut v, "start", tr(es, "Browse Cinemeta", "Explorar Cinemeta"), t, true, .Connect)
+                action(mut v, "addons", section_name(es, 3), t, false, .Nav(3))
+            }
+        }
+        v.spacer("middle", .Fill, .Fixed(1.0))
+        picture(mut v, "logo", s.art.mark, 182.0, 182.0)
+        v.decorative()
+    }
+}
+
+priv fn filters_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let b = s.browse
+    let library = s.section == 2
+    let order = s.p.profiles[s.p.selected].order
+    v.row("filters", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        if library {
+            action(mut v, "sort", "${order_name(es, order)}  ▾", t, false, .Menu("sort"))
+        } else if b.feed < b.feeds.len() {
+            let feed = b.feeds[b.feed]
+            action(mut v, "feed", "${feed_label(es, feed)}  ▾", t, false, .Menu("feed"))
+            if !feed.genres.is_empty() && b.query.is_empty() {
+                let name = if b.genre.is_empty() { tr(es, "All genres", "Géneros") } else { shortened(b.genre, 24) }
+                action(mut v, "genre", "$name  ▾", t, false, .Menu("genre"))
+            }
+        }
+        v.field("query", tr(es, "Search titles", "Buscar títulos"), if library { s.library_query } else { b.search }, field_style(mut v, t)) { move text => .Search(move text) }
+        if !library {
+            v.on_key(.Enter, ui.Mods {}, .Submit)
+            action(mut v, "submit", tr(es, "Search", "Buscar"), t, true, .Submit)
+            if !b.query.is_empty() { action(mut v, "clear", tr(es, "Clear", "Borrar"), t, false, .Feed(b.feed)) }
+        }
+    }
+    if s.menu != "feed" && s.menu != "genre" && s.menu != "sort" { return }
+    let labels: Vec<str> = []
+    let orders = ["last", "az", "za", "most", "watched", "unwatched", "continue"]
+    let genres: Vec<str> = []
+    if s.menu == "sort" {
+        for key in orders { labels.push(order_name(es, key)) }
+    } else if s.menu == "feed" {
+        for feed in b.feeds { labels.push(feed_label(es, feed)) }
+    } else if b.feed < b.feeds.len() {
+        let feed = b.feeds[b.feed]
+        if !feed.required { genres.push("") }
+        for genre in feed.genres { genres.push(genre.clone()) }
+        for genre in genres {
+            labels.push(if genre.is_empty() { tr(es, "All genres", "Todos los géneros") } else { shortened(genre, 35) })
+        }
+    }
+    let start = s.menu_page * 16
+    let end = std.num.min(start + 16, labels.len())
+    v.col("options", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: panel(mut v, t.surface, 14.0) }) { mut v =>
+        let row = start
+        while row < end {
+            v.row_ix(row, ui.Box { gap: 6.0 }) { mut v =>
+                for i in row..std.num.min(row + 4, end) {
+                    let active = if s.menu == "sort" { order == orders[i] } else if s.menu == "feed" { i == b.feed } else { genres[i] == b.genre }
+                    let msg: Msg = if s.menu == "sort" { .Sort(orders[i].clone()) } else if s.menu == "feed" { .Feed(i) } else { .Genre(genres[i].clone()) }
+                    let style = v.style(ui.Style {
+                        bg: .Some(if active { ink(t.accent) } else { ink(t.surface_secondary) }), radius: 7.0,
+                        color: .Some(if active { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
+                        font: font(13.0, ui.FACE_MEDIUM), text_trim: .Cap, pad: ui.Insets.xy(10.0, 8.0),
+                    })
+                    v.button_box("option$i", labels[i], .Fill, .Fixed(34.0), style, move msg)
+                }
+            }
+            row += 4
+        }
+        if labels.len() > 16 {
+            v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+                if start > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Options(s.menu_page - 1)) }
+                if end < labels.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Options(s.menu_page + 1)) }
+            }
+        }
+    }
+}
+
+priv fn poster(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, i: u64, width: f32) {
+    let card = s.cards[i]
+    let height = width * 1.48
+    let style = v.style(ui.Style {
+        hover_bg: .Some(ink(t.surface_secondary)), radius: 14.0, clip_children: true,
+        hover_border: .Some(ink(t.accent)), border_w: 1.5, border: .Some(ui.Color.clear()),
+    })
+    v.col_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(height + 64.0), gap: 4.0, pad: ui.Insets.all(4.0), style }) { mut v =>
+        let w = width - 8.0
+        let profile = s.p.profiles[s.p.selected]
+        v.stack("cover", ui.Box { h: .Fixed(height), style: panel(mut v, t.surface_secondary, 10.0) }) { mut v =>
+            if card.poster is .Some(url) && texture(s.art, url) is .Some(image) {
+                fitted(mut v, "poster", image, w, height, true, 10.0)
+            } else {
+                v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    picture(mut v, "mark", s.art.mark, 42.0, 42.0)
+                    let style = v.style(ui.Style { text_align: .Some(.Center), font: font(t.font_sm, ui.FACE_MEDIUM), color: .Some(ink(t.foreground)) })
+                    v.text_box("name", shortened(card.name, 65), .Fill, .Hug, style)
+                }
+            }
+            if record_index(profile, card) is .Some(j) {
+                let record = profile.records[j]
+                if record.position > 0 && record.duration > 0 {
+                    let fraction = std.f32.min(1.0, record.position.to_f32() / record.duration.to_f32())
+                    v.col("progress", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                        v.rect("played", ui.Box { w: .Fixed(w * fraction), h: .Fixed(4.0), style: panel(mut v, t.accent, 2.0) })
+                    }
+                }
+            }
+        }
+        line(mut v, "name", card.name, t.foreground, t.font_sm, ui.FACE_MEDIUM)
+        let info = card.release.clone() ?? kind_name(s.p.es, card.kind)
+        let rating = std.json.decode<str>(card.rating) ?? ""
+        line(mut v, "facts", if rating.is_empty() { info } else { "$info    ★  ${shortened(rating, 6)}" }, t.muted, t.font_xs)
+    }
+    v.on_click(.Open(i))
+    v.describe_click_label(card.name)
+}
+
+priv fn grid(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, from: u64, to: u64) {
+    let available = std.f32.max(300.0, v.width() - 144.0)
+    let columns = std.num.clamp((available / (if s.p.compact { 128.0 } else { 162.0 })).to_u64(), 2u64, 9u64)
+    let width = (available - 14.0 * (columns - 1).to_f32()) / columns.to_f32()
+    let row = from
+    while row < to {
+        v.row_ix(row, ui.Box { gap: 14.0 }) { mut v =>
+            for i in row..std.num.min(to, row + columns) { poster(s, mut v, t, i, width) }
+        }
+        row += columns
+    }
+}
+
+priv fn board(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let b = s.browse
+    if s.section != 0 { filters_view(s, mut v, t) }
+    if s.section != 2 && b.loading > 0 {
+        line(mut v, "progress", tr(es, "Fetching titles…", "Buscando títulos…"), t.muted, t.font_sm)
+    } else if s.section != 2 && b.failed {
+        v.row("failure", ui.Box { align: .Center }) { mut v =>
+            line(mut v, "reason", tr(es, "A catalog could not be reached.", "No se pudo acceder a un catálogo."), t.muted, t.font_sm)
+            action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, if b.next.is_some() { .More } else { .Submit })
+        }
+    }
+    if s.cards.is_empty() {
+        if s.section == 2 {
+            empty_panel(mut v, t, tr(es, "No titles here", "No hay títulos"),
+                tr(es, "Save a title from its details page or choose a different filter.", "Guarda un título desde su ficha o elige otro filtro."),
+                section_name(es, 1), .Nav(1))
+        } else if !s.installing.is_empty() {
+            line(mut v, "connecting", tr(es, "Connecting to addons…", "Conectando con los complementos…"), t.muted, t.font_md)
+        } else if s.p.installed.is_empty() {
+            welcome(s, mut v, t)
+        } else if b.feeds.is_empty() && b.query.is_empty() {
+            empty_panel(mut v, t, tr(es, "Add a catalog", "Añade un catálogo"),
+                tr(es, "Install or reconnect a catalog addon to start browsing.", "Instala o reconecta un catálogo para empezar a explorar."),
+                section_name(es, 3), .Nav(3))
+        } else if s.section == 0 && !s.p.board {
+            empty_panel(mut v, t, tr(es, "Continue watching", "Seguir viendo"),
+                tr(es, "Titles in progress will appear here.", "Aquí aparecerán los títulos que empieces a ver."), section_name(es, 1), .Nav(1))
+        } else if b.loading == 0 && !b.failed {
+            line(mut v, "none", tr(es, "No matching titles.", "No se encontraron títulos."), t.muted, t.font_md)
+        }
+        return
+    }
+    let start = s.grid_page * GRID
+    let end = std.num.min(start + GRID, s.cards.len())
+    let split = if s.section == 0 { std.num.clamp(s.continuing, start, end) } else { start }
+    if start < split {
+        heading(mut v, "continue", order_name(es, "continue"), t, t.font_lg)
+        grid(s, mut v, t, start, split)
+    }
+    if split < end {
+        if s.section == 0 {
+            let profile = s.p.profiles[s.p.selected]
+            let title = if profile.recommendations && !profile.records.is_empty() { tr(es, "For you", "Para ti") } else { tr(es, "Explore", "Explorar") }
+            v.row("recommended", ui.Box { align: .Center }) { mut v =>
+                line(mut v, "heading", title, t.foreground, t.font_lg, ui.FACE_BOLD)
+                action(mut v, "more", tr(es, "See all", "Ver todo"), t, false, .Nav(1))
+            }
+        }
+        grid(s, mut v, t, split, end)
+    }
+    v.row("pagination", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        if start > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Page(s.grid_page - 1)) }
+        line(mut v, "range", "${start + 1}–$end  /  ${s.cards.len()}", t.muted, t.font_sm)
+        if end < s.cards.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Page(s.grid_page + 1)) }
+        else if s.section == 1 && b.next.is_some() && b.loading == 0 {
+            action(mut v, "more", tr(es, "Load more", "Cargar más"), t, true, .More)
+        }
+    }
+}

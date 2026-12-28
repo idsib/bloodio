@@ -1,0 +1,339 @@
+namespace bloodio
+
+// Blood passes a transparent word as a Win32 HANDLE only when its field is private.
+@derive(Copy)
+@repr(transparent)
+priv struct PipeHandle { priv addr: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Transferred { value: u32 }
+
+priv extern service PipeHost {
+    @target(os: "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: Option<PipeHandle>,
+        create: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    @target(os: "windows") fn owner(handle: u64, mut pid: u32) -> i32 = "GetNamedPipeServerProcessId";
+    @target(os: "windows") fn mode(handle: u64, mut flags: u32, max: u64, timeout: u64) -> i32 = "SetNamedPipeHandleState";
+    @target(os: "windows") fn peek(handle: u64, buf: u64, count: u32, read: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe";
+    @target(os: "windows") fn read(handle: Option<PipeHandle>, @ptr mut bytes: [u8], count: u32,
+        mut n: Option<Transferred>, overlapped: Option<PipeHandle>) -> i32 = "ReadFile";
+    @target(os: "windows") fn write(handle: Option<PipeHandle>, @ptr bytes: [u8], count: u32,
+        mut n: Option<Transferred>, overlapped: Option<PipeHandle>) -> i32 = "WriteFile";
+    @target(os: "windows") fn close(handle: u64) -> i32 = "CloseHandle";
+}
+
+// One detached mpv process, addressed through a private IPC socket or named pipe.
+priv struct Mpv {
+    dir: str = "",
+    endpoint: str = "",
+    pid: u32 = 0,
+    socket: i32 = -1,
+    pipe: u64 = 0,
+    inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    started: u64 = 0,
+}
+
+priv fn mpv_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let home = std.sys.home_dir() ?? ""
+        for path in ["/Applications/mpv.app/Contents/MacOS/mpv", "$home/Applications/mpv.app/Contents/MacOS/mpv",
+            "/opt/homebrew/bin/mpv", "/usr/local/bin/mpv", "/opt/local/bin/mpv"] {
+            if std.sys.which(path, .BinaryOnly) is .Some(binary) { return .Some(binary.clone()) }
+        }
+    }
+    if std.os.target() is .Windows {
+        let programs = std.sys.Env.var("ProgramFiles") ?? "C:\\Program Files"
+        let binary = std.path.join_in(.Windows, programs, "mpv\\mpv.exe")
+        if std.sys.which(binary, .BinaryOnly).is_some() { return .Some(move binary) }
+    }
+    std.sys.which(if std.os.target() is .Windows { "mpv.exe" } else { "mpv" }, .BinaryOnly)
+}
+
+priv fn scratch() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let .Ok(uuid) = try std.Uuid.v4() else { return .None }
+    let parent = std.sys.temp_dir()
+    if !std.path.is_abs_in(std.path.host_flavor(), parent) { return .None }
+    if !(std.os.target() is .Windows) && parent.len() > 52 { parent = "/tmp" }
+    let dir = std.path.join_in(std.path.host_flavor(), parent, "bloodio-${uuid.text()}")
+    if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() { return .None }
+    .Some(move dir)
+}
+
+priv fn mpv_args(p: PlayerPrefs, socket: str, keys: str, headless: bool) -> Vec<str> {
+    let args: Vec<str> = [
+        "--no-config", "--no-terminal", "--idle=yes", "--title=Bloodio", "--input-ipc-server=$socket", "--input-conf=$keys",
+        "--load-scripts=no", "--ytdl=no", "--tls-verify=yes", "--access-references=no", "--load-unsafe-playlists=no",
+        "--autoload-files=no", "--sub-auto=no", "--audio-file-auto=no", "--resume-playback=no", "--save-position-on-quit=no",
+        "--sid=no", "--sub-font-size=${p.sub_size}", "--sub-ass-override=force", "--volume=${p.volume}",
+        "--cache-secs=${p.buffer}", "--demuxer-readahead-secs=${p.buffer}", "--network-timeout=15",
+        if p.hardware { "--hwdec=auto-safe" } else { "--hwdec=no" },
+        if p.surround { "--audio-channels=auto" } else { "--audio-channels=stereo" },
+        if p.fullscreen { "--fullscreen=yes" } else { "--fullscreen=no" },
+    ]
+    if p.bitrate > 0 && p.bitrate <= 1000 { args.push("--hls-bitrate=${p.bitrate * 1000000}") }
+    if mpv_options(p.config) is .Some(custom) { for opt in custom { args.push(opt.clone()) } }
+    if headless { args.push("--vo=null"); args.push("--ao=null"); args.push("--no-osc") }
+    move args
+}
+
+priv fn open_mpv(binary: str, p: PlayerPrefs, headless: bool) -> Option<Mpv>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock } {
+    let .Ok(uuid) = try std.Uuid.v4() else { return .None }
+    let .Some(dir) = scratch() else { return .None }
+    let endpoint = if std.os.target() is .Windows { "\\\\.\\pipe\\bloodio-${uuid.text()}" } else { std.path.join(dir, "ipc") }
+    let keys = std.path.join_in(std.path.host_flavor(), dir, "input.conf")
+    let step = std.num.clamp(p.seek_seconds, 1, 120)
+    let escape = if p.escape { "set fullscreen no" } else { "ignore" }
+    let bindings = "LEFT seek -$step relative+exact\nRIGHT seek $step relative+exact\nESC $escape\n"
+    if (try private_write(keys, bindings)).is_err() { let _ = try std.sys.Fs.remove_tree(dir); return .None }
+    let cmd = std.sys.command(binary)
+    cmd.args = mpv_args(p, endpoint, keys, headless)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else {
+        let _ = try std.sys.Fs.remove_tree(dir)
+        return .None
+    }
+    child.close_stdin()
+    match child.detach() {
+        .Ok(pid) => .Some(Mpv { dir: move dir, endpoint: move endpoint, pid, started: std.sys.Clock.now() }),
+        .Err(error) => {
+            let std.sys.IoDetachError { child, error: _ } = error
+            child.abort()
+            let _ = try std.sys.Fs.remove_tree(dir)
+            .None
+        }
+    }
+}
+
+priv fn connect_mpv(mut m: Mpv) -> bool needs { std.sys.Unix, PipeHost } {
+    if std.os.target() is .Windows {
+        let name = std.sys.utf8_to_utf16_nul(m.endpoint)
+        let pipe = PipeHost.open(name.view_of(), 0xc0000000, 0, .None, 3, 0, 0)
+        if pipe == 0 || pipe == std.u64.MAX { return false }
+        let pid = 0u32
+        let mode = 1u32
+        if PipeHost.owner(pipe, mut pid) == 0 || pid == 0 || pid != m.pid || PipeHost.mode(pipe, mut mode, 0, 0) == 0 {
+            let _ = PipeHost.close(pipe)
+            return false
+        }
+        m.pipe = pipe
+        return true
+    }
+    let .Ok(fd) = try std.sys.Unix.connect(m.endpoint) else { return false }
+    m.socket = std.os.into_raw(fd)
+    true
+}
+
+priv fn mpv_write(m: Mpv, text: str) -> bool needs { std.sys.Net, PipeHost } {
+    if text.len() > 131072 { return false }
+    if std.os.target() is .Windows {
+        if m.pipe == 0 { return false }
+        let n: Option<Transferred> = .Some(Transferred { value: 0 })
+        let ok = PipeHost.write(.Some(PipeHandle { addr: m.pipe }), text, text.len().to_u32(), mut n, .None)
+        return ok != 0 && n is .Some(done) && done.value.to_u64() == text.len()
+    }
+    if m.socket < 0 { return false }
+    let fd = std.os.from_raw(m.socket)
+    let sent = try std.sys.Net.send(fd, text)
+    let _ = std.os.into_raw(fd)
+    sent.is_ok()
+}
+
+priv fn mpv_read(mut m: Mpv) -> bool needs { std.sys.Net, PipeHost } {
+    if m.inbox.len() >= 2097152 { return false }
+    if std.os.target() is .Windows {
+        if m.pipe == 0 { return false }
+        let available = 0u32
+        if PipeHost.peek(m.pipe, 0, 0, 0, mut available, 0) == 0 { return false }
+        if available == 0 { return false }
+        let count = std.num.min(available, 65536)
+        let bytes = std.bytes.Bytes.zeroed(count.to_u64())
+        let n: Option<Transferred> = .Some(Transferred { value: 0 })
+        if PipeHost.read(.Some(PipeHandle { addr: m.pipe }), mut bytes.slice_mut(0, count.to_u64()), count, mut n, .None) == 0 { return false }
+        let .Some(done) = n else { return false }
+        if done.value == 0 || done.value > count { return false }
+        m.inbox.push_bytes(bytes.view_of()[0..done.value.to_u64()])
+        return true
+    }
+    if m.socket < 0 { return false }
+    let fd = std.os.from_raw(m.socket)
+    defer { let _ = std.os.into_raw(fd) }
+    let .Ok(count) = try std.sys.Net.readable(fd) else { return false }
+    if count == 0 { return false }
+    (std.sys.Net.recv_upto(fd, mut m.inbox, std.num.min(count, 65536)) ?? 0) > 0
+}
+
+priv fn close_mpv(move m: Mpv) needs { std.sys.Fs, std.sys.Net, PipeHost } {
+    let _ = mpv_write(m, "{\"command\":[\"quit\"]}\n")
+    if std.os.target() is .Windows && m.pipe != 0 { let _ = PipeHost.close(m.pipe) }
+    if m.socket >= 0 { std.sys.Net.close_quiet(std.os.from_raw(m.socket)) }
+    if !m.dir.is_empty() { let _ = try std.sys.Fs.remove_tree(m.dir) }
+}
+
+priv fn ipc_command(args: str, id: u64 = 0) -> str {
+    "{\"command\":[$args],\"request_id\":$id}\n"
+}
+
+priv fn load_media(path: str) -> str {
+    ipc_command("\"loadfile\",${std.json.encode(path)},\"replace\"", 1)
+}
+
+priv fn observe() -> str {
+    let commands = ""
+    let id = 1u64
+    for property in ["pause", "time-pos", "duration", "track-list", "aid", "sid", "volume", "window-minimized", "fullscreen", "seekable", "paused-for-cache"] {
+        commands.push(ipc_command("\"observe_property\",$id,\"$property\""))
+        id += 1
+    }
+    move commands
+}
+
+/// Remove and decode every complete newline-terminated IPC message, keeping a partial tail.
+priv fn mpv_lines(mut m: Mpv) -> Vec<str> {
+    let lines: Vec<str> = []
+    loop {
+        let view = m.inbox.view_of()
+        if view.len() == 0 { break }
+        let at = std.bytes.find_byte(view, 0, view.len(), 10)
+        if at >= view.len() { break }
+        if at > 1048576 { m.inbox.clear(); break }
+        lines.push(std.text.from_utf8_slice(view[0..at]) ?? "")
+        let rest = std.bytes.Bytes.with_capacity(view.len() - at - 1)
+        if at + 1 < view.len() { rest.push_bytes(view[at + 1..view.len()]) }
+        m.inbox = move rest
+    }
+    lines
+}
+
+priv fn mpv_property(name: str, value: str) -> str {
+    "{\"command\":[\"set_property\",${std.json.encode(name)},$value]}\n"
+}
+
+priv fn mpv_command(args: str) -> str {
+    "{\"command\":[$args]}\n"
+}
+
+priv fn write_test_wav(path: str) -> bool needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.new()
+    data.push_str("RIFF")
+    data.push_u32_le(36 + 8000)
+    data.push_str("WAVEfmt ")
+    data.push_u32_le(16)
+    data.push_u16_le(1)
+    data.push_u16_le(1)
+    data.push_u32_le(8000)
+    data.push_u32_le(8000)
+    data.push_u16_le(1)
+    data.push_u16_le(8)
+    data.push_str("data")
+    data.push_u32_le(8000)
+    for _ in 0..8000 { data.push_byte(128) }
+    !(try private_write(path, data.view_of())).is_err()
+}
+
+priv fn player_check() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, PipeHost } {
+    let .Some(binary) = mpv_path() else { return 10 }
+    let .Some(dir) = scratch() else { return 11 }
+    let wav = std.path.join_in(std.path.host_flavor(), dir, "tone.wav")
+    let srt_path = std.path.join_in(std.path.host_flavor(), dir, "probe.srt")
+    let sub = "1\n00:00:00,000 --> 00:00:00,800\nBloodio subtitle probe\n"
+    if !write_test_wav(wav) || (try private_write(srt_path, sub)).is_err() {
+        let _ = try std.sys.Fs.remove_tree(dir)
+        return 12
+    }
+    let .Some(mpv) = open_mpv(binary, PlayerPrefs { volume: 0, pause_minimized: false }, true) else {
+        let _ = try std.sys.Fs.remove_tree(dir)
+        return 13
+    }
+    let connected = false
+    let until = std.sys.Clock.now() + 8000000000
+    while std.sys.Clock.now() < until {
+        if connect_mpv(mut mpv) { connected = true; break }
+        std.time.sleep(std.time.Duration { ns: 50000000 })
+    }
+    if !connected {
+        close_mpv(move mpv)
+        let _ = try std.sys.Fs.remove_tree(dir)
+        return 14
+    }
+    let sent = mpv_write(mpv, observe()) && mpv_write(mpv, load_media(wav))
+    let loaded = false
+    let ended = false
+    let duration_ok = false
+    let paused_ack = false
+    let sub_ack = false
+    let sent_commands = false
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 10000000000 && !ended {
+        let reads = 0u64
+        while mpv_read(mut mpv) && reads < 16 { reads += 1 }
+        let lines = mpv_lines(mut mpv)
+        for line in lines {
+            let root = std.json.Cursor.new(line)
+            let event = root.str_or("event", "") ?? ""
+            if event == "file-loaded" {
+                loaded = true
+                if !sent_commands {
+                    sent_commands = true
+                    let _ = mpv_write(mpv, mpv_property("volume", "0"))
+                    let _ = mpv_write(mpv, mpv_property("pause", "true"))
+                    let _ = mpv_write(mpv, mpv_command("\"seek\",0.6,\"absolute+exact\""))
+                    let _ = mpv_write(mpv, ipc_command("\"sub-add\",${std.json.encode(srt_path)},\"select\"", 2))
+                }
+            } else if event == "property-change" {
+                let name = root.str_or("name", "") ?? ""
+                let data = root.opt_field("data") ?? .None
+                if name == "duration" && data is .Some(value) {
+                    if (try value.as_f64()) is .Ok(seconds) && seconds > 0.0 { duration_ok = true }
+                } else if name == "pause" && data is .Some(value) {
+                    if (try value.as_bool()) is .Ok(true) {
+                        paused_ack = true
+                        let _ = mpv_write(mpv, mpv_property("pause", "false"))
+                    }
+                }
+            } else if event.is_empty() {
+                if (root.opt_u64("request_id") ?? .None) == .Some(2) && (root.str_or("error", "") ?? "") == "success" { sub_ack = true }
+            } else if event == "end-file" {
+                if (root.str_or("reason", "") ?? "") == "eof" { ended = true }
+            }
+        }
+        if !ended { std.time.sleep(std.time.Duration { ns: 20000000 }) }
+    }
+    close_mpv(move mpv)
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let code = 0u8
+    if !sent { code |= 1 }
+    if !loaded { code |= 2 }
+    if !ended { code |= 4 }
+    if !duration_ok { code |= 8 }
+    if !paused_ack { code |= 16 }
+    if !sub_ack { code |= 32 }
+    if code == 0 { 0 } else { 100 + code }
+}
+
+test "mpv startup disables implicit media, user scripts and unverified TLS; IPC frames encode paths once" {
+    let opts = mpv_args(PlayerPrefs { surround: true, hardware: false, bitrate: 3, config: "deband=yes" }, "socket", "keys", false)
+    assert opts.contains("--audio-channels=auto") && opts.contains("--hwdec=no") && opts.contains("--hls-bitrate=3000000")
+    assert opts.contains("--access-references=no") && opts.contains("--tls-verify=yes") && opts.contains("--no-config")
+    assert opts.contains("--load-scripts=no") && opts.contains("--deband=yes")
+    let path = "/file \"one\".mkv\nquit"
+    let frame = load_media(path)
+    assert frame.lines().len() == 1
+    let cmd = std.json.Cursor.new(frame).field("command")?.decode<Vec<str>>()?
+    assert cmd.len() == 3 && cmd[1] == path && cmd[0] == "loadfile"
+}
+
+test "IPC line framing preserves partial JSON and decodes set_property" {
+    let m = Mpv {}
+    m.inbox.push_str("{\"event\":\"file-lo")
+    assert mpv_lines(mut m).is_empty() && m.inbox.to_str()? == "{\"event\":\"file-lo"
+    m.inbox.push_str("aded\"}\n{\"event\":\"end-file\",\"reason\":\"eof\"}\n")
+    let lines = mpv_lines(mut m)
+    assert lines.len() == 2 && lines[0] == "{\"event\":\"file-loaded\"}" && m.inbox.len() == 0
+    let paused = mpv_property("pause", "true")
+    assert paused == "{\"command\":[\"set_property\",\"pause\",true]}\n"
+}
