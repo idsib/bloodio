@@ -9,7 +9,8 @@ PowerShell or `sha256sum FILE` on Linux.
 
 - **macOS 15 or later:** open the DMG or extract the ZIP, then drag
   Bloodio to Applications. Install [mpv](https://mpv.io/installation/) in
-  Applications or use `brew install mpv`. Bloodio also checks your personal
+  Applications. On Apple Silicon you can also use `brew install mpv`.
+  Bloodio also checks your personal
   Applications folder, MacPorts and `PATH`. Mac builds are ad-hoc signed,
   without Developer ID or notarization. Gatekeeper may block the download.
 - **Windows x64 (experimental):** run Setup for the current user or extract

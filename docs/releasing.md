@@ -20,6 +20,8 @@
 | Linux x86_64 and arm64 | Extract tar.gz and DEB independently. Open native X11 windows and render Vulkan snapshots with the packaged shared library. |
 | Windows x86_64 | Render using Direct3D WARP. Extract the ZIP, install Setup into a temporary directory, launch both copies, then verify uninstallation. |
 
+The Mac jobs verify the SHA-256 and CPU of mpv's 0.42.0 macOS 15 bundles
+for the playback test. The app packages exclude mpv.
 On a matching Mac, repeat a trusted image's launch and layout checks with
 `.build/packaging/bin/python scripts/dmg.py --verify "dist/Bloodio-macOS-$(uname -m).dmg"`.
 

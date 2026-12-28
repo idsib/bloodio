@@ -18,8 +18,6 @@ jobs:
       BLOOD_TOOLCHAIN_AUTO: "0"
       BLOOD_JOBS: "3"
       BLOOD_THREADS: "4"
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -58,7 +56,20 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = "${TARGET#macOS-}"
-          brew install mpv
+          # Homebrew no longer provides Intel bottles. Use mpv's macOS 15 test bundles.
+          if [[ $TARGET == macOS-arm64 ]]; then
+            cpu=arm
+            sha=be1b8d2445e6880860869c080b8710dee189721f1fa4689840db6a2c10d7be69
+          else
+            cpu=intel
+            sha=2d2f34350ff844b6014c35f21ca142937275e19c0c673150a8564fcd2f3bfa14
+          fi
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o .build/mpv.zip \
+            "https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-macos-15-$cpu.zip"
+          echo "$sha  .build/mpv.zip" | shasum -a 256 -c -
+          unzip -p .build/mpv.zip mpv.tar.gz | tar -xzf - -C .build
+          lipo .build/mpv.app/Contents/MacOS/mpv -verify_arch "$(uname -m)"
+          export PATH="$PWD/.build/mpv.app/Contents/MacOS:$PATH"
           bash scripts/package.sh --player-check --live
       - name: Build and launch Linux packages with Vulkan on X11
         if: runner.os == 'Linux'
