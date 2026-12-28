@@ -22,6 +22,9 @@
 
 The Mac jobs verify the SHA-256 and CPU of mpv's 0.42.0 macOS 15 bundles
 for the playback test. The app packages exclude mpv.
+Intel waits for the Apple Silicon job to build its compiler. If GitHub
+cannot assign a macOS 15 runner, rerun the affected job and its dependents.
+Retries use macOS 26 runners with the same macOS 15 deployment target.
 On a matching Mac, repeat a trusted image's launch and layout checks with
 `.build/packaging/bin/python scripts/dmg.py --verify "dist/Bloodio-macOS-$(uname -m).dmg"`.
 

@@ -15,7 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { host: macos-15, target: macOS-arm64 }
           - { host: ubuntu-24.04, target: Linux-x86_64 }
           - { host: ubuntu-24.04-arm, target: Linux-arm64 }
           - { host: windows-2025, target: Windows-x86_64 }
@@ -23,10 +22,15 @@ jobs:
     with:
       host: ${{ matrix.host }}
       target: ${{ matrix.target }}
-  intel:
-    needs: desktop
-    if: ${{ !cancelled() && needs.desktop.result != 'cancelled' }}
+  apple:
     uses: ./.github/workflows/native.yml
     with:
-      host: macos-15-intel
+      # Use the other hosted image on retry if GitHub cannot assign a macOS 15 runner.
+      host: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-26' }}
+      target: macOS-arm64
+  intel:
+    needs: apple
+    uses: ./.github/workflows/native.yml
+    with:
+      host: ${{ github.run_attempt == '1' && 'macos-15-intel' || 'macos-26-intel' }}
       target: macOS-x86_64
