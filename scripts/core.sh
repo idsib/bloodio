@@ -5,10 +5,7 @@ exe=
 case "$(uname -s)" in
   MINGW*|MSYS*) exe=.exe; compiler=bin/blood.exe ;;
   Darwin) compiler=blood; export MACOSX_DEPLOYMENT_TARGET=15.0 ;;
-  Linux)
-    compiler=blood
-    export BLOOD_CC="$root/scripts/linux/clang"
-    export LD_LIBRARY_PATH="$root/.build/toolchain/wgpu/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+  Linux) compiler=blood; export BLOOD_CC="$root/scripts/linux/clang" ;;
   *) exit 1 ;;
 esac
 blood=${BLOOD_BIN:-"$root/.build/toolchain/$compiler"}

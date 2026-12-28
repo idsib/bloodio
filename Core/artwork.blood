@@ -40,6 +40,7 @@ priv fn request_art(mut s: App) {
     }
     s.queue.retain { w => w.job != .Image }
     s.art.wanted.clear()
+    if s.addons.is_empty() { return }
     if s.detail.details is .Some(details) {
         want(mut s.art, mut s.queue, details.item.background, 1600)
         want(mut s.art, mut s.queue, details.item.logo, 640)

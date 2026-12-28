@@ -1,22 +1,27 @@
 Package {
     name: "bloodio"
+    version: "0.3.0"
     entry: "bloodio.main"
+    windows: Windows { icon: "Bloodio.ico", product: "Bloodio", description: "Bloodio desktop media client" }
     ffi: Ffi {
         symbols: [
             "SecKeychainAddGenericPassword", "SecKeychainFindGenericPassword", "SecKeychainItemFreeContent",
             "SecKeychainItemModifyAttributesAndData", "SecKeychainItemDelete", "CFRelease",
             "CredWriteA", "CredReadA", "CredDeleteA", "CredFree", "memcpy",
             "CFLocaleCopyPreferredLanguages", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFStringGetCString",
+            "CFStringCreateWithCString", "CFPropertyListCreateWithData", "CFDictionaryGetTypeID", "CFDictionaryGetValue",
+            "CFGetTypeID", "CFDataCreate", "CFDataGetTypeID", "CFDataGetLength", "CFDataGetBytePtr",
             "GetUserDefaultLocaleName", "CreateFileW", "GetNamedPipeServerProcessId", "PeekNamedPipe",
             "SetNamedPipeHandleState", "ReadFile", "WriteFile", "CloseHandle",
         ]
         macos: Link { frameworks: ["Security", "CoreFoundation"] }
-        windows: Link { libs: ["advapi32", "kernel32"] }
+        windows: Link { libs: ["advapi32", "kernel32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
-        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        // juddisjudd's Windows header fix for anomalyco/blood#214, in the shared GitHub fork network.
+        Dep { name: "ui.desktop", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "9a61ebb830e580c2813a07f00ff2e31fdb717ba4", path: "pkg/ui/desktop" }, allow_ffi: true }
         Dep { name: "image", source: .Blood }
         Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "9ba142db506c52d034abbe92f3d2b79d4418cfe3", path: "packages/core" } }
         Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "9ba142db506c52d034abbe92f3d2b79d4418cfe3", path: "packages/theme" } }

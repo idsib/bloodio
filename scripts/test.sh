@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bash scripts/core.sh test
+if [[ $(uname -s) == Darwin ]]; then python3 scripts/check-migration.py; fi
 bin=.build/desktop/Bloodio
 case $(uname -s) in MINGW*|MSYS*) bin+=.exe ;; esac
 for scene in home profiles player playing; do

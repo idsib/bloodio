@@ -66,10 +66,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-19 lld-19 patchelf libwayland-dev \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev \
-            libfontconfig-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core xvfb xauth mpv
+            libfontconfig-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core xvfb xauth mpv \
+            dbus-daemon gnome-keyring libsecret-tools
           sudo install -Dm644 .build/toolchain/wgpu/include/webgpu/*.h -t /usr/local/include/bloodio-v29/webgpu
           export XDG_RUNTIME_DIR=$(mktemp -d)
           xvfb-run -a -s '-screen 0 1600x1000x24' bash scripts/package.sh --player-check
+          dbus-run-session -- bash -eu <<'EOF'
+          printf 'temporary' | gnome-keyring-daemon --unlock --components=secrets
+          .build/desktop/Bloodio --vault-check
+          EOF
       - name: Build and launch Windows packages with Direct3D WARP
         if: runner.os == 'Windows'
         env:

@@ -23,8 +23,9 @@
 - Subtitle matching uses stream hints or bounded MovieHash reads, concurrent
   provider requests, forced and regional tracks, and up to three automatic
   candidates. Provider and local subtitle files are converted to plain SRT.
-- Preferences now use a separate local store. Previous 0.2.0 data remains
-  in place; profiles, addons and account connections need to be set up again.
+- On the first Mac launch, Bloodio copies compatible 0.2.0 profiles, bookmarks
+  and progress into its new store. The old data stays in place. Reinstall
+  addons, reconnect Trakt and choose your preferred tracks again.
 - macOS apps are ad-hoc signed. Installers and Windows builds are unsigned.
   Apple notarization is unavailable. Windows support is experimental.
 

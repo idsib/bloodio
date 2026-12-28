@@ -394,7 +394,7 @@ priv fn player_save(mut s: App) {
     if !s.p.profiles[i].remember { return }
     let pos = std.f64.max(p.position, 0.0).to_u64()
     let dur = std.f64.max(p.duration, 1.0).to_u64()
-    s.player.counted = progress(mut s.p.profiles[i], card, p.video, pos, dur, s.now.to_u64())
+    s.player.counted = progress(mut s.p.profiles[i], card, p.video, pos, dur, std.num.max(0i64, s.now).to_u64() * 1000)
     s.dirty = true
 }
 

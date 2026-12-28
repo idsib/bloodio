@@ -362,15 +362,30 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
 
 priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<Work>, output: std.sync.Channel<Response>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, Vault, DesktopHost, PipeHost } {
-    let r = ui.app.Runner.open<u64, Msg>()
+    // The Linux swapchain does not support PNG readback; use the same GPU renderer offscreen.
+    let r = if std.os.target() is .Linux && !snapshot.is_empty() && scene != "window" {
+        ui.app.Runner.open_headless<u64, Msg>()
+    } else { ui.app.Runner.open<u64, Msg>() }
     defer r.close()
     let s = App { now: std.sys.Clock.wall().ns / 1000000000, device: device_language() }
     let dir = if snapshot.is_empty() { directory() ?? "" } else { "" }
     s.updater.name = distribution()
     if !dir.is_empty() { s.updater.folder = std.path.join(dir, "Updates") }
     if snapshot.is_empty() {
-        if !dir.is_empty() && (try load_prefs(dir)) is .Ok(saved) { s.section = saved.startup; s.p = move saved }
-        else { s.readonly = true }
+        if dir.is_empty() { s.readonly = true }
+        else {
+            match try load_prefs(dir) {
+                .Ok(saved) => { s.section = saved.startup; s.p = move saved }
+                .Err(err) => {
+                    if err.kind != .NotFound { s.readonly = true }
+                    else if mac_profiles() is .Some(previous) {
+                        s.p = move previous
+                        s.dirty = true
+                        s.notice = "Imported your Bloodio 0.2.0 profiles and library. Reinstall addons and reconnect Trakt."
+                    }
+                }
+            }
+        }
     }
     s.server.input = s.p.server.clone()
     r.wake_now()
@@ -387,7 +402,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
     if snapshot.is_empty() { refresh_cards(mut s); restore_addons(mut s) }
     else {
         match scene {
-            "home" | "splash" => {}
+            "home" | "splash" | "window" => {}
             "addons" => navigate(mut s, 3)
             "library" => navigate(mut s, 2)
             "settings" => navigate(mut s, 4)
@@ -476,6 +491,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
             r.invalidate(0)
             r.wake_now()
             let _ = r.next(mut s, shell, draw, update)
+            if scene == "window" { return if r.open_error_count() == 0 { 0 } else { 2 } }
             let saved = false
             let _ = r.with_window(0) { mut sh => saved = sh.screenshot(snapshot) }
             return if saved { 0 } else { 4 }
@@ -497,8 +513,9 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--live" { return live_network() }
         if args.len() == 1 && args[0] == "--vault-check" { return vault_check() }
         if args.len() == 1 && args[0] == "--player-check" { return player_check() }
-        let snapshot = if args.len() >= 2 && args[0] == "--snapshot" { args[1].clone() } else { "" }
-        let scene = if args.len() == 3 && !snapshot.is_empty() { args[2].clone() } else { "home" }
+        let window_check = args.len() == 1 && args[0] == "--window-check"
+        let snapshot = if window_check { "-" } else if args.len() >= 2 && args[0] == "--snapshot" { args[1].clone() } else { "" }
+        let scene = if window_check { "window" } else if args.len() == 3 && !snapshot.is_empty() { args[2].clone() } else { "home" }
         let curl = curl_path()
         let input = std.sync.Channel.new<Work>(4)
         let output = std.sync.Channel.new<Response>(4)

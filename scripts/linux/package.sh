@@ -11,6 +11,7 @@ temp=$(mktemp -d "$PWD/.build/package.XXXXXX")
 trap 'rm -rf "$temp"' EXIT
 tar -czf "$out.tar.gz" -C .build/portable Bloodio
 tar -xzf "$out.tar.gz" -C "$temp"
+"$temp/Bloodio/Bloodio" --window-check
 "$temp/Bloodio/Bloodio" --snapshot "$temp/portable.png" profiles
 test -s "$temp/portable.png"
 base="$temp/deb"
@@ -40,5 +41,6 @@ Description: Native Bloodio desktop media client
 EOF
 dpkg-deb --root-owner-group --build "$base" "$out.deb"
 dpkg-deb --extract "$out.deb" "$temp/check"
+"$temp/check/usr/bin/bloodio" --window-check
 "$temp/check/usr/bin/bloodio" --snapshot "$temp/deb.png" home
 test -s "$temp/deb.png"

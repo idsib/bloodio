@@ -13,7 +13,7 @@ case $(uname -s) in
       cp .build/desktop/{Bloodio,libwgpu_native.so} "$dest/"
       bash scripts/linux/package.sh
     else
-      cp .build/desktop/Bloodio.exe assets/branding/Bloodio.ico "$dest/"
+      cp .build/desktop/Bloodio.exe "$dest/"
       pwsh -NoProfile -File scripts/windows/package.ps1
     fi
     exit 0 ;;

@@ -1,4 +1,4 @@
 #!/bin/sh
 set -eu
-gpu="$(dirname "$0")/../../.build/toolchain/wgpu"
-exec clang-19 -Qunused-arguments -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include/bloodio-v29 -L"$gpu/lib" -Wl,-rpath,'$ORIGIN' "$@"
+gpu="$(cd "$(dirname "$0")/../../.build/toolchain/wgpu/lib" && pwd)"
+exec clang-19 -Qunused-arguments -DUI_LINUX_HAS_WGPU=1 -I/usr/local/include/bloodio-v29 -L"$gpu" -Wl,-rpath,"$gpu" "$@"

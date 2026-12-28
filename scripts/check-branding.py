@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in (16, 32, 128, 256, 512):
         for scale, suffix in ((1, ""), (2, "@2x")):
             check_png(icons / f"icon_{n}x{n}{suffix}.png", (n * scale, n * scale))
-ico = (root / "Bloodio.ico").read_bytes()
+ico = (root.parents[1] / "Core/Bloodio.ico").read_bytes()
 assert struct.unpack_from("<HHH", ico) == (0, 1, 7)
 for i, size in enumerate((16, 24, 32, 48, 64, 128, 256)):
     w, h, length, start = struct.unpack_from("<BB6xII", ico, 6 + 16 * i)

@@ -82,4 +82,4 @@ with TemporaryDirectory() as temp:
             png("app-icon", size * scale, size * scale, icons / f"icon_{size}x{size}{suffix}.png")
     run(["iconutil", "-c", "icns", icons, "-o", root / "Bloodio.icns"], check=True)
 with Image.open(root / "app-icon.png") as icon:
-    icon.convert("RGBA").save(root / "Bloodio.ico", sizes=[(i, i) for i in (16, 24, 32, 48, 64, 128, 256)])
+    icon.convert("RGBA").save(root.parents[1] / "Core/Bloodio.ico", sizes=[(i, i) for i in (16, 24, 32, 48, 64, 128, 256)])
