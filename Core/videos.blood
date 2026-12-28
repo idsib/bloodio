@@ -7,6 +7,7 @@ priv struct Video {
     season: Option<u64>,
     episode: Option<u64>,
     overview: Option<str>,
+    thumbnail: Option<str>,
     released: Option<i64>,
     streams: Vec<Source>,
 }
@@ -41,7 +42,8 @@ priv fn video(row: std.json.Cursor) -> Video fails { std.json.Bad } {
     }
     Video {
         id: move id, title: move title, season: row.opt_u64("season") ?? .None, episode,
-        overview: row.opt_str("overview") ?? .None, released, streams: move inline,
+        overview: row.opt_str("overview") ?? .None, thumbnail: row.opt_str("thumbnail") ?? .None,
+        released, streams: move inline,
     }
 }
 
@@ -52,9 +54,10 @@ priv fn sequence(v: Video) -> u64 {
     season * 4294967296u64 + (v.episode ?? 4294967295u64)
 }
 
-priv fn selection(data: [u8], preferred: str, now: i64) -> str fails { std.json.Bad } {
+priv fn selection(data: [u8], preferred: str, now: i64) -> Selection fails { std.json.Bad } {
+    if data.len() > 6291456 || preferred.len() > 2048 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(rows) = docs.next_doc()? else { return "" }
+    let .Some(rows) = docs.next_doc()? else { fail invalid() }
     let items: Vec<Video> = []
     let ids = std.BTreeSet.new<str>()
     loop {
@@ -62,10 +65,10 @@ priv fn selection(data: [u8], preferred: str, now: i64) -> str fails { std.json.
         let .Ok(v) = try video(row) else { continue }
         if v.id.is_empty() || v.id.len() > 2048 || (v.season ?? 0) >= 4294967294u64
             || (v.episode ?? 0) > 4294967295u64 || !ids.insert(v.id.clone()) { continue }
-        if items.len() >= 10000 { return "" }
+        if items.len() >= 10000 { fail invalid() }
         items.push(move v)
     }
-    if !docs.at_end() { return "" }
+    if !docs.at_end() { fail invalid() }
     items.sort_by_key { v => sequence(v) }
     let selected = Selection {}
     let found = false
@@ -82,35 +85,34 @@ priv fn selection(data: [u8], preferred: str, now: i64) -> str fails { std.json.
         }
         selected.seasons[index].episodes.push(move v)
     }
-    std.json.encode(selected)
-}
-
-@export("bloodio_videos")
-pub fn videos(data: [u8], preferred: [u8], now: i64, mut out: [u8]) -> u64 {
-    if data.len() > 6291456 || preferred.len() > 2048 { return 0 }
-    let result = selection(data, std.text.from_utf8_slice(preferred) ?? "", now) ?? ""
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
+    move selected
 }
 
 test "season order, specials, default video and inline sources use exact provider ids" {
     let rows = r#"[null,{"id":"s","season":0,"episode":1},{"id":"b","season":2,"title":"B","stream":{"name":"Web","url":"https://example.org/a"}},{"id":"z","season":1,"episode":11},{"id":"a","season":1,"number":2,"name":"A","released":"2025-01-01T00:00:00.000Z"},{"id":"a"},{"id":""},{"id":"x"}]"#
-    let first = std.json.decode<Selection>(selection(rows, "", 1800000000)?)?
+    let first = selection(rows, "", 1800000000)?
     assert first.seasons.len() == 4 && first.season == 0 && first.episode == 0
     assert first.seasons[0].episodes[0].title == "A" && first.seasons[0].episodes[0].episode == .Some(2)
     assert first.seasons[0].episodes[0].released == .Some(1735689600)
     assert first.seasons[1].episodes[0].streams.len() == 1
     assert first.seasons[2].number == .Some(0) && first.seasons[3].number.is_none()
-    let preferred = std.json.decode<Selection>(selection(rows, "b", 1800000000)?)?
+    let preferred = selection(rows, "b", 1800000000)?
     assert preferred.season == 1 && preferred.episode == 0
-    let earlier = std.json.decode<Selection>(selection(rows, "", 1600000000)?)?
+    let earlier = selection(rows, "", 1600000000)?
     assert earlier.season == 0 && earlier.episode == 1
 }
 
 test "malformed videos do not displace playable neighbors" {
     let data = r#"[{"id":"bad","season":18446744073709551615},{"id":1},{"id":"ok","streams":[null,{"url":"https://example.org/a"}]}]"#
-    let list = std.json.decode<Selection>(selection(data, "", 0)?)?
+    let list = selection(data, "", 0)?
     assert list.seasons.len() == 1 && list.seasons[0].episodes.len() == 1
     assert list.seasons[0].episodes[0].streams.len() == 1
-    assert (selection("{}","",0) ?? "") == ""
+    assert (try selection("{}","",0)).is_err()
+}
+
+test "episode artwork belongs to the provider video even when sorted by season" {
+    let rows = r#"[{"id":"two","season":2,"thumbnail":"second"},{"id":"one","season":1,"thumbnail":"first"}]"#
+    let list = selection(rows, "two", 0)?
+    assert list.seasons[list.season].episodes[0].thumbnail == .Some("second")
+    assert list.seasons[0].episodes[0].thumbnail == .Some("first")
 }

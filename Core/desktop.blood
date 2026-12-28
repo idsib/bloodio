@@ -1,0 +1,523 @@
+namespace bloodio
+
+priv struct Art {
+    mark: ui.ImageId = ui.ImageId.none(),
+    icons: Vec<ui.ImageId> = [],
+    avatars: Vec<ui.ImageId> = [],
+    remote: Vec<Picture> = [],
+    wanted: Vec<str> = [],
+    loading: Vec<str> = [],
+    ready: Vec<Decoded> = [],
+    pixels: u64 = 0,
+}
+
+priv struct App {
+    art: Art = Art {},
+    splash: bool = true,
+    section: u64 = 0,
+    p: Preferences = Preferences {},
+    settings: Settings = Settings {},
+    updater: Updater = Updater {},
+    server: Server = Server {},
+    trakt: Trakt = Trakt {},
+    device: str = "en",
+    compact_window: bool = false,
+    dirty: bool = false,
+    readonly: bool = false,
+    now: i64 = 0,
+    notice: str = "",
+    menu: str = "",
+    menu_page: u64 = 0,
+    running: u64 = 0,
+    redraw: bool = false,
+    refresh_art: bool = false,
+    queue: Vec<Work> = [],
+    installing: Vec<str> = [],
+    addons: Vec<Addon> = [],
+    browse: Browse = Browse {},
+    detail: Inspector = Inspector {},
+    cards: Vec<Card> = [],
+    continuing: u64 = 0,
+    grid_page: u64 = 0,
+    library_query: str = "",
+    new_addon: str = "",
+    remove_addon: Option<u64> = .None,
+    reconnect: Option<u64> = .None,
+    confirm: str = "",
+    browser: str = "",
+    pending: Option<PlayRequest> = .None,
+    player: PlayerUi = PlayerUi {},
+    url_text: str = "",
+    url_open: bool = false,
+}
+
+priv enum Msg {
+    Ready
+    Tick
+    Nav { index: u64 }
+    Set { change: Setting }
+    Close
+    Restore
+    Quit
+    Check
+    Download
+    RevealUpdate
+    Releases
+    Server { change: ServerMsg }
+    Trakt { change: TraktMsg }
+    Connect
+    Addon { url: str }
+    Install { url: str }
+    Uninstall { index: u64 }
+    Reconnect { index: u64 }
+    Feed { index: u64 }
+    Genre { value: str }
+    Menu { name: str }
+    Options { index: u64 }
+    Search { value: str }
+    Submit
+    More
+    Page { index: u64 }
+    Open { index: u64 }
+    Back
+    Save
+    Watched
+    Play { index: u64, trailer: bool }
+    OpenBrowser
+    Retry
+    Find
+    Season { index: u64 }
+    Episode { index: u64 }
+    Seasons { page: u64 }
+    Episodes { page: u64 }
+    Sources { page: u64 }
+    Sort { order: str }
+    Player { change: PlayerMsg }
+    PlayerTick
+    UrlInput { value: str }
+    OpenUrl
+    PlayUrl
+    PickFile { captions: bool }
+}
+
+priv fn load_art(mut sh: ui.Window, folder: str) -> Option<Art> needs { ui.WindowHost, std.sys.Fs } {
+    let size = (384u64 * 384 + 10 * 66 * 66 + AVATAR_COUNT * 192 * 192) * 4
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(std.path.join(folder, "bloodio.rgba"), size) else { return .None }
+    if data.len() != size { return .None }
+    let art = Art {}
+    let at = 0u64
+    for i in 0..(11 + AVATAR_COUNT) {
+        let side = if i == 0 { 384u64 } else if i <= 10 { 66u64 } else { 192u64 }
+        let end = at + side * side * 4
+        let id = sh.upload_image(data.view_of()[at..end], side, side)
+        if id.is_none() { return .None }
+        if i == 0 { art.mark = id } else if i <= 10 { art.icons.push(id) } else { art.avatars.push(id) }
+        at = end
+    }
+    .Some(move art)
+}
+
+priv fn shell(s: App, mut sh: ui.app.Shell<u64, Msg>) {
+    sh.window_with(0, "Bloodio", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(1180.0, 760.0), min: .Some(ui.app.Size.new(880.0, 580.0)),
+            visible: !s.compact_window, close: if s.p.quit_on_close { .Close } else { .Ask } },
+        theme: if s.p.dark { .Dark } else { .Light },
+        capacity: 768,
+    })
+    if !s.p.quit_on_close { sh.on_close(.Close) }
+    if s.compact_window {
+        sh.window_with(1, "Bloodio", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size.new(350.0, 140.0), min: .Some(ui.app.Size.new(320.0, 130.0)), close: .Ask },
+            theme: if s.p.dark { .Dark } else { .Light },
+        })
+        sh.on_close(.Quit)
+    }
+    if s.splash { sh.every("start", std.time.millis(480), .Ready) }
+    if s.running > 0 { sh.every("network", std.time.millis(48), .Tick) }
+    if s.trakt.code.is_some() { sh.every("trakt", std.time.millis(1000), .Tick) }
+    if s.player.active { sh.every("player", std.time.millis(33), .PlayerTick) }
+}
+
+priv fn draw(window: u64, s: App, mut v: ui.View<Msg>) {
+    let t = theme(s.p.dark)
+    let style = panel(mut v, t.background, 0.0)
+    if window == 1 {
+        v.row("compact", ui.Box { h: .Fill, style, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            action(mut v, "open", tr(s.p.es, "Open Bloodio", "Abrir Bloodio"), t, true, .Restore)
+            action(mut v, "quit", tr(s.p.es, "Quit", "Salir"), t, false, .Quit)
+        }
+        return
+    }
+    if s.splash || s.art.mark.is_none() {
+        v.col("launch", ui.Box { h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+            if !s.art.mark.is_none() { picture(mut v, "cherry", s.art.mark, 120.0, 120.0) }
+        }
+        return
+    }
+    v.row("desktop", ui.Box { h: .Fill, style }) { mut v =>
+        nav(s, mut v, t)
+        let es = s.p.es
+        v.key(.Escape, ui.Mods {}, .Back)
+        v.key(.Char(','), ui.Mods { cmd: true }, .Nav(4))
+        v.key(.Char('['), ui.Mods { cmd: true }, .Back)
+        v.key(.Char('q'), ui.Mods { cmd: true }, .Quit)
+        if s.player.active {
+            player_view(s, mut v, t)
+            return
+        }
+        if s.url_open {
+            url_prompt(s, mut v, t)
+            return
+        }
+        if s.detail.details is .Some(info) {
+            title_page(s, mut v, t, info)
+            return
+        }
+        if s.section >= 4 { settings_view(s, mut v, t); return }
+        v.scroll("content${s.section}-${s.grid_page}", ui.Box.fill()) { mut v =>
+            v.col("body", ui.Box { gap: 18.0, pad: ui.Insets.all(32.0) }) { mut v =>
+                heading(mut v, "title", section_name(es, s.section), t, t.font_xl)
+                if s.readonly {
+                    paragraph(mut v, "warning", tr(es, "Preferences could not be read. Changes will be temporary.", "No se pudieron leer los ajustes. Los cambios serán temporales."), t.muted, t.font_sm)
+                }
+                if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
+                if s.section <= 2 {
+                    v.row("open", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                        action(mut v, "local", tr(es, "Open file…", "Abrir archivo…"), t, false, .PickFile(false))
+                        action(mut v, "url", tr(es, "Open URL…", "Abrir URL…"), t, false, .OpenUrl)
+                    }
+                    board(s, mut v, t)
+                } else { addon_page(s, mut v, t) }
+            }
+        }
+    }
+}
+
+priv fn navigate(mut s: App, index: u64) {
+    if index > 5 { return }
+    leave_title(mut s)
+    s.section = index
+    s.grid_page = 0
+    s.notice = ""
+    s.new_addon = ""
+    if index >= 4 {
+        if index == 5 { s.settings.page = 7 }
+        else if s.section == 4 && s.settings.page == 7 { s.settings.page = 0 }
+        reset_editor(mut s)
+    }
+    if (index == 1 || (index == 0 && s.p.board)) && s.browse.titles.is_empty() && s.browse.loading == 0 && !s.browse.feeds.is_empty() {
+        browse(mut s, false)
+    }
+    refresh_cards(mut s)
+}
+
+priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, PipeHost } {
+    match move msg {
+        .Ready => s.splash = false
+        .Tick => {}
+        .Nav(i) => {
+            if s.player.active { player_stop(mut s) }
+            navigate(mut s, i)
+        }
+        .Close => s.compact_window = true
+        .Restore => s.compact_window = false
+        .Quit => cmds.quit()
+        .Check => check_updates(mut s)
+        .Download => download_update(mut s)
+        .RevealUpdate => if s.updater.ready { s.updater.reveal = true }
+        .Releases => s.browser = RELEASES
+        .Server(change) => server_action(mut s, move change)
+        .Trakt(change) => trakt_action(mut s, move change)
+        .Set(change) => change_setting(mut s, move change)
+        .Connect => {
+            navigate(mut s, 1)
+            if s.browse.feeds.is_empty() { install(mut s, CINEMETA, "") }
+        }
+        .Addon(value) => s.new_addon = move value
+        .Install(url) => {
+            install(mut s, url, "")
+            s.new_addon = ""
+        }
+        .Uninstall(i) => s.remove_addon = .Some(i)
+        .Reconnect(i) => s.reconnect = .Some(i)
+        .Feed(i) => if i < s.browse.feeds.len() {
+            s.browse.feed = i
+            s.browse.genre = ""
+            s.browse.search = ""
+            s.browse.query = ""
+            browse(mut s, false)
+        }
+        .Genre(value) => { s.browse.genre = move value; browse(mut s, false) }
+        .Menu(name) => { s.menu = if name == s.menu { "" } else { move name }; s.menu_page = 0; s.settings.language = "" }
+        .Options(i) => s.menu_page = i
+        .Search(value) => if s.section == 2 {
+            s.library_query = move value
+            s.grid_page = 0
+            refresh_cards(mut s)
+        } else { s.browse.search = move value }
+        .Submit => {
+            s.browse.query = s.browse.search.trim()
+            browse(mut s, false)
+        }
+        .More => browse(mut s, true)
+        .Page(i) => if i <= s.cards.len() / GRID { s.grid_page = i; s.refresh_art = true }
+        .Open(i) => if i < s.cards.len() { let card = s.cards[i].clone(); open_title(mut s, card) }
+        .Back => {
+            s.notice = ""
+            if s.player.active {
+                if s.player.fullscreen && s.p.player.escape {
+                    s.player.fullscreen = false
+                    queue_line(mut s, mpv_property("fullscreen", "false"))
+                } else { player_stop(mut s) }
+            }
+            else if s.url_open { s.url_open = false; s.url_text = "" }
+            else if !s.confirm.is_empty() { s.confirm = "" }
+            else if !s.menu.is_empty() { s.menu = "" }
+            else if s.section >= 4 && s.settings.create { reset_editor(mut s) }
+            else { leave_title(mut s); refresh_cards(mut s) }
+        }
+        .Save => if s.detail.details is .Some(info) {
+            let i = s.p.selected
+            if record_for(mut s.p.profiles[i], info.item) is .Some(j) {
+                let saved = s.p.profiles[i].records[j].saved
+                s.p.profiles[i].records[j].saved = !saved
+                s.dirty = true
+            } else { s.notice = tr(s.p.es, "Could not save this title.", "No se pudo guardar el título.") }
+        }
+        .Watched => if s.detail.details is .Some(info) {
+            let i = s.p.selected
+            if record_for(mut s.p.profiles[i], info.item) is .Some(j) {
+                let watched = s.p.profiles[i].records[j].plays > 0
+                s.p.profiles[i].records[j].plays = if watched { 0 } else { 1 }
+                s.p.profiles[i].records[j].last = std.num.max(0i64, s.now).to_u64() * 1000
+                s.p.profiles[i].records[j].position = 0
+                s.p.profiles[i].records[j].duration = 0
+                s.p.profiles[i].records[j].video = .None
+                s.dirty = true
+            } else { s.notice = tr(s.p.es, "Could not update this title.", "No se pudo actualizar el título.") }
+        }
+        .Play { index, trailer } => choose_source(mut s, index, trailer)
+        .OpenBrowser => s.browser = std.mem.take(mut s.confirm)
+        .Retry => if s.detail.details is .Some(info) { let card = info.item.clone(); open_title(mut s, card) }
+        .Find => select_video(mut s, true)
+        .Season(i) => if i < s.detail.selection.seasons.len() {
+            s.detail.selection.season = i
+            s.detail.selection.episode = 0
+            s.detail.episode_page = 0
+            let auto = s.p.search_streams
+            select_video(mut s, auto)
+        }
+        .Episode(i) => {
+            let season = s.detail.selection.season
+            if season < s.detail.selection.seasons.len() && i < s.detail.selection.seasons[season].episodes.len() {
+                s.detail.selection.episode = i
+                let auto = s.p.search_streams
+                select_video(mut s, auto)
+            }
+        }
+        .Seasons(i) => s.detail.season_page = i
+        .Episodes(i) => { s.detail.episode_page = i; s.refresh_art = true }
+        .Sources(i) => s.detail.source_page = i
+        .Sort(order) => {
+            s.p.profiles[s.p.selected].order = move order
+            s.grid_page = 0
+            s.dirty = true
+            s.menu = ""
+            refresh_cards(mut s)
+        }
+        .Player { change } => player_msg(mut s, move change)
+        .PlayerTick => player_step(mut s)
+        .UrlInput { value } => s.url_text = move value
+        .OpenUrl => { s.url_open = true; s.url_text = ""; s.notice = ""; s.redraw = true }
+        .PlayUrl => {
+            let raw = s.url_text.trim()
+            if raw.len() > 4096 || address(raw) is .None {
+                s.notice = tr(s.p.es, "Enter a valid HTTPS media URL.", "Escribe una URL HTTPS de contenido válida.")
+                s.redraw = true
+            } else {
+                let label = tr(s.p.es, "Direct stream", "Transmisión directa")
+                s.pending = .Some(PlayRequest {
+                    source: Source { url: .Some(raw.clone()), name: .Some(label.clone()) },
+                    path: raw.clone(), label, start: 0,
+                })
+                s.url_open = false
+                s.url_text = ""
+            }
+        }
+        .PickFile(captions) => {
+            if captions && !s.player.active { return }
+            let .Ok(picked) = try pick_file(s.p.es, captions) else {
+                s.notice = tr(s.p.es, "The file picker is unavailable.", "No se pudo abrir el selector de archivos.")
+                s.redraw = true
+                return
+            }
+            if picked is .Some(path) {
+                if captions { player_add_subtitle(mut s, path) }
+                else { s.pending = .Some(local_request(move path)) }
+            }
+        }
+    }
+}
+
+priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<Work>, output: std.sync.Channel<Response>) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, Vault, DesktopHost, PipeHost } {
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer r.close()
+    let s = App { now: std.sys.Clock.wall().ns / 1000000000, device: device_language() }
+    let dir = if snapshot.is_empty() { directory() ?? "" } else { "" }
+    s.updater.name = distribution()
+    if !dir.is_empty() { s.updater.folder = std.path.join(dir, "Updates") }
+    if snapshot.is_empty() {
+        if !dir.is_empty() && (try load_prefs(dir)) is .Ok(saved) { s.section = saved.startup; s.p = move saved }
+        else { s.readonly = true }
+    }
+    s.server.input = s.p.server.clone()
+    r.wake_now()
+    if !r.next(mut s, shell, draw, update) || r.open_error_count() != 0 { return 2 }
+    let loaded = false
+    let _ = r.with_window(0) { mut sh =>
+        if load_art(mut sh, folder) is .Some(art) {
+            s.art = move art
+            loaded = true
+        }
+    }
+    if !loaded { return 3 }
+    r.invalidate(0)
+    if snapshot.is_empty() { refresh_cards(mut s); restore_addons(mut s) }
+    else {
+        match scene {
+            "home" | "splash" => {}
+            "addons" => navigate(mut s, 3)
+            "library" => navigate(mut s, 2)
+            "settings" => navigate(mut s, 4)
+            "player" => { navigate(mut s, 4); s.settings.page = 3 }
+            "playback" => { navigate(mut s, 4); s.settings.page = 5 }
+            "updates" => { navigate(mut s, 4); s.settings.page = 9; check_updates(mut s) }
+            "streaming" => { navigate(mut s, 4); s.settings.page = 6 }
+            "trakt" => { navigate(mut s, 4); s.settings.page = 4 }
+            "profiles" => navigate(mut s, 5)
+            "playing" => {
+                navigate(mut s, 0)
+                s.player = PlayerUi {
+                    active: true, ready: true, label: "Big Buck Bunny", volume: 80.0,
+                    position: 143.0, duration: 596.0, aid: 1, sid: 2, last_ping: std.sys.Clock.now(),
+                    audio: [Track { id: 1, language: "en", title: "English", selected: true },
+                        Track { id: 2, language: "es", title: "Español" }],
+                    subs: [Track { id: 1, language: "en", title: "English" },
+                        Track { id: 2, language: "es", title: "Español", forced: true }],
+                    providers: [
+                        Track { id: 101, language: "es", title: "Español", url: "https://sub.example/a", provider: "OpenSubtitles", key: "opensubs" },
+                        Track { id: 102, language: "pt-br", title: "Português", forced: true, url: "https://sub.example/b", provider: "OpenSubtitles", key: "opensubs" },
+                    ],
+                    sub_discovered: true,
+                }
+            }
+            "spanish" => { s.p.es = true; s.p.dark = false; navigate(mut s, 4); s.settings.page = 2 }
+            "discover" | "movie" | "series" => {
+                navigate(mut s, 1)
+                install(mut s, CINEMETA, "")
+            }
+            _ => return 5
+        }
+    }
+    let start = std.sys.Clock.now()
+    while r.next(mut s, shell, draw, update) {
+        s.now = std.sys.Clock.wall().ns / 1000000000
+        if s.settings.deleting.take() is .Some(i) { delete_profile(mut s, i) }
+        trakt_tick(mut s)
+        if s.updater.reveal {
+            s.updater.reveal = false
+            if !reveal_update(s.updater) {
+                s.notice = tr(s.p.es, "Could not open the Updates folder.", "No se pudo abrir la carpeta de actualizaciones.")
+                s.redraw = true
+            }
+        }
+        if !s.browser.is_empty() {
+            if !open_browser(s.browser) { s.notice = tr(s.p.es, "Could not open your browser.", "No se pudo abrir el navegador.") }
+            s.browser = ""
+            s.redraw = true
+        }
+        if s.remove_addon is .Some(i) {
+            s.remove_addon = .None
+            uninstall(mut s, i)
+            s.redraw = true
+        }
+        if s.reconnect is .Some(i) {
+            s.reconnect = .None
+            restore_addon(mut s, i)
+            s.redraw = true
+        }
+        if !snapshot.is_empty() && (scene == "series" || scene == "movie") && !s.addons.is_empty() && s.detail.details.is_none() {
+            let id = if scene == "movie" { "tt1254207" } else { "tt0903747" }
+            open_title(mut s, Card { kind: scene.clone(), id, name: if scene == "movie" { "Big Buck Bunny" } else { "Breaking Bad" } })
+        }
+        pump(mut s, input, output)
+        if s.pending is .Some(request) {
+            let req = s.pending.take() ?? PlayRequest { source: Source {} }
+            player_start(mut s, move req)
+        }
+        if !s.art.ready.is_empty() {
+            let _ = r.with_window(0) { mut sh => upload(mut sh, mut s.art) }
+        }
+        if s.dirty {
+            s.dirty = false
+            if !s.readonly && !dir.is_empty() && !save_prefs(dir, s.p) {
+                s.notice = tr(s.p.es, "Changes could not be saved.", "No se pudieron guardar los cambios.")
+                s.redraw = true
+            }
+        }
+        if s.redraw { s.redraw = false; r.invalidate(0) }
+        if !snapshot.is_empty() && std.sys.Clock.now() - start > 100000000000 { return 6 }
+        if !snapshot.is_empty() && (scene == "splash" || (!s.splash && s.running == 0 && s.queue.is_empty())) {
+            if scene == "discover" && (s.cards.is_empty() || s.art.remote.is_empty()) { return 7 }
+            if scene == "updates" && s.updater.release.is_none() { return 9 }
+            if (scene == "series" || scene == "movie") && (s.detail.details.is_none() || s.art.remote.is_empty()) { return 8 }
+            r.invalidate(0)
+            r.wake_now()
+            let _ = r.next(mut s, shell, draw, update)
+            let saved = false
+            let _ = r.with_window(0) { mut sh => saved = sh.screenshot(snapshot) }
+            return if saved { 0 } else { 4 }
+        }
+    }
+    if s.player.active { player_stop(mut s) }
+    if s.dirty && !s.readonly && !dir.is_empty() && !save_prefs(dir, s.p) { return 10 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Vault, DesktopHost, PipeHost } {
+        let exe = std.sys.Process.self_path() ?? ""
+        let dir = std.path.parent(exe) ?? ""
+        let folder = if std.os.target() is .MacOs && dir.ends_with("/Contents/MacOS") {
+            "$dir/../Resources"
+        } else { dir.clone() }
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--live" { return live_network() }
+        if args.len() == 1 && args[0] == "--vault-check" { return vault_check() }
+        if args.len() == 1 && args[0] == "--player-check" { return player_check() }
+        let snapshot = if args.len() >= 2 && args[0] == "--snapshot" { args[1].clone() } else { "" }
+        let scene = if args.len() == 3 && !snapshot.is_empty() { args[2].clone() } else { "home" }
+        let curl = curl_path()
+        let input = std.sync.Channel.new<Work>(4)
+        let output = std.sync.Channel.new<Response>(4)
+        defer input.release()
+        defer output.release()
+        let stop = std.sync.Atomic.new(false)
+        scope {
+            let a = fork { worker(input, output, curl, stop) }
+            let b = fork { worker(input, output, curl, stop) }
+            let c = fork { worker(input, output, curl, stop) }
+            let d = fork { worker(input, output, curl, stop) }
+            let code = desktop(folder, snapshot, scene, input, output)
+            stop.store(true, .Relaxed)
+            input.close()
+            a.join_ok()
+            b.join_ok()
+            c.join_ok()
+            d.join_ok()
+            code
+        }
+    }
+}

@@ -1,0 +1,861 @@
+namespace bloodio
+
+@derive(Copy)
+priv enum PlayerMsg {
+    Stop
+    Toggle
+    SeekRel(i64)
+    Volume(i64)
+    Audio(u64)
+    Subtitle(u64)
+    ProviderSubtitle(u64)
+    Fullscreen
+}
+
+priv struct ProviderSlot {
+    order: u64,
+    key: str = "",
+    name: str = "",
+    items: Vec<Subtitle> = [],
+    done: bool = false,
+}
+
+priv struct PlayerUi {
+    active: bool = false,
+    connecting: bool = false,
+    ready: bool = false,
+    counted: bool = false,
+    label: str = "",
+    card: Option<Card> = .None,
+    video: str = "",
+    original: str = "",
+    start: u64 = 0,
+    local: bool = false,
+    path: str = "",
+    mpv: Mpv = Mpv {},
+    cmds: Vec<str> = [],
+    paused: bool = false,
+    position: f64 = 0.0,
+    duration: f64 = 0.0,
+    volume: f64 = 0.0,
+    fullscreen: bool = false,
+    minimized: bool = false,
+    paused_min: bool = false,
+    cache: bool = false,
+    seekable: bool = false,
+    aid: u64 = 0,
+    sid: u64 = 0,
+    audio: Vec<Track> = [],
+    subs: Vec<Track> = [],
+    last_save: u64 = 0,
+    last_ping: u64 = 0,
+    error: str = "",
+    file_name: str = "",
+    video_hash: str = "",
+    video_size: str = "",
+    inline: Vec<Subtitle> = [],
+    slots: Vec<ProviderSlot> = [],
+    providers: Vec<Track> = [],
+    sub_gen: u64 = 0,
+    sub_file_gen: u64 = 0,
+    sub_loading: u64 = 0,
+    sub_hash: bool = false,
+    sub_failures: u64 = 0,
+    sub_discovered: bool = false,
+    sub_manual: bool = false,
+    sub_pending: Option<u64> = .None,
+    sub_selected: Option<u64> = .None,
+    sub_failed: Vec<str> = [],
+    sub_message: str = "",
+}
+
+priv fn queue_line(mut s: App, line: str) {
+    if s.player.cmds.len() >= 64 || line.len() > 131072 { return }
+    s.player.cmds.push(line.clone())
+}
+
+priv fn saved_choices(s: App) -> (TrackChoice, TrackChoice) {
+    let .Some(card) = s.player.card else { return (TrackChoice {}, TrackChoice {}) }
+    let profile = s.p.profiles[s.p.selected]
+    if record_index(profile, card) is .Some(i) {
+        return (profile.records[i].audio.clone(), profile.records[i].captions.clone())
+    }
+    (TrackChoice {}, TrackChoice {})
+}
+
+priv fn remember_track(mut s: App, audio: bool, id: u64) {
+    let i = s.p.selected
+    if !s.p.profiles[i].remember { return }
+    let .Some(card) = s.player.card else { return }
+    let .Some(j) = record_for(mut s.p.profiles[i], card) else { return }
+    if audio {
+        let choice = if track_index(s.player.audio, id) is .Some(k) { saved_track(s.player.audio[k], s.player.video) } else { TrackChoice {} }
+        s.p.profiles[i].records[j].audio = move choice
+    } else {
+        let choice = if id == 0 { TrackChoice { kind: "off" } }
+            else if track_index(s.player.subs, id) is .Some(k) { saved_track(s.player.subs[k], s.player.video) }
+            else { TrackChoice {} }
+        s.p.profiles[i].records[j].captions = move choice
+    }
+    s.dirty = true
+}
+
+priv fn provider_track(entry: Subtitle, key: str, provider: str, id: u64) -> Track {
+    let title = if !entry.label.is_empty() { entry.label.clone() }
+        else if !entry.name.is_empty() { entry.name.clone() } else { "" }
+    let item = track(id, entry.language, title)
+    let probe = std.text.lower("${entry.id} ${entry.url} ${provider}")
+    if probe.contains("forced") { item.forced = true }
+    item.url = entry.url.clone()
+    item.key = key.clone()
+    let label = if !provider.is_empty() { provider }
+        else if !entry.name.is_empty() { entry.name.clone() } else { language_label(false, item.language) }
+    item.provider = shortened(label, 48)
+    move item
+}
+
+priv fn rebuild_providers(mut s: App) {
+    let list: Vec<Track> = []
+    let seen = std.BTreeSet.new<str>()
+    let pending = 0u64
+    for slot in s.player.slots {
+        if !slot.done { pending += 1 }
+        for entry in slot.items {
+            if list.len() >= 500 { break }
+            if !seen.insert("${entry.id}|${entry.url}") { continue }
+            let id = slot.order * 1000u64 + entry.index + 1
+            let item = provider_track(entry, slot.key, slot.name, id)
+            if s.player.sub_failed.contains(item.url) { item.failed = true }
+            list.push(move item)
+        }
+    }
+    s.player.providers = move list
+    s.player.sub_loading = pending
+}
+
+priv fn audio_language(s: App, audio_id: u64) -> str {
+    if track_index(s.player.audio, audio_id) is .Some(k) { return s.player.audio[k].language.clone() }
+    for item in s.player.audio {
+        if item.selected { return item.language.clone() }
+    }
+    ""
+}
+
+priv fn apply_tracks(mut s: App) {
+    let prefs = s.p.player
+    let (saved_audio, saved_sub) = saved_choices(s)
+    let audio_prefs = targets(prefs.audio, prefs.audio_alt, s.device, s.player.original)
+    let audio_id = choose_audio(s.player.audio, audio_prefs, s.player.aid, saved_audio)
+    if audio_id != 0 && audio_id != s.player.aid {
+        queue_line(mut s, mpv_property("aid", "$audio_id"))
+        s.player.aid = audio_id
+    }
+    let audio_lang = audio_language(s, audio_id)
+    if !s.player.sub_manual && s.player.sub_selected.is_none() && s.player.sub_pending.is_none() {
+        let sub_prefs = targets(prefs.subtitle, prefs.subtitle_alt, s.device, s.player.original)
+        let chosen = choose_caption(prefs, saved_sub, s.player.video, audio_lang, audio_prefs,
+            sub_prefs, s.player.subs, s.player.providers, s.player.sub_loading > 0)
+        match chosen {
+            .Embedded { id } => {
+                if s.player.sid != id {
+                    s.player.sid = id
+                    queue_line(mut s, mpv_property("sid", "$id"))
+                }
+            }
+            .Provider { index } => {
+                if index < s.player.providers.len() {
+                    let id = s.player.providers[index].id
+                    player_download_subtitle(mut s, id, false)
+                }
+            }
+            .Off => {}
+        }
+    }
+}
+
+priv fn remember_provider(mut s: App, id: u64) {
+    let i = s.p.selected
+    if !s.p.profiles[i].remember { return }
+    let .Some(card) = s.player.card else { return }
+    let .Some(index) = track_index(s.player.providers, id) else { return }
+    let choice = saved_track(s.player.providers[index], s.player.video)
+    let .Some(j) = record_for(mut s.p.profiles[i], card) else { return }
+    s.p.profiles[i].records[j].captions = move choice
+    s.dirty = true
+}
+
+priv fn player_download_subtitle(mut s: App, id: u64, manual: bool) {
+    let .Some(index) = track_index(s.player.providers, id) else { return }
+    let url = s.player.providers[index].url.clone()
+    if url.is_empty() { return }
+    if manual {
+        s.player.sub_manual = true
+        s.player.sub_selected = .None
+    }
+    s.queue.retain { w => w.job != .SubtitleFile }
+    s.player.sub_file_gen += 1
+    s.player.sub_pending = .Some(id)
+    s.queue.push(Work {
+        job: .SubtitleFile, generation: s.player.sub_file_gen, key: s.player.providers[index].key.clone(), offset: id,
+        request: Request { url: move url, limit: 6291456 },
+    })
+    s.redraw = true
+}
+
+priv fn player_resolve(mut s: App) {
+    if !s.player.active { return }
+    if s.player.sub_manual || s.player.sub_selected.is_some() || s.player.sub_pending.is_some() { return }
+    apply_tracks(mut s)
+}
+
+priv fn subtitle_query(s: App) -> Query {
+    let .Some(card) = s.player.card else { return Query { resource: "subtitles", kind: "", id: "" } }
+    Query {
+        resource: "subtitles", kind: card.kind.clone(), id: s.player.video.clone(),
+        hash: s.player.video_hash.clone(), size: s.player.video_size.clone(), filename: s.player.file_name.clone(),
+    }
+}
+
+priv fn has_subtitle_addon(s: App) -> bool {
+    let encoded = std.json.encode(subtitle_query(s))
+    for addon in s.addons {
+        if endpoint(addon.url, addon.data, encoded) is .Some { return true }
+    }
+    false
+}
+
+priv fn player_query_subtitles(mut s: App) {
+    let encoded = std.json.encode(subtitle_query(s))
+    let order = 1u64
+    for addon in s.addons {
+        if order >= 900 { break }
+        let .Some(url) = endpoint(addon.url, addon.data, encoded) else { continue }
+        s.player.slots.push(ProviderSlot { order, key: addon.key.clone(), name: addon.info.name.clone() })
+        s.queue.push(Work {
+            job: .Subtitles, request: Request { url: move url }, generation: s.player.sub_gen,
+            key: addon.key.clone(), offset: order,
+        })
+        order += 1
+    }
+    rebuild_providers(mut s)
+    if s.player.sub_loading == 0 && s.player.providers.is_empty() {
+        s.player.sub_message = tr(s.p.es, "No subtitles found", "No se encontraron subtítulos")
+    }
+    player_resolve(mut s)
+}
+
+priv fn player_discover(mut s: App) {
+    if s.player.sub_discovered || !s.player.active { return }
+    s.player.sub_discovered = true
+    if !s.player.inline.is_empty() {
+        s.player.slots.push(ProviderSlot { order: 0, items: s.player.inline.clone(), done: true })
+        rebuild_providers(mut s)
+    }
+    if s.player.local || !s.p.player.discover || s.player.card.is_none() ||
+        s.player.video.is_empty() || s.player.video.contains("://") || s.player.video.len() > 512 {
+        apply_tracks(mut s)
+        return
+    }
+    if s.player.video_hash.is_empty() && has_subtitle_addon(s) {
+        s.player.sub_hash = true
+        s.player.sub_loading = 1
+        s.queue.push(Work {
+            job: .FileHash, request: Request { url: s.player.path.clone(), limit: 0 },
+            generation: s.player.sub_gen, key: "hash",
+        })
+        apply_tracks(mut s)
+        s.redraw = true
+        return
+    }
+    player_query_subtitles(mut s)
+    s.redraw = true
+}
+
+priv fn player_hash_result(mut s: App, work: Work, move payload: Payload) {
+    if !s.player.active || work.generation != s.player.sub_gen || !s.player.sub_hash { return }
+    s.player.sub_hash = false
+    if move payload is .Hash { hash, size } {
+        if s.player.video_hash.is_empty() { s.player.video_hash = move hash }
+        if s.player.video_size.is_empty() { s.player.video_size = "$size" }
+    }
+    player_query_subtitles(mut s)
+    s.redraw = true
+}
+
+priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, std.sys.Net, PipeHost } {
+    if !s.player.active { return }
+    match move msg {
+        .Stop => player_stop(mut s)
+        .Toggle => {
+            s.player.paused = !s.player.paused
+            queue_line(mut s, mpv_property("pause", if s.player.paused { "true" } else { "false" }))
+        }
+        .SeekRel(delta) => queue_line(mut s, mpv_command("\"seek\",$delta,\"relative\""))
+        .Volume(delta) => {
+            let value = std.f64.clamp(s.player.volume + delta.to_f64(), 0.0, 100.0)
+            s.player.volume = value
+            queue_line(mut s, mpv_property("volume", "$value"))
+        }
+        .Audio(id) => {
+            s.player.aid = id
+            queue_line(mut s, mpv_property("aid", "$id"))
+            remember_track(mut s, true, id)
+        }
+        .Subtitle(id) => {
+            s.player.sub_manual = true
+            s.player.sub_selected = .None
+            s.player.sub_pending = .None
+            s.player.sub_file_gen += 1
+            s.player.sid = id
+            if id == 0 { queue_line(mut s, mpv_property("sid", "\"no\"")) }
+            else { queue_line(mut s, mpv_property("sid", "$id")) }
+            remember_track(mut s, false, id)
+            s.redraw = true
+        }
+        .ProviderSubtitle(id) => player_download_subtitle(mut s, id, true)
+        .Fullscreen => {
+            s.player.fullscreen = !s.player.fullscreen
+            queue_line(mut s, mpv_property("fullscreen", if s.player.fullscreen { "true" } else { "false" }))
+        }
+    }
+}
+
+priv fn player_subtitle_list(mut s: App, work: Work, move payload: Payload) {
+    if !s.player.active || work.generation != s.player.sub_gen { return }
+    let found: Option<u64> = .None
+    for i in 0..s.player.slots.len() {
+        if s.player.slots[i].order == work.offset { found = .Some(i); break }
+    }
+    let .Some(index) = found else { return }
+    s.player.slots[index].done = true
+    if move payload is .Subtitles { items } { s.player.slots[index].items = move items }
+    rebuild_providers(mut s)
+    if s.player.sub_loading == 0 && s.player.providers.is_empty() {
+        s.player.sub_message = tr(s.p.es, "No subtitles found", "No se encontraron subtítulos")
+    }
+    player_resolve(mut s)
+    s.redraw = true
+}
+
+priv fn subtitle_failed(mut s: App, id: u64, message: str) {
+    if track_index(s.player.providers, id) is .Some(index) {
+        let url = s.player.providers[index].url.clone()
+        if !s.player.sub_failed.contains(url) { s.player.sub_failed.push(url.clone()) }
+        for item in mut s.player.providers { if item.url == url { item.failed = true } }
+    }
+    s.player.sub_pending = .None
+    if s.player.sub_manual {
+        s.notice = message.clone()
+    } else {
+        s.player.sub_failures += 1
+        s.player.sub_message = message.clone()
+        if s.player.sub_failures >= 3 {
+            s.player.sub_manual = true
+            s.player.sid = 0
+            queue_line(mut s, mpv_property("sid", "\"no\""))
+        } else {
+            player_resolve(mut s)
+        }
+    }
+    s.redraw = true
+}
+
+priv fn player_subtitle_file(mut s: App, work: Work, move payload: Payload) needs { std.sys.Fs } {
+    if !s.player.active || work.generation != s.player.sub_file_gen { return }
+    if s.player.sub_pending != .Some(work.offset) { return }
+    let id = work.offset
+    if track_index(s.player.providers, id).is_none() {
+        s.player.sub_pending = .None
+        return
+    }
+    let loaded = if move payload is .Bytes(data) {
+        let raw = std.text.from_utf8_lossy(data.view_of())
+        let list = cues(raw)
+        if list.is_empty() { "" } else { srt(list) }
+    } else { "" }
+    if loaded.is_empty() || s.player.mpv.dir.is_empty() {
+        subtitle_failed(mut s, id, tr(s.p.es, "Could not prepare that subtitle.", "No se pudo preparar ese subtítulo."))
+        return
+    }
+    let target = std.path.join(s.player.mpv.dir, "subtitle-$id.srt")
+    if (try private_write(target, loaded)).is_err() {
+        subtitle_failed(mut s, id, tr(s.p.es, "Could not prepare that subtitle.", "No se pudo preparar ese subtítulo."))
+        return
+    }
+    queue_line(mut s, ipc_command("\"sub-add\",${std.json.encode(target)},\"select\"", work.generation + 2))
+}
+
+priv fn player_save(mut s: App) {
+    let p = s.player
+    if p.counted || p.position <= 0.0 || p.duration <= 0.0 { return }
+    let .Some(card) = p.card else { return }
+    if p.video.is_empty() || p.video.contains("://") || p.duration <= 0.0 { return }
+    let i = s.p.selected
+    if !s.p.profiles[i].remember { return }
+    let pos = std.f64.max(p.position, 0.0).to_u64()
+    let dur = std.f64.max(p.duration, 1.0).to_u64()
+    s.player.counted = progress(mut s.p.profiles[i], card, p.video, pos, dur, s.now.to_u64())
+    s.dirty = true
+}
+
+priv fn player_close(mut s: App) needs { std.sys.Fs, std.sys.Net, PipeHost } {
+    let old = std.mem.replace(mut s.player.mpv, Mpv {})
+    close_mpv(move old)
+    s.player.active = false
+    s.player.connecting = false
+    s.player.ready = false
+    s.player.path = ""
+    s.player.cmds.clear()
+    s.player.audio.clear()
+    s.player.subs.clear()
+    s.player.providers.clear()
+    s.player.slots.clear()
+    s.player.sub_pending = .None
+    s.player.sub_hash = false
+    s.player.sub_gen += 1
+    s.player.sub_file_gen += 1
+    s.player.inline.clear()
+    s.player.sub_failed.clear()
+    s.queue.retain { w => w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
+    s.redraw = true
+}
+
+priv fn player_stop(mut s: App) needs { std.sys.Fs, std.sys.Net, PipeHost } {
+    if !s.player.active { return }
+    player_save(mut s)
+    player_close(mut s)
+    refresh_cards(mut s)
+}
+
+priv fn player_start(mut s: App, move req: PlayRequest)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Net, PipeHost } {
+    if s.player.active {
+        player_stop(mut s)
+    }
+    let path = if req.local { req.path.clone() } else { direct(req.source) ?? "" }
+    if path.is_empty() || path.len() > 4096 || path.contains("\0") {
+        s.notice = tr(s.p.es, "This source has no playable address.", "Esta fuente no tiene una dirección reproducible.")
+        s.redraw = true
+        return
+    }
+    let .Some(binary) = mpv_path() else {
+        s.notice = tr(s.p.es, "Install mpv to play videos.", "Instala mpv para reproducir vídeos.")
+        s.redraw = true
+        return
+    }
+    let .Some(mpv) = open_mpv(binary, s.p.player, false) else {
+        s.notice = tr(s.p.es, "Could not start mpv.", "No se pudo iniciar mpv.")
+        s.redraw = true
+        return
+    }
+    let file_name = if req.source.hints is .Some(hints) { hints.filename.clone() ?? "" } else { "" }
+    let video_hash = if req.source.hints is .Some(hints) { hints.hash.clone() ?? "" } else { "" }
+    let video_size = if req.source.hints is .Some(hints) && hints.size is .Some(size) { "$size" } else { "" }
+    let inline: Vec<Subtitle> = if !req.local && req.source.subtitles.starts_with("[") {
+        std.json.decode<Vec<Subtitle>>(req.source.subtitles) ?? []
+    } else { [] }
+    let list_gen = s.player.sub_gen + 1
+    let file_gen = s.player.sub_file_gen + 1
+    s.player = PlayerUi {
+        active: true, connecting: true, label: req.label.clone(), card: req.card.clone(),
+        video: req.video.clone(), original: req.original.clone(), start: req.start, local: req.local,
+        path: move path, mpv: move mpv, volume: s.p.player.volume.to_f64(),
+        last_save: std.sys.Clock.now(), file_name, video_hash, video_size, inline,
+        sub_gen: list_gen, sub_file_gen: file_gen, last_ping: std.sys.Clock.now(),
+    }
+    s.notice = ""
+    s.redraw = true
+}
+
+priv fn cursor_bool(c: Option<std.json.Cursor>) -> Option<bool> {
+    let .Some(cur) = c else { return .None }
+    let .Ok(value) = try cur.as_bool() else { return .None }
+    .Some(value)
+}
+
+priv fn cursor_f64(c: Option<std.json.Cursor>) -> Option<f64> {
+    let .Some(cur) = c else { return .None }
+    let .Ok(value) = try cur.as_f64() else { return .None }
+    .Some(value)
+}
+
+priv fn player_event(mut s: App, line: str) needs { std.sys.Fs, std.sys.Net, PipeHost } fails { std.json.Bad } {
+    if line.is_empty() || line.len() > 1048576 { return }
+    let root = std.json.Cursor.new(line)
+    let event = root.str_or("event", "")?
+    if event == "property-change" {
+        let name = root.str_or("name", "")?
+        let data = root.opt_field("data")?
+        if name == "pause" {
+            if cursor_bool(data) is .Some(value) { s.player.paused = value; s.redraw = true }
+        } else if name == "time-pos" {
+            if cursor_f64(data) is .Some(value) && value >= 0.0 { s.player.position = value; s.redraw = true }
+        } else if name == "duration" {
+            if cursor_f64(data) is .Some(value) && value > 0.0 { s.player.duration = value; s.redraw = true }
+        } else if name == "volume" {
+            if cursor_f64(data) is .Some(value) { s.player.volume = value; s.redraw = true }
+        } else if name == "fullscreen" {
+            if cursor_bool(data) is .Some(value) { s.player.fullscreen = value; s.redraw = true }
+        } else if name == "seekable" {
+            if cursor_bool(data) is .Some(value) { s.player.seekable = value }
+        } else if name == "paused-for-cache" {
+            if cursor_bool(data) is .Some(value) { s.player.cache = value; s.redraw = true }
+        } else if name == "window-minimized" {
+            if cursor_bool(data) is .Some(value) {
+                s.player.minimized = value
+                if value && s.p.player.pause_minimized && !s.player.paused {
+                    s.player.paused = true
+                    s.player.paused_min = true
+                    queue_line(mut s, mpv_property("pause", "true"))
+                } else if !value && s.player.paused_min {
+                    s.player.paused_min = false
+                    s.player.paused = false
+                    queue_line(mut s, mpv_property("pause", "false"))
+                }
+                s.redraw = true
+            }
+        } else if name == "aid" {
+            let value = cursor_f64(data) ?? 0.0
+            if value >= 0.0 { s.player.aid = value.to_u64() }
+            s.redraw = true
+        } else if name == "sid" {
+            let value = cursor_f64(data) ?? 0.0
+            if value >= 0.0 { s.player.sid = value.to_u64() }
+            s.redraw = true
+        } else if name == "track-list" {
+            if data is .Some(list) {
+                let .Ok(pair) = try media_tracks(list) else { return }
+                let (audio, subs) = pair
+                s.player.audio = move audio
+                s.player.subs = move subs
+                if s.player.ready { apply_tracks(mut s) }
+                s.redraw = true
+            }
+        }
+    } else if event == "file-loaded" {
+        s.player.ready = true
+        s.player.connecting = false
+        s.player.error = ""
+        player_discover(mut s)
+        s.redraw = true
+    } else if event == "end-file" {
+        let reason = root.str_or("reason", "")?
+        let detail = root.str_or("error", "")?
+        if reason == "eof" {
+            if s.player.duration > 0.0 { s.player.position = s.player.duration }
+            let label = s.player.label.clone()
+            player_stop(mut s)
+            s.notice = tr(s.p.es, "Finished: $label", "Finalizado: $label")
+            s.redraw = true
+        } else if reason == "error" {
+            let message = if detail.is_empty() { tr(s.p.es, "This source could not be played.", "No se pudo reproducir esta fuente.") }
+                else { shortened(detail, 160) }
+            player_stop(mut s)
+            s.notice = message
+            s.redraw = true
+        } else if reason == "quit" || reason == "stop" {
+            player_stop(mut s)
+        }
+    } else if event == "shutdown" {
+        player_stop(mut s)
+    } else if event.is_empty() {
+        let request = root.opt_u64("request_id")? ?? 0
+        let error = root.str_or("error", "")?
+        if request == 1 && !error.is_empty() && error != "success" {
+            s.player.error = shortened(error, 160)
+            s.redraw = true
+        } else if request == s.player.sub_file_gen + 2 && s.player.sub_pending is .Some(id) {
+            if error == "success" {
+                s.player.sub_pending = .None
+                s.player.sub_selected = .Some(id)
+                s.player.sub_message = ""
+                if s.player.sub_manual { remember_provider(mut s, id) }
+                s.notice = ""
+                s.redraw = true
+            } else {
+                subtitle_failed(mut s, id, tr(s.p.es, "Could not load that subtitle.", "No se pudo cargar ese subtítulo."))
+            }
+        }
+    }
+}
+
+priv fn player_step(mut s: App)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net, PipeHost } {
+    if !s.player.active { return }
+    let now = std.sys.Clock.now()
+    if s.player.connecting {
+        if connect_mpv(mut s.player.mpv) {
+            s.player.connecting = false
+            s.player.last_ping = now
+            queue_line(mut s, observe())
+            if s.player.start > 0 { queue_line(mut s, mpv_property("start", "${s.player.start}")) }
+            queue_line(mut s, load_media(s.player.path))
+            s.redraw = true
+        } else {
+            if now > s.player.mpv.started && now - s.player.mpv.started > 8000000000 {
+                player_close(mut s)
+                s.notice = tr(s.p.es, "mpv did not start its control socket.", "mpv no abrió su conexión de control.")
+                s.redraw = true
+            }
+            return
+        }
+    }
+    let pending = s.player.cmds.len()
+    for i in 0..pending {
+        let line = s.player.cmds[i].clone()
+        if !mpv_write(s.player.mpv, line) {
+            player_stop(mut s)
+            s.notice = tr(s.p.es, "Playback window closed.", "Se cerró la ventana de reproducción.")
+            return
+        }
+    }
+    s.player.cmds.clear()
+    let reads = 0u64
+    while s.player.active && s.player.mpv.inbox.len() < 2097152 && reads < 32 {
+        if !mpv_read(mut s.player.mpv) { break }
+        reads += 1
+    }
+    if s.player.active {
+        let lines = mpv_lines(mut s.player.mpv)
+        for line in lines {
+            if (try player_event(mut s, line)).is_err() { continue }
+            if !s.player.active { break }
+        }
+    }
+    if !s.player.active { return }
+    if now > s.player.last_ping && now - s.player.last_ping > 3000000000 {
+        s.player.last_ping = now
+        if !mpv_write(s.player.mpv, "{\"command\":[\"get_property\",\"pause\"]}\n") {
+            player_stop(mut s)
+            s.notice = tr(s.p.es, "Playback window closed.", "Se cerró la ventana de reproducción.")
+            s.redraw = true
+            return
+        }
+    }
+    if s.player.active && s.player.ready && s.player.card.is_some() && now > s.player.last_save &&
+        now - s.player.last_save > 15000000000 {
+        s.player.last_save = now
+        player_save(mut s)
+    }
+}
+
+priv fn player_add_subtitle(mut s: App, path: str) needs { std.sys.Fs, std.sys.Clock } {
+    if !s.player.active || s.player.mpv.dir.is_empty() { return }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded(path, 2097152) else {
+        s.notice = tr(s.p.es, "Could not read that subtitle file.", "No se pudo leer ese archivo de subtítulos.")
+        s.redraw = true
+        return
+    }
+    let raw = std.text.from_utf8_slice(data.view_of()) ?? ""
+    let list = cues(raw)
+    if list.is_empty() {
+        s.notice = tr(s.p.es, "No timed subtitles were found in that file.", "No se encontraron subtítulos con tiempos en ese archivo.")
+        s.redraw = true
+        return
+    }
+    let body = srt(list)
+    if body.is_empty() { return }
+    let target = std.path.join(s.player.mpv.dir, "manual-${std.sys.Clock.now()}.srt")
+    if (try private_write(target, body)).is_err() {
+        s.notice = tr(s.p.es, "Could not prepare that subtitle file.", "No se pudo preparar ese archivo de subtítulos.")
+        s.redraw = true
+        return
+    }
+    s.player.sub_manual = true
+    s.player.sub_selected = .None
+    s.player.sub_pending = .None
+    s.player.sub_file_gen += 1
+    queue_line(mut s, ipc_command("\"sub-add\",${std.json.encode(target)},\"select\""))
+    s.notice = ""
+    s.redraw = true
+}
+
+priv fn track_name(item: Track, es: bool) -> str {
+    let lang = language_label(es, item.language)
+    let title = if item.title.is_empty() { lang } else if lang.is_empty() { shortened(item.title, 40) }
+        else if std.text.lower(item.title) == std.text.lower(lang) { shortened(item.title, 40) }
+        else { "${shortened(item.title, 32)} · $lang" }
+    let base = if item.forced { "${title} (${tr(es, "forced", "forzado")})" } else { move title }
+    if item.provider.is_empty() { base } else { shortened("$base · ${item.provider}", 64) }
+}
+
+priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let p = s.player
+    v.scroll("player", ui.Box.fill()) { mut v =>
+        v.col("page", ui.Box { gap: 14.0, pad: ui.Insets.all(32.0), max_w: 940.0 }) { mut v =>
+            v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                heading(mut v, "title", if p.label.is_empty() { tr(es, "Now Playing", "Reproduciendo") } else { p.label.clone() }, t, t.font_xl)
+                if p.local { hero.chip(mut v, "local", tr(es, "Local file", "Archivo local"), t, hero.Chip {}) }
+            }
+            let status = if !p.error.is_empty() { p.error.clone() }
+                else if p.connecting { tr(es, "Starting mpv…", "Iniciando mpv…") }
+                else if !p.ready { tr(es, "Opening media…", "Abriendo contenido…") }
+                else if p.cache { tr(es, "Buffering…", "Cargando…") }
+                else if p.paused { tr(es, "Paused", "En pausa") }
+                else { tr(es, "Playing in mpv", "Reproduciendo en mpv") }
+            paragraph(mut v, "status", status, t.foreground, t.font_md)
+            if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.muted, t.font_sm) }
+            let ratio: Option<f32> = if p.duration > 0.0 { .Some((p.position / p.duration).to_f32()) } else { .None }
+            hero.progress_bar(mut v, "timeline", "", ratio, t, hero.Progress { width: std.f32.min(v.width() - 230.0, 820.0), height: 8.0, show_value: false })
+            line(mut v, "time", "${clock_text(std.f64.max(p.position, 0.0).to_u64())}  /  ${clock_text(std.f64.max(p.duration, 0.0).to_u64())}   ·   ${tr(es, "Volume", "Volumen")} ${p.volume.to_u64()}", t.muted, t.font_sm)
+            let step = s.p.player.seek_seconds
+            v.row("controls", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                action(mut v, "toggle", if p.paused { tr(es, "Play", "Reproducir") } else { tr(es, "Pause", "Pausa") }, t, true, .Player(.Toggle))
+                action(mut v, "back", "−${step}s", t, false, .Player(.SeekRel(-step.to_i64())))
+                action(mut v, "fwd", "+${step}s", t, false, .Player(.SeekRel(step.to_i64())))
+                action(mut v, "vol-", tr(es, "Volume −", "Volumen −"), t, false, .Player(.Volume(-5)))
+                action(mut v, "vol+", tr(es, "Volume +", "Volumen +"), t, false, .Player(.Volume(5)))
+                action(mut v, "full", tr(es, "Fullscreen", "Pantalla completa"), t, p.fullscreen, .Player(.Fullscreen))
+                action(mut v, "stop", tr(es, "Stop", "Detener"), t, false, .Player(.Stop))
+            }
+            if p.ready && !p.error.is_empty() { action(mut v, "close", tr(es, "Close player", "Cerrar reproductor"), t, true, .Player(.Stop)) }
+            if !p.audio.is_empty() {
+                heading(mut v, "audio-title", tr(es, "Audio", "Audio"), t, t.font_md)
+                let row = 0u64
+                while row * 3 < p.audio.len() {
+                    v.row("arow$row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        for i in row * 3..std.num.min(p.audio.len(), row * 3 + 3) {
+                            let item = p.audio[i]
+                            if visible_track(item, item.id == p.aid, s.p.player.preferred_only, []) {
+                                action(mut v, "audio${item.id}", track_name(item, es), t, item.id == p.aid, .Player(.Audio(item.id)))
+                            }
+                        }
+                    }
+                    row += 1
+                }
+            }
+            heading(mut v, "subs-title", tr(es, "Subtitles", "Subtítulos"), t, t.font_md)
+            v.row("sub-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                action(mut v, "sub-off", tr(es, "Off", "Desactivados"), t, p.sid == 0 && p.sub_selected.is_none(), .Player(.Subtitle(0)))
+                action(mut v, "sub-file", tr(es, "Open subtitle file…", "Abrir archivo de subtítulos…"), t, false, .PickFile(true))
+            }
+            if p.sub_loading > 0 {
+                line(mut v, "sub-loading", tr(es, "Finding subtitles… (${p.sub_loading})", "Buscando subtítulos… (${p.sub_loading})"), t.muted, t.font_sm)
+            } else if !p.sub_message.is_empty() {
+                line(mut v, "sub-message", p.sub_message, t.muted, t.font_sm)
+            }
+            let preferred = targets(s.p.player.subtitle, s.p.player.subtitle_alt, s.device, p.original)
+            let embedded: Vec<Track> = []
+            for item in p.subs {
+                if !item.external && visible_track(item, item.id == p.sid, s.p.player.preferred_only, preferred) { embedded.push(item.clone()) }
+            }
+            if !embedded.is_empty() {
+                let row = 0u64
+                while row * 2 < embedded.len() {
+                    v.row("srow$row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        for i in row * 2..std.num.min(embedded.len(), row * 2 + 2) {
+                            let item = embedded[i]
+                            let selected = p.sub_selected.is_none() && item.id == p.sid
+                            action(mut v, "sub${item.id}", track_name(item, es), t, selected, .Player(.Subtitle(item.id)))
+                        }
+                    }
+                    row += 1
+                }
+            }
+            let available: Vec<Track> = []
+            for item in p.providers {
+                if !item.failed && visible_track(item, p.sub_selected == .Some(item.id), s.p.player.preferred_only, preferred) { available.push(item.clone()) }
+            }
+            if !available.is_empty() {
+                let row = 0u64
+                while row * 2 < available.len() {
+                    v.row("prow$row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        for i in row * 2..std.num.min(available.len(), row * 2 + 2) {
+                            let item = available[i]
+                            action(mut v, "prov${item.id}", track_name(item, es), t, p.sub_selected == .Some(item.id), .Player(.ProviderSubtitle(item.id)))
+                        }
+                    }
+                    row += 1
+                }
+            }
+        }
+    }
+}
+
+priv fn url_prompt(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    v.col("url-page", ui.Box { gap: 16.0, pad: ui.Insets.all(36.0), max_w: 760.0 }) { mut v =>
+        heading(mut v, "title", tr(es, "Open video URL", "Abrir URL de vídeo"), t, t.font_xl)
+        paragraph(mut v, "hint", tr(es, "Paste a public HTTPS media address.", "Pega una dirección HTTPS pública de contenido."), t.muted, t.font_md)
+        v.row("url-row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.field("url", "https://…", s.url_text, field_style(mut v, t)) { move value => .UrlInput(move value) }
+            v.on_key(.Enter, ui.Mods {}, .PlayUrl)
+            action(mut v, "play", tr(es, "Play", "Reproducir"), t, true, .PlayUrl)
+            action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Back)
+        }
+        if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
+    }
+}
+
+test "player track names keep language and forced flags readable" {
+    let item = Track { id: 2, language: "es", title: "Español", forced: true }
+    assert track_name(item, false) == "Español · Spanish (forced)"
+    assert track_name(Track { id: 1, language: "en" }, true) == "Inglés"
+}
+
+test "subtitle discovery maps providers to safe tracks with forced flags and stable ids" {
+    let entry = Subtitle { index: 2, id: "sub-id", url: "https://subs.example/forced.srt", language: "spa", label: "Español", name: "OpenSubtitles" }
+    let item = provider_track(entry, "addon-key", "OpenSubtitles", 1003)
+    assert item.id == 1003 && item.key == "addon-key" && item.provider == "OpenSubtitles"
+    assert item.language == "es" && item.forced && item.url.ends_with(".srt")
+    let s = App { player: PlayerUi { active: true, sub_gen: 7, slots: [
+        ProviderSlot { order: 1, key: "k", name: "P", items: [entry.clone(), entry.clone()], done: true },
+    ] } }
+    rebuild_providers(mut s)
+    assert s.player.providers.len() == 1 && s.player.providers[0].id == 1003 && s.player.sub_loading == 0
+}
+
+test "subtitle probe reads the media and shares only matching hints and the episode ID" {
+    let s = App { player: PlayerUi {
+        active: true, sub_gen: 3, path: "https://media.example/video?private=1", video: "tt1:1:1",
+        card: .Some(Card { kind: "series", id: "tt1", name: "Show" }),
+    } }
+    s.addons.push(Addon { key: "p", url: "https://subs.example/manifest.json",
+        data: r#"{"types":["series"],"resources":["subtitles"]}"#,
+        info: Manifest { id: "subs", name: "Subtitles", configure: false, catalogs: [] } })
+    player_discover(mut s)
+    let probe = s.queue.pop()?
+    assert probe.job == .FileHash && probe.request.url == s.player.path && s.player.sub_hash
+    player_hash_result(mut s, probe, .Hash { hash: "0123456789abcdef", size: 131072 })
+    assert !s.player.sub_hash && s.player.video_hash == "0123456789abcdef" && s.player.video_size == "131072"
+    assert s.player.sub_loading == 1 && s.player.sub_discovered
+    assert s.queue[0].request.url == "https://subs.example/subtitles/series/tt1%3A1%3A1/videoHash=0123456789abcdef&videoSize=131072.json"
+}
+
+test "inline captions survive disabled discovery and stop after three distinct automatic failures" {
+    let s = App { player: PlayerUi { active: true } }
+    s.p.player.discover = false
+    s.p.player.forced = false
+    s.p.player.subtitle = "en"
+    for i in 0..4 {
+        s.player.inline.push(Subtitle { index: i, id: "$i", url: "https://subs.example/$i", language: "en", label: "", name: "" })
+    }
+    player_discover(mut s)
+    provide { std.sys.MemFs } {
+        for i in 0..3 {
+            let work = s.queue.pop()?
+            assert work.job == .SubtitleFile && work.offset == i + 1
+            player_subtitle_file(mut s, work, .Failed(404))
+        }
+    }
+    assert s.player.sub_manual && s.player.sub_failures == 3 && s.player.sid == 0 && s.queue.is_empty()
+}
+
+test "only current mpv acknowledgements select provider tracks and a completed play is counted once" {
+    provide { std.sys.Host, PipeHost } {
+        let s = App { player: PlayerUi {
+            active: true, video: "tt2", card: .Some(Card { kind: "movie", id: "tt2", name: "Movie" }),
+            duration: 100.0, position: 91.0, sub_pending: .Some(1), sub_file_gen: 9, sub_manual: true,
+            providers: [Track { id: 1, language: "en", key: "addon", url: "https://subs.example/track" }],
+        } }
+        player_event(mut s, r#"{"request_id":10,"error":"success"}"#)?
+        assert s.player.sub_selected.is_none()
+        player_event(mut s, r#"{"request_id":11,"error":"success"}"#)?
+        assert s.player.sub_selected == .Some(1) && s.p.profiles[0].records[0].captions.kind == "provider"
+        player_save(mut s)
+        s.player.position = 100.0
+        player_save(mut s)
+        assert s.p.profiles[0].records[0].plays == 1
+    }
+}

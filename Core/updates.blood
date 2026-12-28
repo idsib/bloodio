@@ -1,0 +1,174 @@
+namespace bloodio
+
+priv const RELEASES: str = "https://github.com/idsib/bloodio/releases"
+
+priv struct UpdateAsset {
+    url: str,
+    digest: str,
+    size: u64,
+}
+
+priv struct Release {
+    version: str,
+    asset: Option<UpdateAsset> = .None,
+}
+
+priv struct Updater {
+    name: str = "",
+    folder: str = "",
+    release: Option<Release> = .None,
+    busy: bool = false,
+    ready: bool = false,
+    failed: bool = false,
+    reveal: bool = false,
+}
+
+priv fn distribution() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { return "Bloodio-Windows-x86_64.zip" }
+    let .Some(cpu) = std.os.host_arch() else { return "" }
+    let arch = if cpu == .Aarch64 { "arm64" } else { "x86_64" }
+    if std.os.target() is .MacOs { "Bloodio-macOS-$arch.dmg" } else { "Bloodio-Linux-$arch.tar.gz" }
+}
+
+priv fn version_number(text: str) -> Option<u64> {
+    if text.len() > 20 { return .None }
+    let parts = text.split(".")
+    if parts.len() != 3 { return .None }
+    let result = 0u64
+    for part in parts {
+        if !digits(part) || part.len() > 6 || (part.len() > 1 && part.starts_with("0")) { return .None }
+        result = result * 1000000 + (std.num.parse_u64(part) ?? 0)
+    }
+    .Some(result)
+}
+
+priv fn newer(version: str) -> bool {
+    (version_number(version) ?? 0) > (version_number(VERSION) ?? std.u64.MAX)
+}
+
+priv fn release_info(data: [u8], name: str) -> Release fails { std.json.Bad } {
+    if data.len() > 524288 { fail invalid() }
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
+    if !docs.at_end() || root.field("draft")?.as_bool()? || root.field("prerelease")?.as_bool()? { fail invalid() }
+    let tag = root.field("tag_name")?.as_str()?
+    let version = tag.strip_prefix("v") ?? ""
+    if version_number(version).is_none() { fail invalid() }
+    let result = Release { version: move version }
+    let assets = root.field("assets")?
+    loop {
+        let .Some(row) = assets.next_elem()? else { break }
+        if name.is_empty() || row.field("name")?.as_str()? != name { continue }
+        let digest = row.field("digest")?.as_str()?.strip_prefix("sha256:") ?? ""
+        let url = row.field("browser_download_url")?.as_str()?
+        let size = row.field("size")?.as_u64()?
+        if result.asset.is_some() || row.field("state")?.as_str()? != "uploaded" || url != "$RELEASES/download/$tag/$name" ||
+            digest.len() != 64 || !std.enc.is_lower_hex(digest) || size == 0 || size > 268435456 { fail invalid() }
+        result.asset = .Some(UpdateAsset { url: move url, digest: move digest, size })
+    }
+    move result
+}
+
+priv fn check_updates(mut s: App) {
+    if s.updater.busy { return }
+    s.updater.busy = true
+    s.updater.failed = false
+    s.updater.release = .None
+    s.updater.ready = false
+    s.queue.push(Work { job: .Release, key: s.updater.name.clone(), request: Request { url: GITHUB, policy: .Release, limit: 524288 } })
+}
+
+priv fn download_update(mut s: App) {
+    let .Some(release) = s.updater.release else { return }
+    let .Some(asset) = release.asset else { return }
+    if !newer(release.version) || s.updater.folder.is_empty() || s.updater.busy || s.updater.ready { return }
+    s.queue.push(Work {
+        job: .Download, request: Request { url: asset.url.clone(), policy: .Download, limit: asset.size },
+        key: asset.digest.clone(), path: std.path.join(s.updater.folder, s.updater.name),
+    })
+    s.updater.busy = true
+    s.updater.failed = false
+}
+
+priv fn stage_update(work: Work, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    if bytes.len() != work.request.limit || std.enc.hex_32(std.crypto.sha256(bytes)) != work.key { return false }
+    let .Ok(parent) = try std.path.parent(work.path) else { return false }
+    if (try std.sys.Fs.create_dir_mode(parent, 448)) is .Err(err) && err.kind != .Exists { return false }
+    let .Ok(info) = try std.sys.Fs.lstat(parent) else { return false }
+    if info.kind != .Dir || (!(std.os.target() is .Windows) && (info.mode & 18) != 0) { return false }
+    (try private_write(work.path, bytes)).is_ok()
+}
+
+priv fn update_result(mut s: App, move payload: Payload) {
+    s.updater.busy = false
+    match move payload {
+        .Release(info) => {
+            s.p.latest = info.version.clone()
+            s.p.last_check = s.now
+            s.updater.release = .Some(move info)
+            s.dirty = true
+        }
+        .Verified => s.updater.ready = true
+        _ => s.updater.failed = true
+    }
+}
+
+priv fn updates_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let u = s.updater
+    settings_group(mut v, "update", t) { mut v =>
+        heading(mut v, "version", "Bloodio  $VERSION", t, t.font_lg)
+        if u.busy {
+            let label = if u.release.is_none() { tr(es, "Checking GitHub…", "Consultando GitHub…") } else { tr(es, "Downloading and verifying…", "Descargando y verificando…") }
+            line(mut v, "pending", label, t.foreground, t.font_md)
+        } else {
+            if u.failed {
+                paragraph(mut v, "error", tr(es, "The update could not be retrieved or verified. Try again.", "No se pudo obtener o verificar la actualización. Vuelve a intentarlo."), t.foreground, t.font_md)
+            }
+            if version_number(s.p.latest).is_some() && s.p.last_check > 0 && s.p.last_check <= 9223372036 {
+                let time = std.time.format_rfc3339(std.time.Timestamp { ns: s.p.last_check * 1000000000 })
+                let last = "${time[0..10]}  ${time[11..16]} UTC"
+                line(mut v, "check", tr(es, "Last checked: $last", "Última consulta: $last"), t.muted, t.font_sm)
+                let label = if newer(s.p.latest) { tr(es, "New release: ${s.p.latest}", "Nueva versión: ${s.p.latest}") }
+                    else { tr(es, "You’re up to date.", "Tienes la versión más reciente.") }
+                line(mut v, "status", label, t.foreground, t.font_md)
+            }
+            if u.ready {
+                paragraph(mut v, "ready", tr(es, "SHA-256 verified. Open the download folder to install the update.", "SHA-256 verificado. Abre la carpeta de descarga para instalar la actualización."), t.foreground, t.font_md)
+                action(mut v, "folder", tr(es, "Show download", "Mostrar descarga"), t, true, .RevealUpdate)
+            } else if u.release is .Some(release) && newer(release.version) {
+                if release.asset is .Some(asset) && !u.folder.is_empty() {
+                    let label = tr(es, "Download", "Descargar")
+                    action(mut v, "download", "$label  ·  ${(asset.size + 1048575) / 1048576} MiB", t, true, .Download)
+                } else {
+                    paragraph(mut v, "missing", tr(es, "No verified download is available for this device.", "No hay una descarga verificada para este dispositivo."), t.muted, t.font_sm)
+                }
+            }
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "check", tr(es, "Check now", "Comprobar ahora"), t, !u.ready, .Check)
+                action(mut v, "web", tr(es, "Release notes", "Notas de la versión"), t, false, .Releases)
+            }
+        }
+        paragraph(mut v, "policy", tr(es, "Bloodio checks stable releases on GitHub on request. Downloads must match GitHub’s SHA-256 digest and size for this device.", "Bloodio consulta las versiones estables de GitHub cuando lo solicitas. La descarga debe coincidir con el SHA-256 y el tamaño publicados para este dispositivo."), t.muted, t.font_sm)
+    }
+}
+
+test "updates reject unexpected repositories, prereleases, duplicates, malformed versions and corrupt downloads" {
+    let digest = std.enc.hex_32(std.crypto.sha256("abc"))
+    let name = "Bloodio-macOS-arm64.dmg"
+    let asset = "{\"name\":\"$name\",\"state\":\"uploaded\",\"size\":3,\"digest\":\"sha256:$digest\",\"browser_download_url\":\"$RELEASES/download/v2.10.0/$name\"}"
+    let data = "{\"tag_name\":\"v2.10.0\",\"draft\":false,\"prerelease\":false,\"assets\":[$asset]}"
+    let release = release_info(data, name)?
+    assert newer(release.version) && release.asset.is_some()
+    assert release_info(data, "other")?.asset.is_none()
+    for bad in [data.replace("idsib", "someone"), data.replace("false", "true"), data.replace("2.10.0", "2.10.0-rc"), data.replace(asset, "$asset,$asset"), data.replace(digest, "1234")] {
+        assert (try release_info(bad, name)).is_err()
+    }
+    for bad in ["0.0", "01.2.3", "1.0.1000000", "v2.0.0", "5.0.0/../"] { assert version_number(bad).is_none() }
+    provide { std.sys.MemFs } {
+        let work = Work { job: .Download, request: Request { url: "", limit: 3 }, path: "/updates/archive", key: digest.clone() }
+        assert stage_update(work, "abc")
+        assert !stage_update(work, "xyz") && !stage_update(work, "ab")
+        assert std.sys.Fs.read_text("/updates/archive")? == "abc"
+    }
+}

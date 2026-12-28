@@ -137,6 +137,7 @@ priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.
 }
 
 priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
+    if data.len() > 524288 || query.len() > 8192 { return "" }
     let docs = std.json.Cursor.new(data)
     docs.skip_value()?
     if !docs.at_end() { return "" }
@@ -177,16 +178,6 @@ priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
     path.to_str() ?? ""
 }
 
-/// An empty result means unsupported or invalid. Never return borrowed memory.
-@export("bloodio_path")
-pub fn path(data: [u8], query: [u8], mut out: [u8]) -> u64 {
-    if data.len() > 524288 || query.len() > 8192 { return 0 }
-    let result = plan(data, query) ?? ""
-    if result.len() > out.len() { return 0 }
-    let _ = std.slice.copy_bytes(mut out, result)
-    result.len()
-}
-
 test "search is a catalog path segment, encoded exactly once" {
     let m = r#"{"catalogs":[{"type":"movie","id":"a/b","extra":[{"name":"search","isRequired":true},{"name":"skip"}]}]}"#
     assert plan(m, r#"{"resource":"catalog","type":"movie","id":"a/b","search":"café & +","skip":"100"}"#)? == "catalog/movie/a%2Fb/search=caf%C3%A9%20%26%20%2B&skip=100.json"
@@ -219,11 +210,9 @@ test "subtitle aliases, tv canonicalization and empty filters" {
     assert plan(restricted, r#"{"resource":"subtitles","type":"series","id":"xx1"}"#)? == ""
 }
 
-test "malformed and unsupported data never writes past the caller buffer" {
-    let out: [u8; 1] = [42]
+test "malformed or unsupported manifests have no route" {
     let q = r#"{"resource":"meta","type":"movie","id":"tt1"}"#
-    assert path("{", q, mut out) == 0
+    assert (plan("{", q) ?? "") == ""
     assert plan(r#"{"types":["movie"],"resources":["meta"]}{}"#, q)? == ""
-    assert path(r#"{"types":["movie"],"resources":["meta"]}"#, q, mut out) == 0
-    assert out[0] == 42
+    assert plan(r#"{"types":["movie"],"resources":["stream"]}"#, q)? == ""
 }

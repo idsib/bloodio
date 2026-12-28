@@ -1,0 +1,33 @@
+namespace bloodio
+
+priv fn live_network() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    let stop = std.sync.Atomic.new(false)
+    let curl = curl_path()
+    // A fixed public binary exercises real HEAD and byte-range responses without playing media.
+    let .Some(file) = hash_probe("https://raw.githubusercontent.com/idsib/bloodio/v0.2.0/docs/screenshots/welcome.png", curl, stop) else { return 18 }
+    if file.size != 167945 || file.hash != "1d21c72bd8378cb8" { return 19 }
+    std.sys.Stdio.eprintln("Verified MovieHash using two 64 KiB ranges.")
+    for url in [CINEMETA, KITSU, OPENSUBTITLES] {
+        let reply = fetch(Request { url: url.clone(), limit: 524288 }, curl, stop)
+        if reply.status != 200 || (try manifest_info(reply.body.view_of())).is_err() { return 11 }
+    }
+    std.sys.Stdio.eprintln("Verified Cinemeta, Kitsu and OpenSubtitles manifests.")
+    for kind in ["movie", "series"] {
+        let base = "https://v3-cinemeta.strem.io/catalog/$kind/top"
+        for suffix in [".json", "/skip=100.json", "/search=star.json"] {
+            let reply = fetch(Request { url: "$base$suffix" }, curl, stop)
+            let .Ok(list) = try page(reply.body.view_of(), 0) else { return 12 }
+            if list.items.is_empty() { return 13 }
+        }
+        let id = if kind == "movie" { "tt1254207" } else { "tt0903747" }
+        let response = fetch(Request { url: "https://v3-cinemeta.strem.io/meta/$kind/$id.json" }, curl, stop)
+        let .Ok(details) = try metadata(response.body.view_of()) else { return 14 }
+        if details.item.id != id || details.item.kind != kind { return 15 }
+        if kind == "series" {
+            let .Ok(list) = try selection(details.item.videos, "", std.sys.Clock.wall().ns / 1000000000) else { return 16 }
+            if list.seasons.len() < 2 { return 17 }
+        }
+        std.sys.Stdio.eprintln("Verified $kind browsing, pagination, search and metadata.")
+    }
+    0
+}

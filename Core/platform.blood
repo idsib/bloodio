@@ -1,0 +1,92 @@
+namespace bloodio
+
+priv extern service DesktopHost {
+    @target(os: "macos") fn preferred() -> u64 = "CFLocaleCopyPreferredLanguages";
+    @target(os: "macos") fn count(list: u64) -> i64 = "CFArrayGetCount";
+    @target(os: "macos") fn at(list: u64, index: i64) -> u64 = "CFArrayGetValueAtIndex";
+    @target(os: "macos") fn string(value: u64, @ptr mut out: [u8], size: i64, encoding: u32) -> u8 = "CFStringGetCString";
+    @target(os: "macos") fn release(value: u64) = "CFRelease";
+    @target(os: "windows") fn locale(@ptr mut out: [u16], size: i32) -> i32 = "GetUserDefaultLocaleName";
+}
+
+priv fn device_language() -> str needs { DesktopHost, std.sys.Env } {
+    let tag = ""
+    if std.os.target() is .MacOs {
+        let list = DesktopHost.preferred()
+        if list != 0 {
+            defer DesktopHost.release(list)
+            let bytes: [u8; 128] = [0; 128]
+            if DesktopHost.count(list) > 0 && DesktopHost.string(DesktopHost.at(list, 0), mut bytes, 128, 0x08000100) != 0 {
+                let end = 0u64
+                while end < 128 && bytes[end] != 0 { end += 1 }
+                tag = std.text.from_utf8_slice(bytes[0..end]) ?? ""
+            }
+        }
+    } else if std.os.target() is .Windows {
+        let units: [u16; 128] = [0; 128]
+        let n = DesktopHost.locale(mut units, 128)
+        if n > 1 && n <= 128 { tag = std.sys.utf16_slice_to_utf8(units[0..(n - 1).to_u64()]) ?? "" }
+    } else {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+            if std.sys.Env.var(key) is .Some(value) && !value.is_empty() {
+                tag = value.split(":")[0].split(".")[0].clone()
+                break
+            }
+        }
+    }
+    let code = language_code(tag)
+    if code.is_empty() { "en" } else { move code }
+}
+
+priv fn xdg_open(target: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/xdg-open")
+    cmd.args = [target.clone()]
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 4000000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    result.is_some()
+}
+
+priv fn open_browser(link: str) -> bool needs { ui.desktop.Host, std.sys.Process } {
+    let .Some(url) = address(link) else { return false }
+    if std.os.target() is .Linux { return xdg_open(url.text) }
+    (try ui.desktop.open_url(url.text)).is_ok()
+}
+
+priv fn reveal_update(updater: Updater) -> bool needs { ui.desktop.Host, std.sys.Process } {
+    if !updater.ready || !std.path.is_abs(updater.folder) { return false }
+    if std.os.target() is .Linux { return xdg_open(updater.folder) }
+    (try ui.desktop.reveal_file(std.path.join(updater.folder, updater.name))).is_ok()
+}
+
+priv fn pick_file(es: bool, captions: bool) -> Option<str> needs { ui.desktop.Host, std.sys.Process, std.sys.Fs } fails { ui.desktop.Error } {
+    let title = if captions { tr(es, "Open subtitle file", "Abrir subtítulos") } else { tr(es, "Open media file", "Abrir archivo multimedia") }
+    if std.os.target() is .Linux {
+        let cmd = std.sys.command("/usr/bin/zenity")
+        cmd.args = ["--file-selection", "--title", title.clone()]
+        if !(std.sys.Fs.exists(cmd.program) ?? false) {
+            cmd = std.sys.command("/usr/bin/kdialog")
+            cmd.args = ["--title", title.clone(), "--getopenfilename"]
+        }
+        if !(std.sys.Fs.exists(cmd.program) ?? false) { fail .Unsupported }
+        cmd.stderr = .Null
+        let .Ok(result) = try std.sys.run_bytes(cmd, 16384) else { fail .Unsupported }
+        if result.truncated || result.timed_out || result.spawn.is_some() { fail .Unsupported }
+        if result.status != .Code(0) { return .None }
+        let raw = std.text.from_utf8(result.stdout) ?? ""
+        if raw.is_empty() { return .None }
+        return .Some(raw.strip_suffix("\n") ?? raw.clone())
+    }
+    let opts = ui.desktop.OpenFileOptions { title: .Some(move title) }
+    if captions { opts.allowed_extensions = ["srt", "vtt", "ass", "ssa"] }
+    let .Some(files) = ui.desktop.open_files(opts)? else { return .None }
+    files.get_cloned(0)
+}
+
+test "native desktop receives only approved browser addresses" {
+    provide { ui.desktop.Host.Memory, std.sys.Host } {
+        assert !open_browser("file:///private") && !open_browser("http://127.0.0.1/")
+        if !(std.os.target() is .Linux) { assert open_browser(RELEASES) }
+    }
+}

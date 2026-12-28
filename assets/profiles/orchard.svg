@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1536" height="1024" viewBox="0 0 768 512">
+  <title>Orchard • six red squirrels sharing a cherry harvest</title>
+  <defs>
+    <clipPath id="crop"><circle cx="128" cy="128" r="128"/></clipPath>
+    <g id="coat">
+      <path fill="#8b302f" d="M259 238H178C137 183 151 105 208 87Q194 89 190 96C194 59 241 55 250 81Q243 72 228 77C264 92 275 155 226 184Q246 181 255 170Z"/>
+      <path fill="#ff803c" d="M162 201C141 142 184 96 220 107C210 102 201 104 194 106C199 95 212 87 234 95C274 120 234 180 201 179C225 162 226 137 210 137C188 137 165 174 174 218Z"/>
+      <path fill="#b9432b" d="M51 256Q40 218 71 169L82 155H156C196 177 212 222 196 265Z"/>
+      <path fill="#ffcf96" d="M72 264Q66 188 106 174Q154 164 161 264Z"/>
+      <path fill="#a83426" d="M55 100Q33 74 42 39L50 49L51 25Q83 41 92 80L154 81Q163 45 191 29L190 47L201 38Q205 73 183 98Z"/>
+      <path fill="#63213c" d="M63 91Q49 73 55 52Q74 65 78 79L161 81Q171 60 187 53Q185 77 176 91Z"/>
+      <path fill="#ed5b25" d="M40 118Q40 81 94 67L90 55Q103 57 112 65L113 48Q137 55 141 68Q190 72 195 123L207 146L194 144Q193 167 156 177Q112 192 70 174Q45 166 32 146L42 147L31 135Z"/>
+      <path fill="#ff8638" d="M44 131Q52 80 96 76Q109 75 110 107Q112 75 132 76Q168 78 185 115Q169 103 154 113Q141 121 124 155L97 156C78 122 67 114 44 131"/>
+      <path fill="#ffe1b3" d="M35 145C49 136 69 137 85 143C88 128 97 120 109 121C121 121 133 127 136 142Q166 127 196 144Q180 178 122 184Q71 186 35 145Z"/>
+      <path fill="#fff0d3" d="M75 152Q87 140 104 139Q128 134 144 150Q130 178 108 176Q85 175 75 152Z"/>
+      <g fill="#e55646"><ellipse cx="60" cy="137" rx="10" ry="5"/><ellipse cx="168" cy="134" rx="11" ry="6"/></g>
+      <path fill="#441d32" d="M98 140Q94 131 111 131Q127 131 122 140L115 146Q109 151 104 146Z"/>
+      <path fill="none" stroke="#481b35" stroke-width="4" stroke-linecap="round" d="M92 152Q102 159 110 149Q118 157 128 151"/>
+      <path fill="#fffefa" d="M100 156L109 154L110 163Q106 167 101 164ZM111 154L119 156L118 164Q114 166 111 163Z"/>
+    </g>
+    <g id="eyes">
+      <g fill="#321b35"><ellipse cx="77" cy="121" rx="9" ry="12"/><ellipse cx="143" cy="118" rx="10" ry="13"/></g>
+      <g fill="#ffffff"><circle cx="80" cy="117" r="3.5"/><circle cx="146" cy="113" r="4"/></g>
+    </g>
+    <g id="happy" fill="none" stroke="#421931" stroke-width="7" stroke-linecap="round"><path d="M66 123Q75 108 85 122M132 118Q142 104 153 117"/></g>
+    <g id="snack">
+      <path fill="none" stroke="#334638" stroke-width="5" stroke-linecap="round" d="M127 183Q127 152 165 149Q145 166 168 192"/>
+      <path fill="#368561" d="M161 151Q177 115 205 136Q185 152 161 151Z"/>
+      <path fill="#a30031" d="M129 183C155 168 172 209 139 225C111 236 84 210 98 188Q107 175 129 183"/>
+      <path fill="#ef143b" d="M124 170C140 164 154 181 146 199C136 221 103 220 98 199Q92 175 111 166L113 171Z"/>
+      <path fill="#ffaaa0" d="M105 186C110 174 120 174 117 181L110 191Q102 195 105 186Z"/>
+      <path fill="#cc3c22" d="M46 224Q51 186 86 183Q97 182 102 190L112 200Q117 206 105 209Q111 215 104 218Q100 217 95 217C80 242 65 247 46 224ZM174 233Q186 200 163 186C148 177 137 188 134 195Q129 205 140 205Q132 212 142 216L154 216L163 236Z"/>
+      <path fill="#ff8437" d="M54 213Q68 185 88 186Q100 187 109 202Q103 205 94 201Q105 213 96 213L81 210L62 228ZM177 219Q177 192 161 187Q146 182 137 197Q139 202 149 198Q136 209 144 212L157 208L166 225Z"/>
+    </g>
+    <g id="glasses" fill="none" stroke="#39223e" stroke-width="6">
+      <circle cx="75" cy="119" r="23"/><circle cx="145" cy="116" r="24"/>
+      <path d="M98 117Q110 109 121 116M51 115L42 110M170 112L192 105"/>
+    </g>
+    <g id="phones">
+      <path fill="none" stroke="#343052" stroke-width="13" d="M38 129C13 34 202 10 205 121"/>
+      <path fill="none" stroke="#39cbb7" stroke-width="6" d="M35 125C11 31 208 5 208 118"/>
+      <g fill="#2c2343"><rect x="22" y="106" width="30" height="51" rx="14"/><rect x="180" y="102" width="37" height="56" rx="17"/></g>
+      <g fill="#4ddac3"><rect x="22" y="111" width="20" height="40" rx="10"/><rect x="192" y="108" width="27" height="43" rx="13"/></g>
+      <circle cx="205" cy="129" r="8" fill="#b6ffdc"/>
+    </g>
+    <g id="flower">
+      <path fill="#f7406a" d="M0-7C-18-36-35-9-13 0C-43 7-22 32-6 14C-8 43 23 30 12 9C41 19 39-12 13-7C27-33 0-34 0-7Z"/>
+      <circle r="10" fill="#ffe886"/>
+    </g>
+    <g id="cap">
+      <path fill="#4c2940" d="M39 98C58 26 162 12 190 79L181 95Z"/>
+      <path fill="#9252db" d="M38 93C57 28 163 19 189 82L140 79L103 80Z"/>
+      <path fill="#351848" d="M15 102Q19 81 99 77Q153 73 195 91L191 102C154 88 94 93 47 105Q23 111 15 102Z"/>
+      <path fill="#ffcc58" d="M102 49L107 59L119 59L110 67L112 79L102 72L92 79L94 67L85 59L97 59Z"/>
+    </g>
+    <g id="star" fill="#ffdb4f">
+      <path d="M116 22L127 44L153 47L134 64L139 91L116 78L94 91L97 65L80 47L104 44Z"/>
+      <circle cx="116" cy="58" r="10" fill="#d41d37"/>
+    </g>
+  </defs>
+  <g clip-path="url(#crop)">
+    <circle cx="128" cy="128" r="128" fill="#ffc863"/>
+    <use xlink:href="#coat"/><use xlink:href="#eyes"/><use xlink:href="#snack"/>
+  </g>
+  <g transform="translate(256)"><g clip-path="url(#crop)">
+    <circle cx="128" cy="128" r="128" fill="#b5acff"/>
+    <g transform="translate(256) scale(-1 1)"><use xlink:href="#coat"/><use xlink:href="#eyes"/><use xlink:href="#glasses"/><use xlink:href="#snack"/></g>
+  </g></g>
+  <g transform="translate(512)"><g clip-path="url(#crop)">
+    <circle cx="128" cy="128" r="128" fill="#195267"/>
+    <use xlink:href="#coat"/><use xlink:href="#happy"/><use xlink:href="#phones"/><use xlink:href="#snack"/>
+  </g></g>
+  <g transform="translate(0 256)"><g clip-path="url(#crop)">
+    <circle cx="128" cy="128" r="128" fill="#ffb5ce"/>
+    <use xlink:href="#coat"/><use xlink:href="#happy"/><use xlink:href="#flower" transform="translate(151 66)"/><use xlink:href="#flower" transform="translate(179 84) scale(.6)"/><use xlink:href="#snack"/>
+  </g></g>
+  <g transform="translate(256 256)"><g clip-path="url(#crop)">
+    <circle cx="128" cy="128" r="128" fill="#6fe0cd"/>
+    <use xlink:href="#coat"/><use xlink:href="#eyes"/><use xlink:href="#cap"/><use xlink:href="#snack"/>
+  </g></g>
+  <g transform="translate(512 256)"><g clip-path="url(#crop)">
+    <circle cx="128" cy="128" r="128" fill="#502a63"/>
+    <g transform="translate(256) scale(-1 1)"><use xlink:href="#coat"/><use xlink:href="#happy"/><use xlink:href="#star"/><use xlink:href="#snack"/></g>
+  </g></g>
+</svg>

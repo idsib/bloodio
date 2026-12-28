@@ -1,0 +1,544 @@
+namespace bloodio
+
+priv struct Settings {
+    page: u64 = 0,
+    player: u64 = 0,
+    config: str = "",
+    language: str = "",
+    name: str = "",
+    avatar: u64 = 0,
+    create: bool = false,
+    deleting: Option<u64> = .None,
+}
+
+priv enum Setting {
+    Page { index: u64 }
+    Player { index: u64 }
+    Spanish { enabled: bool }
+    Dark { enabled: bool }
+    Startup { index: u64 }
+    Compact
+    Board
+    Streams
+    Remember
+    Resume
+    Recommend
+    Clear
+    Discover
+    Forced
+    Preferred
+    Surround
+    Hardware
+    Minimized
+    Quit
+    Escape
+    Fullscreen
+    Config { text: str }
+    Apply
+    Seek { seconds: u64 }
+    Volume { value: u64 }
+    Size { value: u64 }
+    Buffer { seconds: u64 }
+    Bitrate { value: u64 }
+    Filter { text: str }
+    Language { slot: u64, code: str }
+    Profile { index: u64 }
+    Name { value: str }
+    Avatar { index: u64 }
+    Create
+    Save
+    Delete
+}
+
+priv fn reset_editor(mut s: App) {
+    let profile = s.p.profiles[s.p.selected]
+    s.settings.name = profile.name.clone()
+    s.settings.avatar = profile.avatar
+    s.settings.create = false
+    s.settings.config = s.p.player.config.clone()
+    s.settings.language = ""
+    s.menu = ""
+    s.notice = ""
+}
+
+priv fn clear_history(mut profile: Profile) {
+    profile.records.retain { r => r.saved }
+    for r in mut profile.records {
+        r.video = .None
+        r.last = 0
+        r.plays = 0
+        r.position = 0
+        r.duration = 0
+        r.audio = TrackChoice {}
+        r.captions = TrackChoice {}
+    }
+}
+
+priv fn delete_profile(mut s: App, index: u64) needs { std.sys.Process, Vault } {
+    if s.readonly || s.p.profiles.len() < 2 || index != s.p.selected { return }
+    let account = s.p.profiles[index].account
+    if !account.is_empty() && secret(.Erase, ACCOUNT_SERVICE, account).is_none() {
+        s.notice = tr(s.p.es, "Unlock the credential store to remove this profile.", "Desbloquea el almacén de credenciales para eliminar el perfil.")
+        return
+    }
+    if (try s.p.profiles.remove(index)).is_err() { return }
+    cancel_trakt(mut s)
+    s.p.selected = 0
+    reset_editor(mut s)
+    s.library_query = ""
+    s.dirty = true
+    s.redraw = true
+}
+
+// Only presentation settings may reach mpv. Scripts, file I/O and network options stay under application control.
+priv fn mpv_options(text: str) -> Option<Vec<str>> {
+    let options: Vec<str> = []
+    if text.len() > 4096 { return .None }
+    for row in text.split(";") {
+        let line = row.trim()
+        if line.is_empty() { continue }
+        let .Ok(pair) = try std.text.split_once(line, "=") else { return .None }
+        let key = pair.before.trim()
+        let value = pair.after.trim()
+        let valid = match key {
+            "deband" | "interpolation" | "correct-downscaling" | "linear-downscaling" | "sigmoid-upscaling" | "osd-bar" => value == "yes" || value == "no"
+            "scale" | "dscale" | "cscale" => match value { "bilinear" | "bicubic" | "lanczos" | "spline36" | "ewa_lanczos" => true, _ => false }
+            "video-sync" => value == "audio" || value == "display-resample" || value == "display-vdrop"
+            "brightness" | "contrast" | "saturation" | "gamma" | "hue" => {
+                let n = std.num.parse_i64(value) ?? 101
+                n >= -100 && n <= 100
+            }
+            "sub-pos" => (std.num.parse_u64(value) ?? 101) <= 100
+            _ => false
+        }
+        if !valid || options.len() >= 20 { return .None }
+        options.push("--$key=$value")
+    }
+    .Some(move options)
+}
+
+priv fn change_setting(mut s: App, move value: Setting) {
+    let i = s.p.selected
+    match move value {
+        .Page(page) => {
+            if page < 10 {
+                s.settings.page = page
+                reset_editor(mut s)
+            }
+            return
+        }
+        .Player(tab) => { if tab < 3 { s.settings.player = tab }; s.menu = ""; return }
+        .Spanish(es) => s.p.es = es
+        .Dark(dark) => s.p.dark = dark
+        .Startup(index) => if index < 3 { s.p.startup = index }
+        .Compact => s.p.compact = !s.p.compact
+        .Board => s.p.board = !s.p.board
+        .Streams => s.p.search_streams = !s.p.search_streams
+        .Remember => s.p.profiles[i].remember = !s.p.profiles[i].remember
+        .Resume => s.p.profiles[i].resume = !s.p.profiles[i].resume
+        .Recommend => s.p.profiles[i].recommendations = !s.p.profiles[i].recommendations
+        .Clear => {
+            if s.menu != "clear" { return }
+            clear_history(mut s.p.profiles[i])
+            s.menu = ""
+            s.notice = tr(s.p.es, "History cleared. Bookmarks kept.", "Historial borrado. Se conservaron los favoritos.")
+        }
+        .Discover => s.p.player.discover = !s.p.player.discover
+        .Forced => s.p.player.forced = !s.p.player.forced
+        .Preferred => s.p.player.preferred_only = !s.p.player.preferred_only
+        .Surround => s.p.player.surround = !s.p.player.surround
+        .Hardware => s.p.player.hardware = !s.p.player.hardware
+        .Minimized => s.p.player.pause_minimized = !s.p.player.pause_minimized
+        .Escape => s.p.player.escape = !s.p.player.escape
+        .Quit => s.p.quit_on_close = !s.p.quit_on_close
+        .Fullscreen => s.p.player.fullscreen = !s.p.player.fullscreen
+        .Config(text) => { s.settings.config = move text; return }
+        .Apply => {
+            if mpv_options(s.settings.config).is_none() {
+                s.notice = tr(s.p.es, "Unsupported mpv option or value. Your previous configuration is unchanged.", "Opción o valor de mpv incompatible. Se conserva la configuración anterior.")
+                return
+            }
+            s.p.player.config = s.settings.config.trim()
+            s.notice = tr(s.p.es, "Configuration saved for the next video.", "Configuración guardada para el próximo vídeo.")
+        }
+        .Seek(seconds) => s.p.player.seek_seconds = std.num.clamp(seconds, 1, 120)
+        .Volume(n) => s.p.player.volume = std.num.min(n, 100)
+        .Size(n) => s.p.player.sub_size = std.num.clamp(n, 12, 96)
+        .Buffer(n) => s.p.player.buffer = std.num.min(n, 120)
+        .Bitrate(n) => s.p.player.bitrate = std.num.min(n, 1000)
+        .Filter(text) => { s.settings.language = move text; s.menu_page = 0; return }
+        .Language { slot, code } => {
+            match slot {
+                0 => s.p.player.subtitle = move code
+                1 => s.p.player.subtitle_alt = move code
+                2 => s.p.player.audio = move code
+                3 => s.p.player.audio_alt = move code
+                _ => return
+            }
+            s.menu = ""
+            s.settings.language = ""
+        }
+        .Profile(index) => {
+            if index >= s.p.profiles.len() { return }
+            if index != i { cancel_trakt(mut s) }
+            s.p.selected = index
+            s.library_query = ""
+            reset_editor(mut s)
+        }
+        .Name(text) => { s.settings.name = move text; return }
+        .Avatar(index) => { if index < AVATAR_COUNT { s.settings.avatar = index }; return }
+        .Create => {
+            if s.p.profiles.len() == 8 { return }
+            reset_editor(mut s)
+            s.settings.name = ""
+            s.settings.create = true
+            s.settings.avatar = s.p.profiles.len() % AVATAR_COUNT
+            return
+        }
+        .Save => {
+            if !edit_profile(mut s.p, s.settings.name, s.settings.create, s.settings.avatar) {
+                s.notice = tr(s.p.es, "Use a unique name between 1 and 30 characters.", "Elige un nombre único de entre 1 y 30 caracteres.")
+                return
+            }
+            if s.settings.create { cancel_trakt(mut s); s.library_query = "" }
+            reset_editor(mut s)
+            s.notice = tr(s.p.es, "Profile saved.", "Perfil guardado.")
+        }
+        .Delete => {
+            if s.menu == "delete" && !s.settings.create && s.p.profiles.len() > 1 { s.settings.deleting = .Some(i) }
+            s.menu = ""
+            return
+        }
+    }
+    s.dirty = true
+}
+
+priv fn settings_label(es: bool, page: u64) -> str {
+    match page {
+        0 => tr(es, "Interface", "Interfaz")
+        1 => tr(es, "Theme", "Tema")
+        2 => tr(es, "Content", "Contenido")
+        3 => tr(es, "Player", "Reproductor")
+        4 => tr(es, "Integrations", "Integraciones")
+        5 => tr(es, "Playback", "Reproducción")
+        6 => tr(es, "Streaming", "Transmisión")
+        7 => section_name(es, 5)
+        8 => tr(es, "Shortcuts", "Atajos")
+        _ => tr(es, "Updates", "Actualizaciones")
+    }
+}
+
+priv fn toggle_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, t: hero.theme.Theme, move change: Setting) {
+    v.row(key, ui.Box { align: .Center, min_h: 34.0, gap: 12.0 }) { mut v =>
+        line(mut v, "name", label, t.foreground, t.font_md, ui.FACE_MEDIUM)
+        hero.switch(mut v, "switch", label, on, t, hero.Choice { compact: true }, .Set(move change))
+    }
+}
+
+priv fn settings_group(mut v: ui.View<Msg>, key: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 14.0, pad: ui.Insets.all(22.0), style: panel(mut v, t.surface, 16.0) }, body)
+}
+
+priv fn language_picker(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, slot: u64, label: str, selected: str) {
+    let es = s.p.es
+    let menu = "language$slot"
+    v.row(menu, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        line(mut v, "label", label, t.foreground, t.font_md)
+        action(mut v, "open", "${language_label(es, selected)}  ▾", t, false, .Menu(menu.clone()))
+    }
+    if s.menu != menu { return }
+    let options: Vec<str> = match slot {
+        0 => ["", "forced", "device"]
+        2 => ["device", "original", "default"]
+        3 => ["", "original"]
+        _ => [""]
+    }
+    let filter = std.text.lower(s.settings.language.trim())
+    if !filter.is_empty() { options.clear() }
+    for (id, en, name, tags) in LANGUAGES {
+        if filter.is_empty() || std.text.lower(en).contains(filter) || std.text.lower(name).contains(filter) ||
+            id.starts_with(filter) || tags.contains(filter) { options.push(id.clone()) }
+    }
+    v.col("languages", ui.Box { gap: 8.0 }) { mut v =>
+        v.field("filter", tr(es, "Find a language", "Buscar idioma"), s.settings.language, field_style(mut v, t)) { move text => .Set(.Filter(move text)) }
+        let start = s.menu_page * 12
+        let end = std.num.min(options.len(), start + 12)
+        let row = start
+        while row < end {
+            v.row_ix(row, ui.Box { gap: 6.0 }) { mut v =>
+                for i in row..std.num.min(row + 2, end) {
+                    let code = options[i]
+                    hero.button(mut v, "choice$i", language_label(es, code), t, hero.Button {
+                        full_width: true, radius: .Sm, size: .Sm, variant: if selected == code { .Primary } else { .Tertiary },
+                    }, .Set(.Language { slot, code: code.clone() }))
+                }
+            }
+            row += 2
+        }
+        if options.is_empty() { line(mut v, "empty", tr(es, "No matching language.", "No se encontró el idioma."), t.muted, t.font_sm) }
+        v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+            if start > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Options(s.menu_page - 1)) }
+            if end < options.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Options(s.menu_page + 1)) }
+            action(mut v, "close", tr(es, "Close", "Cerrar"), t, false, .Back)
+        }
+    }
+}
+
+priv fn player_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let p = s.p.player
+    v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
+        let names = [tr(es, "Subtitles", "Subtítulos"), "Audio", "Control"]
+        for i in 0..3 { action(mut v, "tab$i", names[i], t, i == s.settings.player, .Set(.Player(i))) }
+    }
+    settings_group(mut v, "options", t) { mut v =>
+        match s.settings.player {
+            0 => {
+                language_picker(s, mut v, t, 0, tr(es, "Preferred Language", "Idioma preferido"), p.subtitle)
+                language_picker(s, mut v, t, 1, tr(es, "Secondary Language", "Idioma secundario"), p.subtitle_alt)
+                toggle_row(mut v, "forced", tr(es, "Use Forced Subtitles", "Usar subtítulos forzados"), p.forced, t, .Forced)
+                toggle_row(mut v, "filter", tr(es, "Show Only Preferred Languages", "Mostrar solo idiomas preferidos"), p.preferred_only, t, .Preferred)
+                toggle_row(mut v, "discover", tr(es, "Find Subtitles", "Buscar subtítulos"), p.discover, t, .Discover)
+                paragraph(mut v, "privacy", tr(es, "Installed subtitle addons may receive the video ID, filename, size and movie hash.", "Los complementos de subtítulos pueden recibir el identificador, nombre, tamaño y hash del vídeo."), t.muted, t.font_sm)
+                hero.slider(mut v, "size", tr(es, "Subtitle size", "Tamaño del subtítulo"), p.sub_size.to_f32(), t, hero.Slider { min: 12.0, max: 96.0, width: 320.0 }) { n => .Set(.Size(n.to_u64())) }
+            }
+            1 => {
+                language_picker(s, mut v, t, 2, tr(es, "Preferred Audio Language", "Idioma de audio preferido"), p.audio)
+                language_picker(s, mut v, t, 3, tr(es, "Secondary Audio Language", "Idioma de audio secundario"), p.audio_alt)
+                hero.slider(mut v, "volume", tr(es, "Volume", "Volumen"), p.volume.to_f32(), t, hero.Slider { width: 320.0 }) { n => .Set(.Volume(n.to_u64())) }
+            }
+            _ => {
+                toggle_row(mut v, "fullscreen", tr(es, "Start in Fullscreen", "Iniciar a pantalla completa"), p.fullscreen, t, .Fullscreen)
+                heading(mut v, "seek", tr(es, "Seek interval", "Intervalo de salto"), t, t.font_md)
+                v.row("steps", ui.Box { gap: 6.0 }) { mut v =>
+                    for n in [5u64, 10, 15, 30] { action(mut v, "seek$n", "$n s", t, n == p.seek_seconds, .Set(.Seek(n))) }
+                }
+                hero.slider(mut v, "buffer", tr(es, "Stream buffer (seconds)", "Búfer (segundos)"), p.buffer.to_f32(), t, hero.Slider { min: 1.0, max: 60.0, width: 320.0 }) { n => .Set(.Buffer(n.to_u64())) }
+                hero.slider(mut v, "rate", tr(es, "Bitrate (Mbps, 0 = auto)", "Bitrate (Mbps, 0 = auto)"), p.bitrate.to_f32(), t, hero.Slider { max: 100.0, width: 320.0 }) { n => .Set(.Bitrate(n.to_u64())) }
+            }
+        }
+    }
+}
+
+priv fn device_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let p = s.p.player
+    settings_group(mut v, "playback", t) { mut v =>
+        heading(mut v, "title", settings_label(es, 5), t, t.font_lg)
+        toggle_row(mut v, "surround", tr(es, "Surround Sound", "Sonido envolvente"), p.surround, t, .Surround)
+        toggle_row(mut v, "hw", tr(es, "Hardware-accelerated Decoding", "Decodificación por hardware"), p.hardware, t, .Hardware)
+        toggle_row(mut v, "pause", tr(es, "Pause Playback When Minimized", "Pausar al minimizar"), p.pause_minimized, t, .Minimized)
+        line(mut v, "config", tr(es, "Custom MPV Config", "Configuración de MPV"), t.foreground, t.font_md, ui.FACE_MEDIUM)
+        paragraph(mut v, "hint", tr(es, "Separate display options with a semicolon. Clear to restore defaults.", "Separa las opciones de imagen con punto y coma. Borra el texto para restablecer los valores."), t.muted, t.font_sm)
+        v.row("options", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("text", "deband=yes; scale=lanczos", s.settings.config, field_style(mut v, t)) { move text => .Set(.Config(move text)) }
+            v.on_key(.Enter, ui.Mods {}, .Set(.Apply))
+            action(mut v, "apply", tr(es, "Save", "Guardar"), t, true, .Set(.Apply))
+        }
+    }
+    settings_group(mut v, "desktop", t) { mut v =>
+        heading(mut v, "title", tr(es, "Desktop App", "Aplicación de escritorio"), t, t.font_lg)
+        toggle_row(mut v, "quit", tr(es, "Quit on Close", "Salir al cerrar"), s.p.quit_on_close, t, .Quit)
+        toggle_row(mut v, "escape", tr(es, "Escape Key Exits Fullscreen", "Escape sale de pantalla completa"), p.escape, t, .Escape)
+    }
+}
+
+priv fn confirm_action(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, label: str, prompt: str, move msg: Msg) {
+    if s.menu == key {
+        paragraph(mut v, "question", prompt, t.foreground, t.font_md)
+        v.row("confirm", ui.Box { gap: 10.0 }) { mut v =>
+            action(mut v, "cancel", tr(s.p.es, "Cancel", "Cancelar"), t, false, .Back)
+            hero.button(mut v, "confirm", label, t, hero.Button { variant: .Danger, radius: .Md }, move msg)
+        }
+    } else {
+        hero.button(mut v, key, label, t, hero.Button { variant: .DangerSoft, radius: .Md }, .Menu(key.clone()))
+    }
+}
+
+priv fn profiles(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let e = s.settings
+    let count = s.p.profiles.len()
+    settings_group(mut v, "profiles", t) { mut v =>
+        for i in 0..count {
+            let p = s.p.profiles[i]
+            v.row_ix(i, ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                picture(mut v, "avatar", s.art.avatars[p.avatar], 46.0, 46.0)
+                v.decorative()
+                line(mut v, "name", p.name, t.foreground, t.font_md, ui.FACE_MEDIUM)
+                let current = !e.create && i == s.p.selected
+                if current { hero.chip(mut v, "active", tr(es, "Active", "Activo"), t, hero.Chip {}) }
+                else { action(mut v, "select", tr(es, "Switch", "Cambiar"), t, false, .Set(.Profile(i))) }
+            }
+        }
+        if count < 8 && !e.create { action(mut v, "create", tr(es, "+ Add profile", "+ Añadir perfil"), t, false, .Set(.Create)) }
+    }
+    settings_group(mut v, "editor", t) { mut v =>
+        heading(mut v, "title", if e.create { tr(es, "New profile", "Nuevo perfil") } else { tr(es, "Edit profile", "Editar perfil") }, t, t.font_lg)
+        v.field("name", tr(es, "Profile name", "Nombre del perfil"), e.name, field_style(mut v, t)) { move text => .Set(.Name(move text)) }
+        v.on_key(.Enter, ui.Mods {}, .Set(.Save))
+        let size = std.f32.min(76.0, (v.width() - 456.0) / 6.0)
+        for row in 0..2 {
+            v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
+                for i in (row * 6)..(row * 6 + 6) {
+                    let style = v.style(ui.Style {
+                        radius: size / 2.0, hover_bg: .Some(ink(t.surface_secondary)), border_w: 2.5,
+                        border: .Some(if e.avatar == i { ink(t.accent) } else { ui.Color.clear() }),
+                    })
+                    v.col_ix(i, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style }) { mut v =>
+                        picture(mut v, "avatar", s.art.avatars[i], size - 10.0, size - 10.0)
+                        v.decorative()
+                    }
+                    v.on_click(.Set(.Avatar(i)))
+                    v.describe_click_label(if i < 6 { tr(es, "Squirrel ${i + 1}", "Ardilla ${i + 1}") }
+                        else { tr(es, "Red fox ${i - 5}", "Zorro rojo ${i - 5}") })
+                }
+            }
+        }
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            action(mut v, "save", tr(es, "Save", "Guardar"), t, true, .Set(.Save))
+            if e.create { action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Set(.Profile(s.p.selected))) }
+        }
+        if !e.create && count > 1 && !s.readonly {
+            confirm_action(s, mut v, t, "delete", tr(es, "Delete profile", "Eliminar perfil"),
+                tr(es, "Delete this profile, its library and its local Trakt connection?", "¿Eliminar este perfil, su biblioteca y la conexión local de Trakt?"), .Set(.Delete))
+        }
+    }
+}
+
+priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    match s.settings.page {
+        0 => settings_group(mut v, "interface", t) { mut v =>
+            heading(mut v, "language", tr(es, "UI Language", "Idioma de la interfaz"), t, t.font_lg)
+            v.row("languages", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "english", "English", t, !es, .Set(.Spanish(false)))
+                action(mut v, "spanish", "Español", t, es, .Set(.Spanish(true)))
+            }
+            heading(mut v, "start", tr(es, "Start page", "Página de inicio"), t, t.font_md)
+            v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..3 { action(mut v, "start$i", section_name(es, i), t, i == s.p.startup, .Set(.Startup(i))) }
+            }
+            toggle_row(mut v, "compact", tr(es, "Compact posters", "Pósteres compactos"), s.p.compact, t, .Compact)
+        }
+        1 => v.row("themes", ui.Box { gap: 16.0 }) { mut v =>
+            for dark in [false, true] {
+                let palette = theme(dark)
+                let label = if dark { tr(es, "Dark", "Oscuro") } else { tr(es, "Light", "Claro") }
+                let style = v.style(ui.Style { bg: .Some(ink(palette.background)), border: .Some(ink(if dark == s.p.dark { t.accent } else { t.muted })), radius: 16.0, border_w: 2.0 })
+                v.col(label, ui.Box { align: .Center, gap: 16.0, pad: ui.Insets.all(26.0), style }) { mut v =>
+                    picture(mut v, "symbol", s.art.mark, 80.0, 80.0)
+                    v.decorative()
+                    heading(mut v, "label", label, palette, t.font_lg)
+                }
+                v.on_click(.Set(.Dark(dark)))
+                v.describe_click_label(label)
+            }
+        }
+        2 => {
+            settings_group(mut v, "content", t) { mut v =>
+                toggle_row(mut v, "board", tr(es, "Board", "Tablero"), s.p.board, t, .Board)
+                toggle_row(mut v, "search", tr(es, "Search Streams", "Buscar fuentes"), s.p.search_streams, t, .Streams)
+                paragraph(mut v, "streams", tr(es, "Automatically ask installed providers for streams when you open a title or episode.", "Solicita fuentes a los proveedores instalados al abrir un título o episodio."), t.muted, t.font_sm)
+            }
+            settings_group(mut v, "history", t) { mut v =>
+                let profile = s.p.profiles[s.p.selected]
+                heading(mut v, "profile", profile.name, t, t.font_lg)
+                toggle_row(mut v, "recommend", tr(es, "Recommendations", "Recomendaciones"), profile.recommendations, t, .Recommend)
+                toggle_row(mut v, "remember", tr(es, "Remember watch history", "Guardar historial"), profile.remember, t, .Remember)
+                toggle_row(mut v, "resume", tr(es, "Resume playback", "Continuar reproducción"), profile.resume, t, .Resume)
+                confirm_action(s, mut v, t, "clear", tr(es, "Clear history", "Borrar historial"),
+                    tr(es, "Remove progress, play counts and track choices from this profile? Saved titles will remain.", "¿Borrar el progreso, las reproducciones y las pistas de este perfil? Se conservarán los favoritos."), .Set(.Clear))
+            }
+        }
+        3 => player_settings(s, mut v, t)
+        4 => trakt_view(s, mut v, t)
+        5 => device_settings(s, mut v, t)
+        6 => server_view(s, mut v, t)
+        7 => profiles(s, mut v, t)
+        9 => updates_view(s, mut v, t)
+        8 => settings_group(mut v, "shortcuts", t) { mut v =>
+            let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl + " }
+            let labels = [section_name(es, 0), section_name(es, 1), section_name(es, 2), section_name(es, 3), section_name(es, 4), section_name(es, 5), tr(es, "Back", "Volver")]
+            for i in 0..labels.len() {
+                v.row_ix(i, ui.Box { align: .Center }) { mut v =>
+                    line(mut v, "name", labels[i], t.foreground, t.font_md)
+                    hero.chip(mut v, "key", if i == 6 { "Esc" } else { "${mod_key}${i + 1}" }, t, hero.Chip {})
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn settings_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    v.row("settings", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets.xy(26.0, 24.0) }) { mut v =>
+        v.scroll("categories", ui.Box { w: .Fixed(210.0), h: .Fill }) { mut v =>
+            v.col("list", ui.Box { gap: 4.0, pad: ui.Insets { right: 12.0 } }) { mut v =>
+                heading(mut v, "settings", section_name(es, 4), t, t.font_xl)
+                for i in 0..10 {
+                    let group = match i {
+                        0 => tr(es, "Preferences", "Preferencias")
+                        5 => tr(es, "Device", "Dispositivo")
+                        7 => tr(es, "Account", "Cuenta")
+                        8 => tr(es, "Help", "Ayuda")
+                        _ => ""
+                    }
+                    if !group.is_empty() {
+                        v.spacer("gap$i", .Fill, .Fixed(12.0))
+                        line(mut v, "group$i", group, t.muted, t.font_sm, ui.FACE_BOLD)
+                    }
+                    let on = i == s.settings.page
+                    let style = v.style(ui.Style {
+                        bg: .Some(if on { ink(t.accent) } else { ui.Color.clear() }), radius: 9.0,
+                        color: .Some(if on { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
+                        hover_bg: .Some(ink(if on { t.accent } else { t.surface_secondary })),
+                        text_trim: .Cap, text_align: .Some(.Left), font: font(t.font_sm, ui.FACE_MEDIUM), pad: ui.Insets.xy(12.0, 8.0),
+                    })
+                    v.button_box("page$i", settings_label(es, i), .Fill, .Fixed(36.0), style, .Set(.Page(i)))
+                }
+            }
+        }
+        v.scroll("page${s.settings.page}", ui.Box.fill()) { mut v =>
+            v.col("content", ui.Box { gap: 16.0, max_w: 840.0, pad: ui.Insets { right: 12.0, bottom: 20.0 } }) { mut v =>
+                heading(mut v, "title", settings_label(es, s.settings.page), t, t.font_xl)
+                if s.readonly { paragraph(mut v, "warning", tr(es, "Preferences could not be read. Changes will be temporary.", "No se pudieron leer los ajustes. Los cambios serán temporales."), t.muted, t.font_sm) }
+                if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
+                settings_body(s, mut v, t)
+            }
+        }
+    }
+}
+
+test "settings changes stay scoped, confirmation protects bookmarks and the last profile" {
+    let s = App {}
+    change_setting(mut s, .Spanish(true))
+    change_setting(mut s, .Dark(false))
+    change_setting(mut s, .Create)
+    change_setting(mut s, .Name("Luz"))
+    change_setting(mut s, .Avatar(9))
+    change_setting(mut s, .Avatar(AVATAR_COUNT))
+    change_setting(mut s, .Save)
+    assert s.p.selected == 1 && s.p.profiles[1].avatar == 9 && s.p.es && !s.p.dark
+    change_setting(mut s, .Recommend)
+    assert s.p.profiles[0].recommendations && !s.p.profiles[1].recommendations
+    s.p.profiles[1].records = [Record { id: "tt1", kind: "movie", name: "One", plays: 2, saved: true }, Record { id: "tt2", kind: "movie", name: "Two", plays: 1 }]
+    change_setting(mut s, .Clear)
+    assert s.p.profiles[1].records.len() == 2
+    s.menu = "clear"
+    change_setting(mut s, .Clear)
+    assert s.p.profiles[1].records.len() == 1 && s.p.profiles[1].records[0].plays == 0
+    provide { std.sys.Host, Vault } {
+        delete_profile(mut s, 1)
+        delete_profile(mut s, 0)
+    }
+    assert s.p.profiles.len() == 1 && s.p.selected == 0 && prefs_valid(s.p)
+}
+
+test "custom mpv configuration only changes display options" {
+    assert mpv_options("deband=yes; scale=lanczos") == .Some(["--deband=yes", "--scale=lanczos"])
+    for text in ["script=unsafe", "include=/file", "brightness=101", "scale=lanczos\n--log-file=x", "sub-pos=-1", "tls-verify=no", "input-ipc-server=x"] {
+        assert mpv_options(text).is_none()
+    }
+}

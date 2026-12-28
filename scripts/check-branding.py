@@ -45,7 +45,7 @@ def contours(name):
 symbol = contours("symbol")
 wordmark = contours("wordmark")
 assert len(symbol) == len(wordmark) == 1
-assert re.findall("[MmZz]", symbol[0]) == ["M", "Z", "M", "Z"]  # one silhouette and one drop
+assert re.findall("[MmZz]", symbol[0]) == ["M", "Z"] * 4  # fruit, leaf, play cutout and drop
 assert wordmark[0].count("M") == 13  # seven letters, five counters and the dot
 assert 'src="assets/branding/logo.png"' in (root.parents[1] / "README.md").read_text()
 for name, dimensions in sizes.items():
@@ -63,4 +63,13 @@ with tempfile.TemporaryDirectory() as tmp:
     for n in (16, 32, 128, 256, 512):
         for scale, suffix in ((1, ""), (2, "@2x")):
             check_png(icons / f"icon_{n}x{n}{suffix}.png", (n * scale, n * scale))
-print("Verified 7 SVGs, 7 PNGs, 144 dpi installer background and 10 icon representations.")
+ico = (root / "Bloodio.ico").read_bytes()
+assert struct.unpack_from("<HHH", ico) == (0, 1, 7)
+for i, size in enumerate((16, 24, 32, 48, 64, 128, 256)):
+    w, h, length, start = struct.unpack_from("<BB6xII", ico, 6 + 16 * i)
+    assert (w or 256) == (h or 256) == size and start + length <= len(ico)
+profiles = root.parent / "profiles"
+for i in range(12):
+    check_png(profiles / f"{i}.png", (192, 192))
+assert len({(profiles / f"{i}.png").read_bytes() for i in range(12)}) == 12
+print("Verified 7 SVGs, 7 PNGs, 144 dpi installer, 10 ICNS sizes, 7 ICO sizes and 12 avatars.")

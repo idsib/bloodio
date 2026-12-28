@@ -1,0 +1,219 @@
+namespace bloodio
+
+priv struct Track {
+    id: u64 = 0,
+    title: str = "",
+    language: str = "",
+    forced: bool = false,
+    selected: bool = false,
+    external: bool = false,
+    url: str = "",
+    provider: str = "",
+    key: str = "",
+    failed: bool = false,
+}
+
+priv fn fingerprint(value: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(value))
+}
+
+priv fn track(id: u64, language: str, title: str, forced: bool = false) -> Track {
+    let text = std.text.lower(shortened(title, 256)).replace("_", "-")
+    let code = language_code(language)
+    if code.is_empty() { code = language_code(text) }
+    let name = if title.contains("://") || title.contains("\\") || title.starts_with("/") { "" } else { shortened(title, 256) }
+    Track {
+        id, title: move name, language: regional(code, text),
+        forced: forced || text.contains("forced") || (text.contains("sign") && text.contains("song")),
+    }
+}
+
+priv fn media_tracks(data: std.json.Cursor) -> (Vec<Track>, Vec<Track>) fails { std.json.Bad } {
+    let rows = data
+    let audio: Vec<Track> = []
+    let subtitles: Vec<Track> = []
+    for _ in 0..512 {
+        let .Some(row) = rows.next_elem()? else { break }
+        let kind = row.str_or("type", "")?
+        if kind != "audio" && kind != "sub" { continue }
+        let id = row.u64_or("id", 0)?
+        if id == 0 || id > 2147483647 { continue }
+        let item = track(id, row.str_or("lang", "") ?? "", row.str_or("title", "") ?? "", row.bool_or("forced", false) ?? false)
+        item.selected = row.bool_or("selected", false) ?? false
+        item.external = row.bool_or("external", false) ?? false
+        if kind == "audio" { audio.push(move item) } else { subtitles.push(move item) }
+    }
+    (move audio, move subtitles)
+}
+
+priv fn track_index(tracks: Vec<Track>, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn saved_track(item: Track, video: str) -> TrackChoice {
+    if !item.url.is_empty() {
+        return TrackChoice {
+            kind: "provider", language: item.language.clone(), forced: item.forced,
+            provider: item.key.clone(), fingerprint: fingerprint(item.url), episode: fingerprint(video),
+        }
+    }
+    if item.external { return TrackChoice {} }
+    TrackChoice { kind: "embedded", language: item.language.clone(), title: item.title.clone(), forced: item.forced, fingerprint: "${item.id}" }
+}
+
+priv fn restore_track(saved: TrackChoice, tracks: Vec<Track>, audio: bool) -> Option<u64> {
+    if saved.kind != "embedded" { return .None }
+    let possible: Option<u64> = .None
+    let similar: Option<u64> = .None
+    for item in tracks {
+        if item.external || (!audio && saved.forced != item.forced) { continue }
+        let same = item.language == saved.language
+        if !same && (!audio || base_language(item.language) != base_language(saved.language)) { continue }
+        if same && item.title == saved.title {
+            if "${item.id}" == saved.fingerprint { return .Some(item.id) }
+            if !item.title.is_empty() { similar = .Some(item.id) }
+        }
+        if !item.language.is_empty() && possible.is_none() { possible = .Some(item.id) }
+    }
+    if similar.is_some() { similar } else { possible }
+}
+
+priv fn choose_audio(tracks: Vec<Track>, preferred: Vec<str>, current: u64, saved: TrackChoice) -> u64 {
+    if restore_track(saved, tracks, true) is .Some(id) { return id }
+    for target in preferred {
+        let candidate = 0u64
+        let exact = 0u64
+        for item in tracks {
+            if base_language(item.language) != base_language(target) { continue }
+            if item.language == target {
+                if item.id == current { return current }
+                if exact == 0 { exact = item.id }
+            }
+            if candidate == 0 || item.id == current { candidate = item.id }
+        }
+        if exact != 0 { return exact }
+        if candidate != 0 { return candidate }
+    }
+    current
+}
+
+@derive(Copy, Eq)
+priv enum Caption {
+    Off
+    Embedded { id: u64 }
+    Provider { index: u64 }
+}
+
+priv fn restore_provider(saved: TrackChoice, tracks: Vec<Track>, video: str) -> Option<u64> {
+    if saved.kind != "provider" || saved.episode != fingerprint(video) { return .None }
+    let same_language: Option<u64> = .None
+    for i in 0..tracks.len() {
+        let item = tracks[i]
+        if item.failed || item.key != saved.provider { continue }
+        if fingerprint(item.url) == saved.fingerprint { return .Some(i) }
+        if item.language == saved.language && item.forced == saved.forced && same_language.is_none() { same_language = .Some(i) }
+    }
+    same_language
+}
+
+priv fn choose_caption(p: PlayerPrefs, saved: TrackChoice, video: str, audio: str, preferred_audio: Vec<str>,
+    preferred: Vec<str>, embedded: Vec<Track>, providers: Vec<Track>, loading: bool) -> Caption {
+    if saved.kind == "off" { return .Off }
+    if restore_track(saved, embedded, false) is .Some(id) { return .Embedded(id) }
+    if saved.kind == "provider" && saved.episode == fingerprint(video) {
+        if loading { return .Off }
+        if restore_provider(saved, providers, video) is .Some(i) { return .Provider(i) }
+    }
+    if p.forced && audio.is_empty() { return .Off }
+    let regular = !p.subtitle.is_empty() && p.subtitle != "forced" && !preferred.is_empty()
+    let forced = false
+    if p.forced {
+        if regular { forced = base_language(preferred[0]) == base_language(audio) }
+        else {
+            for lang in preferred_audio {
+                if base_language(lang) == base_language(audio) { forced = true; break }
+            }
+        }
+    }
+    if !regular && !forced { return .Off }
+    let wanted: Vec<str> = if forced { [if regular { preferred[0].clone() } else { audio.clone() }] } else { preferred.clone() }
+    for target in wanted {
+        for item in embedded {
+            if !item.external && item.forced == forced && item.language == target { return .Embedded(item.id) }
+        }
+        // Do not settle for a fallback while a slower provider can still supply the first language.
+        if loading { return .Off }
+        for i in 0..providers.len() {
+            let item = providers[i]
+            if !item.failed && item.forced == forced && item.language == target { return .Provider(i) }
+        }
+    }
+    .Off
+}
+
+priv fn visible_track(item: Track, selected: bool, filter: bool, preferred: Vec<str>) -> bool {
+    selected || !filter || preferred.is_empty() || item.language.is_empty() || preferred.contains(item.language)
+}
+
+test "preferred audio, original fallback and remembered tracks never reuse a mismatched numeric ID" {
+    let en = track(1, "eng", "English")
+    let es = track(2, "spa", "Spanish")
+    let fr = track(3, "", "French")
+    let de = track(4, "de", "French")
+    let saved = saved_track(en, "")
+    let first: Vec<Track> = [es.clone(), en.clone()]
+    let second: Vec<Track> = [de.clone(), fr.clone()]
+    let third: Vec<Track> = [track(1, "es", "Spanish"), track(5, "en", "English")]
+    let mismatch: Vec<Track> = [track(1, "es", "English")]
+    let forced: Vec<Track> = [en, track(3, "ru", "Forced")]
+    assert choose_audio(first, ["en", "es"], 2, TrackChoice {}) == 1
+    assert choose_audio(second, ["fr"], 4, TrackChoice {}) == 3
+    assert choose_audio(third, ["es"], 1, saved) == 5
+    assert restore_track(saved, mismatch, false).is_none()
+    assert restore_track(saved_track(track(3, "en", "Forced"), ""), forced, false).is_none()
+}
+
+test "matching audio needs forced captions; preferred embedded beats remote and fallbacks wait" {
+    let p = PlayerPrefs { subtitle: "en", subtitle_alt: "es" }
+    let none = TrackChoice {}
+    let embedded: Vec<Track> = [track(1, "en", "English"), track(2, "en", "Signs & Songs"), track(3, "es", "Spanish")]
+    let ext: Vec<Track> = [track(0, "en", ""), track(0, "en", "Forced")]
+    let empty: Vec<Track> = []
+    let spanish: Vec<Track> = [embedded[2].clone()]
+    let audio_en: Vec<str> = ["en"]
+    let langs: Vec<str> = ["en", "es"]
+    assert choose_caption(p, none, "", "en", audio_en, langs, embedded, ext, true) == .Embedded(2)
+    assert choose_caption(p, none, "", "es", audio_en, langs, embedded, ext, false) == .Embedded(1)
+    assert choose_caption(p, none, "", "en", audio_en, langs, empty, ext, false) == .Provider(1)
+    assert choose_caption(p, none, "", "es", audio_en, langs, spanish, ext, true) == .Off
+    assert choose_caption(p, none, "", "es", audio_en, langs, spanish, ext, false) == .Provider(0)
+    let no_audio: Vec<str> = []
+    assert choose_caption(p, none, "", "", audio_en, langs, embedded, ext, false) == .Off
+    assert choose_caption(PlayerPrefs {}, none, "", "en", audio_en, no_audio, embedded, empty, false) == .Embedded(2)
+    assert choose_caption(PlayerPrefs {}, none, "", "es", audio_en, no_audio, embedded, empty, false) == .Off
+    assert choose_caption(p, TrackChoice { kind: "off" }, "", "en", audio_en, langs, embedded, ext, false) == .Off
+}
+
+test "regional variants, filtering and episode-scoped provider choices stay distinct" {
+    let tracks: Vec<Track> = [track(1, "por", "Brasil"), track(2, "pt", "Portugal"), track(3, "spa", "Latino"), track(4, "es", "Castilian")]
+    let codes: Vec<str> = ["pt-br", "pt", "es-419", "es"]
+    let no_audio: Vec<str> = []
+    let no_tracks: Vec<Track> = []
+    for i in 0..tracks.len() {
+        let lang = codes[i].clone()
+        let p = PlayerPrefs { subtitle: lang.clone(), forced: false }
+        let wanted: Vec<str> = [lang]
+        assert choose_caption(p, TrackChoice {}, "", "", no_audio, wanted, tracks, no_tracks, false) == .Embedded(i + 1)
+    }
+    let item = Track { language: "fr", key: "addon", url: "https://sub.test/configured" }
+    let saved = saved_track(item, "ep1")
+    let providers: Vec<Track> = [item.clone()]
+    let es: Vec<str> = ["es"]
+    assert !std.json.encode(saved).contains("configured")
+    assert restore_provider(saved, providers, "ep1") == .Some(0)
+    assert restore_provider(saved, providers, "ep2").is_none()
+    assert !visible_track(item, false, true, es) && visible_track(item, true, true, es)
+    assert visible_track(Track {}, false, true, es)
+}

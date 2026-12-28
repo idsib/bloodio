@@ -1,125 +1,122 @@
 namespace bloodio
 
-// AppKit mounts the BloodHeroUI declarations in the same window as the native video surface.
-@derive(Copy, std.Json)
-priv struct Paint {
-    fill: u32,
-    hover: u32,
-    pressed: u32,
-    text: u32,
-    border: u32,
-    stroke: f32,
-    radius: f32,
-    font: f32,
-    padding: f32,
-    width: f32,
-    height: f32,
-}
-
-priv fn packed(c: ui.Color) -> u32 {
-    hero.core.RgbaColor { r: c.r, g: c.g, b: c.b, a: c.a }.packed()
-}
-
-priv fn points(size: ui.Sizing) -> f32 {
-    if size is .Fixed(pt) { return pt }
-    0.0
-}
-
-priv fn paint(v: ui.View<u64>, path: str) -> Paint fails { NotFound } {
-    let id = ui.Id.root()
-    for part in path.split("/") { id = id.child(part) }
-    for i in 0..v.node_count() {
-        if v.decl.id[i] != id { continue }
-        let s = v.decl.style_of(i)
-        let bg = s.bg ?? ui.Color.clear()
-        let hover = s.hover_bg ?? bg
-        let pad = if s.pad.specified { s.pad } else { v.decl.pad[i] }
-        return Paint {
-            fill: packed(bg), hover: packed(hover), pressed: packed(s.pressed_bg ?? hover),
-            text: packed(s.color ?? ui.Color.clear()), border: packed(s.border ?? ui.Color.clear()),
-            stroke: s.border_w, radius: s.radius, font: s.font.size_pt, padding: pad.left,
-            width: points(v.decl.w[i]), height: points(v.decl.h[i]),
-        }
-    }
-    fail NotFound {}
-}
-
-@derive(std.Json)
-priv struct Design {
-    background: u32, surface: u32, foreground: u32, muted: u32, accent: u32, divider: u32,
-    button: Paint, primary: Paint, ghost: Paint, remove: Paint, selected: Paint, tab: Paint,
-    card: Paint, search: Paint, heading: Paint, section: Paint, chip: Paint, chipText: Paint,
-    title: Paint, body: Paint, caption: Paint,
-    key: Paint, keyText: Paint, on: Paint, off: Paint, thumb: Paint, track: Paint, progress: Paint,
-}
-
-// Resolve once per appearance. Style IDs only live for the duration of this frame.
-priv fn design(dark: bool) -> Design fails { NotFound } {
+priv fn theme(dark: bool) -> hero.theme.Theme {
     let t = hero.theme.ThemeDocument {
         appearance: if dark { .Dark } else { .Light }, preset: .BloodRed,
-        accent: .Some(hero.core.rgba32(0xdc1f3aff)), radius: .Some(8.0),
+        accent: .Some(hero.core.rgba32(0xdc1f3aff)), radius: .Some(10.0),
     }.resolve()
-    let v = ui.View.new<u64>(64, 1100.0, 730.0)
-    let action = hero.Button { radius: .Md }
-    hero.button(mut v, "play", "Play", t, action, 0)
-    hero.button(mut v, "open", "Open", t, hero.Button { variant: .Tertiary, ..action }, 1)
-    hero.button(mut v, "back", "Back", t, hero.Button { variant: .Ghost, ..action }, 2)
-    hero.button(mut v, "remove", "Remove", t, hero.Button { variant: .DangerSoft, ..action }, 3)
-    let tab = hero.Button { full_width: true, variant: .Ghost, radius: .Lg, size: .Lg }
-    hero.toggle_button(mut v, "home", "Home", true, t, tab, 4)
-    hero.toggle_button(mut v, "discover", "Discover", false, t, tab, 5)
-    hero.card(mut v, "card", t, hero.Card {}) { mut v =>
-        hero.heading(mut v, "detail", "Title", t, .H1)
-        hero.text(mut v, "body", "Description", t, hero.Text { size: t.font_md })
-        hero.text(mut v, "caption", "Information", t, hero.Text { muted: true })
-        hero.heading(mut v, "title", "Home", t, .H2)
-        hero.heading(mut v, "section", "Continue Watching", t, .H4)
-        hero.chip(mut v, "chip", "Installed", t, hero.Chip { color: .Accent })
-        hero.kbd(mut v, "key", "⌘F", t)
-        hero.switch(mut v, "on", "Remember progress", true, t, hero.Choice { compact: true }, 6)
-        hero.switch(mut v, "off", "Pause when minimized", false, t, hero.Choice { compact: true }, 7)
-        hero.progress_bar(mut v, "progress", "", .Some(1.0), t, hero.Progress { height: 4.0 })
+    if dark {
+        t.background = hero.core.rgba32(0x0d0e13ff)
+        t.surface = hero.core.rgba32(0x181a21ff)
+        t.surface_secondary = hero.core.rgba32(0x242631ff)
+        t.muted = hero.core.rgba32(0xabaebdff)
     }
-    hero.search_field(mut v, "search", "Search titles", "", t, hero.Input {}) { move _value => 8 }
-    Design {
-        background: t.background.packed(), surface: t.surface.packed(), foreground: t.foreground.packed(),
-        muted: t.muted.packed(), accent: t.accent.packed(), divider: t.divider(false).packed(),
-        button: paint(v, "open/action")?, primary: paint(v, "play/action")?, ghost: paint(v, "back/action")?,
-        remove: paint(v, "remove/action")?, selected: paint(v, "home")?, tab: paint(v, "discover")?,
-        card: paint(v, "card")?, search: paint(v, "search/edit")?, heading: paint(v, "card/title")?,
-        title: paint(v, "card/detail")?, body: paint(v, "card/body")?, caption: paint(v, "card/caption")?,
-        section: paint(v, "card/section")?, chip: paint(v, "card/chip")?, chipText: paint(v, "card/chip/label")?,
-        key: paint(v, "card/key")?, keyText: paint(v, "card/key/keys")?,
-        on: paint(v, "card/on/indicator/track")?, off: paint(v, "card/off/indicator/track")?,
-        thumb: paint(v, "card/on/indicator/track/thumb")?, track: paint(v, "card/progress/track")?,
-        progress: paint(v, "card/progress/track/fill")?,
+    t
+}
+
+priv fn ink(c: hero.core.RgbaColor) -> ui.Color {
+    ui.Color { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+priv fn panel(mut v: ui.View<Msg>, color: hero.core.RgbaColor, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(color)), radius })
+}
+
+priv fn font(size: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: size, face, explicit_face: true }
+}
+
+priv fn heading(mut v: ui.View<Msg>, key: str, text: str, t: hero.theme.Theme, size: f32) {
+    let style = v.style(ui.Style { color: .Some(ink(t.foreground)), font: font(size, ui.FACE_BOLD) })
+    v.text(key, text, style)
+    v.describe_heading()
+}
+
+priv fn action(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, primary: bool, move msg: Msg) {
+    hero.button(mut v, key, label, t, hero.Button { variant: if primary { .Primary } else { .Tertiary }, radius: .Md }, move msg)
+}
+
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, color: hero.core.RgbaColor, size: f32, face: u8 = ui.FACE_REGULAR) {
+    let style = v.style(ui.Style { color: .Some(ink(color)), font: font(size, face), text_trim: .Cap })
+    v.text_box(key, text, .Fill, .Fixed(size + 6.0), style)
+}
+
+priv fn paragraph(mut v: ui.View<Msg>, key: str, text: str, color: hero.core.RgbaColor, size: f32) {
+    let style = v.style(ui.Style { color: .Some(ink(color)), font: font(size, ui.FACE_REGULAR) })
+    v.text_box(key, text, .Fill, .Hug, style)
+}
+
+priv fn field_style(mut v: ui.View<Msg>, t: hero.theme.Theme) -> ui.FieldSpec {
+    let style = v.style(ui.Style {
+        bg: .Some(ink(t.surface_secondary)), color: .Some(ink(t.foreground)), radius: t.corner(.Md),
+        border: .Some(ink(t.muted).with_alpha(0.3)), border_w: 1.0, pad: ui.Insets.xy(12.0, 8.0),
+        font: font(t.font_sm, ui.FACE_REGULAR),
+    })
+    ui.FieldSpec { h: .Fixed(40.0), style }
+}
+
+priv fn empty_panel(mut v: ui.View<Msg>, t: hero.theme.Theme, title: str, detail: str, label: str, move msg: Msg) {
+    v.col("empty", ui.Box {
+        gap: 14.0, style: panel(mut v, t.surface, 18.0), pad: ui.Insets.all(30.0),
+    }) { mut v =>
+        heading(mut v, "title", title, t, t.font_lg)
+        paragraph(mut v, "detail", detail, t.muted, t.font_md)
+        action(mut v, "next", label, t, true, move msg)
     }
 }
 
-@export("bloodio_hero")
-pub fn hero_ui(data: [u8], mut out: [u8]) -> u64 {
-    if data.is_empty() || data.len() > 64 { return 0 }
-    let name = std.text.from_utf8_slice(data) ?? ""
-    let result = if name == "dark" || name == "light" {
-        let .Ok(theme) = try design(name == "dark") else { return 0 }
-        std.json.encode(theme)
-    } else {
-        let .Some(icon) = hero.theme.IconName.parse(name) else { return 0 }
-        std.json.encode(icon.svg())
-    }
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
+priv fn picture(mut v: ui.View<Msg>, key: str, id: ui.ImageId, w: f32, h: f32) {
+    v.image(key, ui.Size { w, h }, id)
 }
 
-test "BloodHeroUI exports control states, typography and native Lucide artwork" {
-    let dark = design(true)?
-    let light = design(false)?
-    assert dark.background != light.background && dark.primary.fill == 0xdc1f3aff
-    assert dark.tab.fill != dark.selected.fill && dark.primary.hover != dark.primary.fill
-    assert dark.heading.font > dark.section.font && dark.button.height > 0.0 && dark.search.height > 0.0
-    assert dark.title.font > dark.heading.font && dark.body.font >= dark.caption.font
-    assert dark.caption.text == dark.muted && light.body.text == light.foreground
-    assert dark.on.fill != dark.off.fill && dark.thumb.width > 0.0 && dark.progress.fill == dark.accent
-    let out = Vec.filled<u8>(1024, 0)
-    assert hero_ui("house", mut out) > 0 && hero_ui("../house", mut out) == 0
+priv fn tr(es: bool, english: str, spanish: str) -> str {
+    if es { spanish.clone() } else { english.clone() }
+}
+
+priv fn section_name(es: bool, i: u64) -> str {
+    match i {
+        0 => tr(es, "Home", "Inicio")
+        1 => tr(es, "Discover", "Explorar")
+        2 => tr(es, "Library", "Biblioteca")
+        3 => tr(es, "Addons", "Complementos")
+        4 => tr(es, "Settings", "Ajustes")
+        _ => tr(es, "Manage Profiles", "Administrar perfiles")
+    }
+}
+
+priv fn nav(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    v.col("rail", ui.Box {
+        w: .Fixed(80.0), h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { top: 24.0, bottom: 20.0 },
+        style: panel(mut v, t.surface, 0.0),
+    }) { mut v =>
+        picture(mut v, "mark", s.art.mark, 40.0, 40.0)
+        v.spacer("head", .Fill, .Fixed(14.0))
+        for i in 0..6 {
+            if i == 4 { v.spacer("space", .Fill, .Fill) }
+            let active = s.section == i
+            let style = v.style(ui.Style {
+                bg: .Some(if active { ink(t.accent) } else { ui.Color.clear() }),
+                hover_bg: .Some(ink(if active { t.accent } else { t.surface_secondary })), radius: 15.0,
+            })
+            v.col_ix(i, ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style }) { mut v =>
+                if i == 5 {
+                    picture(mut v, "profile", s.art.avatars[s.p.profiles[s.p.selected].avatar], 38.0, 38.0)
+                } else {
+                    let offset = if active || s.p.dark { 0u64 } else { 5u64 }
+                    picture(mut v, "glyph", s.art.icons[i + offset], 22.0, 22.0)
+                }
+                v.decorative()
+            }
+            v.on_click(.Nav(i))
+            v.describe_click_label(section_name(s.p.es, i))
+            v.key(.Char((49 + i).to_u32()), ui.Mods { cmd: true }, .Nav(i))
+        }
+    }
+}
+
+test "native themes keep the cherry accent" {
+    let dark = theme(true)
+    assert dark.background.packed() != theme(false).background.packed()
+    assert dark.accent.packed() == 0xdc1f3aff
+    assert theme(false).accent.packed() == 0xdc1f3aff
 }

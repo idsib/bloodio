@@ -1,25 +1,46 @@
 #!/bin/bash
-# Build the compiler containing Blood #6212 from its upstream release seed.
 set -euo pipefail
-case "$(uname -sm):${1:-}" in
-  'Darwin arm64:'|'Darwin arm64:--with-intel'|'Darwin x86_64:--native-store') ;;
-  *) echo "Bootstrap on Apple Silicon, or use --native-store with the Intel compiler." >&2; exit 1 ;;
-esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/.build/toolchain"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodio.XXXXXXXX")
+rev=427981f4d5a53da52eaa1f70b75170bd23c2de46
+export SOURCE_DATE_EPOCH=0 BLOOD_TOOLCHAIN_AUTO=0
+mkdir -p "$root/.build"
+tmp=$(mktemp -d "$root/.build/bootstrap.XXXXXXXX")
 trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
-rev=e83dea253205952e73833e9725eb1e62f99694c1
-export SOURCE_DATE_EPOCH=0 BLOOD_TOOLCHAIN_AUTO=0 MACOSX_DEPLOYMENT_TARGET=15.0
 cd "$tmp"
 download() {
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$1" -o "$2"
-  echo "$3  $2" | shasum -a 256 -c -
+  if command -v sha256sum >/dev/null; then
+    echo "$3  $2" | sha256sum -c -
+  else
+    echo "$3  $2" | shasum -a 256 -c -
+  fi
 }
-download "https://codeload.github.com/anomalyco/blood/tar.gz/$rev" \
-  src.tgz 672aa6907fbba3dcdc99916c84e12d33e4f1b2635e311c675a09d2dd0d864c87
-tar -xzf src.tgz
-sh "blood-$rev/tools/stage-bootstrap-ws.sh" "$tmp/workspace"
+case "$(uname -sm):${1:-}" in
+  'Darwin arm64:'|'Darwin arm64:--with-intel')
+    archive=macos-arm64.tar.gz
+    sum=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
+  'Darwin x86_64:--native-store') ;;
+  'Linux x86_64:')
+    archive=linux-x86_64.tar.gz
+    sum=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+    gpu=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+  'Linux aarch64:')
+    archive=linux-arm64.tar.gz
+    sum=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249
+    gpu=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+  MINGW*' x86_64:'|MSYS*' x86_64:')
+    archive=windows-x86_64.zip
+    sum=5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914 ;;
+  *) echo "Unsupported host or bootstrap option. See docs/adr/001-blood.md." >&2; exit 1 ;;
+esac
+if [[ -n ${1:-} ]]; then
+  export MACOSX_DEPLOYMENT_TARGET=15.0
+  download "https://codeload.github.com/anomalyco/blood/tar.gz/$rev" src.tgz \
+    dfb8e56d2ba0c6db691c971b5eaff9f90c2eaffb21c30b80cf037b14817ba0a6
+  tar -xzf src.tgz
+  sh "blood-$rev/tools/stage-bootstrap-ws.sh" "$tmp/workspace"
+fi
 if [[ ${1:-} == --native-store ]]; then
   [[ $(cat "$out/REVISION") == "$rev" && ! -e "$out/std-store" ]]
   lipo "$out/blood" -verify_arch x86_64
@@ -28,23 +49,20 @@ if [[ ${1:-} == --native-store ]]; then
   mv "$tmp/std-store" "$out/"
   exit 0
 fi
-download https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-macos-arm64.tar.gz \
-  seed.tgz f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355
-mkdir seed tools
-tar -xzf seed.tgz -C seed
-cd workspace
-"$tmp/seed/blood" build blood.drive.main -o "$tmp/tools/blood"
-BLOOD_STD_STORE=0 "$tmp/tools/blood" build --std-store "$tmp/tools/std-store"
-"$tmp/tools/blood" --version
+if [[ -e $out || -L $out ]]; then echo "Use a fresh .build/toolchain directory." >&2; exit 1; fi
+download "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-$archive" "$archive" "$sum"
+mkdir tools
+if [[ $archive == *.zip ]]; then
+  unzip -q "$archive" -d tools
+else
+  tar xzf "$archive" -C tools
+fi
+echo "$rev" > tools/REVISION
 if [[ ${1:-} == --with-intel ]]; then
-  "$tmp/tools/blood" build --target macos-x64 blood.drive.main -o "$tmp/tools/blood-x86_64"
-  lipo "$tmp/tools/blood-x86_64" -verify_arch x86_64
+  (cd workspace && BLOOD_STD_STORE=0 "$tmp/tools/blood" build --target macos-x64 blood.drive.main -o "$tmp/tools/blood-x86_64")
+  lipo tools/blood-x86_64 -verify_arch x86_64
+elif [[ -n ${gpu:-} ]]; then
+  download "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-$(uname -m)-release.zip" wgpu.zip "$gpu"
+  unzip -q wgpu.zip 'include/webgpu/*' 'lib/libwgpu_native.so' -d tools/wgpu
 fi
-cp "$tmp/blood-$rev/LICENSE" "$tmp/tools/LICENSE"
-echo "$rev" > "$tmp/tools/REVISION"
-mkdir -p "$root/.build"
-if [[ -d $out ]]; then
-  chmod -R u+w "$out"
-  rm -rf "$out"
-fi
-mv "$tmp/tools" "$out"
+mv tools "$out"

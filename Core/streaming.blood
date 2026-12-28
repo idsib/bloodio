@@ -1,0 +1,341 @@
+namespace bloodio
+
+// Fields accepted by the streaming server's /settings endpoint.
+@derive(std.Json, Copy)
+priv struct Torrent {
+    @std.Json(rename_all: "camelCase") bt_download_speed_hard_limit: f64,
+    bt_download_speed_soft_limit: f64,
+    bt_handshake_timeout: u64,
+    bt_max_connections: u64,
+    bt_min_peers_for_stable: u64,
+    bt_request_timeout: u64,
+}
+
+@derive(std.Json)
+priv struct ServerValues {
+    @std.Json(rename_all: "camelCase") server_version: str,
+    cache_root: str,
+    cache_size: Option<u64>,
+    remote_https: Option<str>,
+    transcode_profile: Option<str>,
+    @std.Json(flatten: true) torrent: Torrent,
+}
+
+priv struct Server {
+    input: str = DEFAULT_SERVER,
+    generation: u64 = 0,
+    pending: u64 = 0,
+    values: Option<ServerValues> = .None,
+    interfaces: Vec<str> = [],
+    accelerators: Vec<str> = [],
+    drives: Vec<str> = [],
+    root: str = "",
+    failed: bool = false,
+    partial: bool = false,
+    applying: bool = false,
+}
+
+priv enum ServerMsg {
+    Address { text: str }
+    Check
+    Default
+    Root { text: str }
+    Apply { slot: u64, index: u64 }
+}
+
+priv fn server_base(raw: str) -> Option<str> {
+    let .Some(url) = address(raw.trim(), true) else { return .None }
+    if url.query.is_some() || url.text.len() > 2048 { return .None }
+    let text = url.text.clone()
+    while text.ends_with("/") { text = text[0..text.len() - 1].clone() }
+    .Some(move text)
+}
+
+priv fn torrent_settings(n: u64) -> Torrent {
+    let (hard, soft, connections) = match n {
+        1 => (1677721.6f64, 1677721.6f64, 35u64)
+        2 => (39321600.0f64, 4194304.0f64, 200u64)
+        3 => (78643200.0f64, 8388608.0f64, 400u64)
+        _ => (3670016.0f64, 2621440.0f64, 55u64)
+    }
+    Torrent {
+        bt_download_speed_hard_limit: hard, bt_download_speed_soft_limit: soft, bt_max_connections: connections,
+        bt_handshake_timeout: if n == 3 { 25000 } else { 20000 }, bt_request_timeout: if n == 3 { 6000 } else { 4000 },
+        bt_min_peers_for_stable: if n >= 2 { 10 } else { 5 },
+    }
+}
+
+priv const CACHE_GIB: [u64; 7] = [0, 2, 5, 10, 50, 100, 200]
+
+priv fn cache_label(es: bool, bytes: Option<u64>) -> str {
+    let .Some(n) = bytes else { return tr(es, "Unlimited", "Sin límite") }
+    if n == 0 { return tr(es, "Off", "Desactivado") }
+    if n % 1073741824 == 0 { return "${n / 1073741824} GiB" }
+    "${n / 1048576} MiB"
+}
+
+priv fn torrent_label(es: bool, index: u64) -> str {
+    match index {
+        0 => tr(es, "Default", "Predeterminado")
+        1 => tr(es, "Soft", "Suave")
+        2 => tr(es, "Fast", "Rápido")
+        3 => tr(es, "Ultra fast", "Muy rápido")
+        _ => tr(es, "Custom", "Personalizado")
+    }
+}
+
+priv fn drive_valid(path: str) -> bool {
+    if path.len() > 2048 || path.contains("\0") || path.contains("\n") || path.contains("\r") ||
+        path.contains("://") || path.starts_with("\\\\") || path.starts_with("//") { return false }
+    for part in path.replace("\\", "/").split("/") { if part == ".." { return false } }
+    std.path.is_abs_in(.Posix, path) || std.path.is_abs_in(.Windows, path)
+}
+
+priv fn server_change(server: Server, slot: u64, n: u64) -> Option<str> {
+    if server.values.is_none() || server.pending > 0 { return .None }
+    match slot {
+        0 => {
+            if n > server.interfaces.len() { return .None }
+            let ip = if n == 0 { "" } else { server.interfaces[n - 1].clone() }
+            if n > 0 && (try std.sys.IpAddr.parse(ip)).is_err() { return .None }
+            .Some("{\"remoteHttps\":${std.json.encode(ip)}}")
+        }
+        1 => {
+            if n > CACHE_GIB.len() { return .None }
+            let amount: Option<u64> = if n == CACHE_GIB.len() { .None } else { .Some(CACHE_GIB[n] * 1073741824) }
+            .Some("{\"cacheSize\":${std.json.encode(amount)}}")
+        }
+        2 => {
+            if n > server.drives.len() { return .None }
+            let path = if n == 0 { server.root.trim() } else { server.drives[n - 1].clone() }
+            if !drive_valid(path) { return .None }
+            .Some("{\"cacheRoot\":${std.json.encode(path)}}")
+        }
+        3 => if n < 4 { .Some(std.json.encode(torrent_settings(n))) } else { .None }
+        4 => {
+            if n > server.accelerators.len() { return .None }
+            let profile: Option<str> = if n == 0 { .None } else { .Some(server.accelerators[n - 1].clone()) }
+            .Some("{\"transcodeProfile\":${std.json.encode(profile)}}")
+        }
+        _ => .None
+    }
+}
+
+priv fn check_server(mut s: App) {
+    let .Some(base) = server_base(s.server.input) else {
+        s.notice = tr(s.p.es, "Use HTTPS or a loopback server without a query or credentials.", "Usa HTTPS o un servidor local sin parámetros ni credenciales.")
+        return
+    }
+    s.p.server = base.clone()
+    s.dirty = true
+    s.menu = ""
+    s.notice = ""
+    s.queue.retain { w => w.job != .Server }
+    s.server = Server { input: base.clone(), generation: s.server.generation + 1, pending: 3 }
+    for key in ["settings", "network-info", "device-info"] {
+        s.queue.push(Work { job: .Server, key: key.clone(), generation: s.server.generation,
+            request: Request { url: "$base/$key", policy: .Server, limit: 262144 } })
+    }
+}
+
+priv fn server_action(mut s: App, move msg: ServerMsg) {
+    match move msg {
+        .Address(text) => { s.server = Server { input: move text, generation: s.server.generation + 1 }; s.notice = ""; s.menu = "" }
+        .Default => { s.server.input = DEFAULT_SERVER; check_server(mut s) }
+        .Check => check_server(mut s)
+        .Root(text) => s.server.root = move text
+        .Apply { slot, index } => {
+            let .Some(body) = server_change(s.server, slot, index) else {
+                s.notice = tr(s.p.es, "Choose an available option or an absolute cache directory.", "Elige una opción disponible o una ruta de caché absoluta.")
+                return
+            }
+            if s.server.input != s.p.server || server_base(s.p.server).is_none() { return }
+            s.notice = ""
+            s.menu = ""
+            s.server.applying = true
+            s.server.pending = 1
+            s.queue.push(Work { job: .Server, key: "apply", generation: s.server.generation,
+                request: Request { url: "${s.p.server}/settings", policy: .Server, limit: 262144, body: move body } })
+        }
+    }
+}
+
+priv fn parse_server(mut server: Server, key: str, data: [u8]) fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
+    if !docs.at_end() { fail invalid() }
+    if key == "settings" {
+        let values = root.field("values")?.decode<ServerValues>()?
+        if values.server_version.is_empty() || values.server_version.len() > 100 || values.cache_root.len() > 2048 { fail invalid() }
+        if root.opt_field("options")? is .Some(options) {
+            let list = options
+            loop {
+                let .Some(entry) = list.next_elem()? else { break }
+                if entry.str_or("id", "")? != "cacheRoot" { continue }
+                let .Some(choices) = entry.opt_field("selections")? else { continue }
+                let rows = choices
+                while server.drives.len() < 24 {
+                    let .Some(choice) = rows.next_elem()? else { break }
+                    let path = choice.str_or("val", "") ?? ""
+                    if drive_valid(path) && !server.drives.contains(path) { server.drives.push(move path) }
+                }
+            }
+        }
+        server.root = values.cache_root.clone()
+        server.values = .Some(move values)
+    } else {
+        let network = key == "network-info"
+        let list = root.field(if network { "availableInterfaces" } else { "availableHardwareAccelerations" })?
+        for _ in 0..32 {
+            let .Some(entry) = list.next_elem()? else { break }
+            let item = entry.as_str()?
+            if item.len() > 64 { continue }
+            if network {
+                if (try std.sys.IpAddr.parse(item)).is_ok() { server.interfaces.push(move item) }
+            } else if token_chars(item) { server.accelerators.push(move item) }
+        }
+    }
+}
+
+priv fn server_result(mut s: App, work: Work, move payload: Payload) {
+    if work.generation != s.server.generation || s.server.pending == 0 { return }
+    s.server.pending -= 1
+    if work.key == "apply" {
+        s.server.applying = false
+        if payload is .Bytes(_) { check_server(mut s) }
+        else { s.notice = tr(s.p.es, "Server rejected the change. Check its status and retry.", "El servidor rechazó el cambio. Comprueba el estado y vuelve a intentarlo.") }
+        return
+    }
+    if move payload is .Bytes(data) && (try parse_server(mut s.server, work.key, data.view_of())).is_ok() { return }
+    if work.key == "settings" { s.server.failed = true } else { s.server.partial = true }
+}
+
+priv fn server_label(es: bool, slot: u64) -> str {
+    match slot {
+        0 => tr(es, "Streaming HTTPS Endpoint", "Punto de acceso HTTPS")
+        1 => tr(es, "Cache Size", "Tamaño de caché")
+        2 => tr(es, "Caching Drive", "Unidad de caché")
+        3 => tr(es, "Torrent Profile", "Perfil de torrent")
+        _ => tr(es, "Transcode Profile", "Perfil de transcodificación")
+    }
+}
+
+priv fn server_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, values: ServerValues) {
+    let es = s.p.es
+    let disabled = tr(es, "Disabled", "Desactivado")
+    let server = s.server
+    for slot in 0..5 {
+        let key = "choice$slot"
+        let label = server_label(es, slot)
+        let options: Vec<str> = []
+        let current = ""
+        match slot {
+            0 | 4 => {
+                options.push(disabled.clone())
+                current = if slot == 0 { values.remote_https.clone() ?? "" } else { values.transcode_profile.clone() ?? "" }
+                if current.is_empty() { current = disabled.clone() }
+                let items = if slot == 0 { server.interfaces } else { server.accelerators }
+                for item in items { options.push(item.clone()) }
+            }
+            1 => {
+                current = cache_label(es, values.cache_size)
+                for size in CACHE_GIB { options.push(cache_label(es, .Some(size * 1073741824))) }
+                options.push(cache_label(es, .None))
+            }
+            2 => {
+                line(mut v, "drive", label, t.foreground, t.font_md, ui.FACE_MEDIUM)
+                v.row("root", ui.Box { gap: 8.0 }) { mut v =>
+                    v.field("directory", tr(es, "Absolute directory on the server", "Directorio absoluto en el servidor"), server.root, field_style(mut v, t)) { move text => .Server(.Root(move text)) }
+                    action(mut v, "save", tr(es, "Apply", "Aplicar"), t, false, .Server(.Apply { slot, index: 0 }))
+                }
+                if server.drives.is_empty() { continue }
+                current = tr(es, "Choose a drive", "Elegir unidad")
+                for drive in server.drives { options.push(drive.clone()) }
+            }
+            _ => {
+                current = torrent_label(es, 4)
+                for i in 0..4 {
+                    let name = torrent_label(es, i)
+                    if std.json.encode(values.torrent) == std.json.encode(torrent_settings(i)) { current = name.clone() }
+                    options.push(move name)
+                }
+            }
+        }
+        v.row(key, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if slot != 2 { line(mut v, "label", label, t.foreground, t.font_md, ui.FACE_MEDIUM) }
+            action(mut v, "open", "${shortened(current, 28)}  ▾", t, false, .Menu(key.clone()))
+        }
+        if s.menu == key {
+            v.col("choices", ui.Box { gap: 4.0 }) { mut v =>
+                for i in 0..options.len() {
+                    let index = if slot == 2 { i + 1 } else { i }
+                    hero.button(mut v, "opt$i", shortened(options[i], 64), t, hero.Button {
+                        full_width: true, radius: .Sm, size: .Sm, variant: if current == options[i] { .Primary } else { .Tertiary },
+                    }, .Server(.Apply { slot, index }))
+                }
+            }
+        }
+    }
+}
+
+priv fn server_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let server = s.server
+    settings_group(mut v, "server", t) { mut v =>
+        heading(mut v, "address", tr(es, "Streaming Server URL", "URL del servidor de transmisión"), t, t.font_md)
+        v.row("input", ui.Box { gap: 8.0 }) { mut v =>
+            v.field("url", DEFAULT_SERVER, server.input, field_style(mut v, t)) { move text => .Server(.Address(move text)) }
+            v.on_key(.Enter, ui.Mods {}, .Server(.Check))
+            if server.pending == 0 {
+                action(mut v, "check", tr(es, "Save & check", "Guardar y probar"), t, true, .Server(.Check))
+                if server.input != DEFAULT_SERVER { action(mut v, "default", tr(es, "Reset", "Restablecer"), t, false, .Server(.Default)) }
+            }
+        }
+        v.row("status", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            line(mut v, "label", tr(es, "Status", "Estado"), t.foreground, t.font_md, ui.FACE_MEDIUM)
+            let status = if server.applying { tr(es, "Saving…", "Guardando…") }
+                else if server.pending > 0 { tr(es, "Connecting…", "Conectando…") }
+                else if server.failed { tr(es, "Unavailable", "No disponible") }
+                else if server.values.is_some() { tr(es, "Online", "En línea") }
+                else { tr(es, "Not checked", "Sin comprobar") }
+            hero.chip(mut v, "state", status, t, hero.Chip {})
+        }
+    }
+    settings_group(mut v, "options", t) { mut v =>
+        heading(mut v, "title", tr(es, "Server Options", "Opciones del servidor"), t, t.font_lg)
+        if server.pending == 0 && server.values is .Some(values) {
+            if server.partial { paragraph(mut v, "partial", tr(es, "Some server capabilities could not be loaded.", "No se pudieron cargar algunas funciones del servidor."), t.muted, t.font_sm) }
+            server_options(s, mut v, t, values)
+        } else {
+            paragraph(mut v, "help", tr(es, "Check a compatible streaming server to edit its settings. Changes apply to the server and its other clients.", "Comprueba un servidor compatible para editar sus ajustes. Los cambios afectan al servidor y a los demás clientes."), t.muted, t.font_sm)
+            for slot in 0..5 { line(mut v, "option$slot", server_label(es, slot), t.muted, t.font_md) }
+        }
+    }
+}
+
+test "server options preserve base paths, isolate cache root changes and reject stale replies" {
+    assert server_base("https://server.example/path/") == .Some("https://server.example/path")
+    assert server_base("http://server.example/").is_none() && server_base("https://server.example/?secret=1").is_none()
+    let s = App {}
+    check_server(mut s)
+    assert s.queue.len() == 3 && s.queue[0].request.url == "$DEFAULT_SERVER/settings"
+    let old = s.queue[0].clone()
+    server_action(mut s, .Address("https://server.example/path"))
+    check_server(mut s)
+    server_result(mut s, old, .Failed(404))
+    assert s.server.pending == 3 && !s.server.failed
+    let data = r#"{"values":{"serverVersion":"4.2","cacheRoot":"/initial","cacheSize":null,"remoteHttps":"","transcodeProfile":null,"btMaxConnections":55,"btHandshakeTimeout":20000,"btRequestTimeout":4000,"btDownloadSpeedSoftLimit":2621440,"btDownloadSpeedHardLimit":3670016,"btMinPeersForStable":5},"options":[{"id":"cacheRoot","selections":[{"val":"/cache"},{"val":"../unsafe"}]}]}"#
+    parse_server(mut s.server, "settings", data)?
+    parse_server(mut s.server, "network-info", r#"{"availableInterfaces":["192.168.1.5","bad"]}"#)?
+    parse_server(mut s.server, "device-info", r#"{"availableHardwareAccelerations":["vaapi","bad\nname"]}"#)?
+    assert s.server.drives.len() == 1 && s.server.interfaces.len() == 1 && s.server.accelerators.len() == 1
+    assert server_change(s.server, 2, 1).is_none()
+    s.server.pending = 0
+    assert server_change(s.server, 2, 1) == .Some(r#"{"cacheRoot":"/cache"}"#)
+    assert server_change(s.server, 1, 7) == .Some(r#"{"cacheSize":null}"#)
+    assert server_change(s.server, 3, 1) == .Some(std.json.encode(torrent_settings(1)))
+    assert server_change(s.server, 4, 1) == .Some(r#"{"transcodeProfile":"vaapi"}"#)
+    assert server_change(s.server, 0, 2).is_none()
+    server_action(mut s, .Apply { slot: 1, index: 1 })
+    assert s.queue[3].request.url == "https://server.example/path/settings" && s.queue[3].request.body == r#"{"cacheSize":2147483648}"#
+}

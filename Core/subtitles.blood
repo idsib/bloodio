@@ -45,26 +45,18 @@ priv fn subtitle_rows(list: std.json.Cursor) -> Vec<Subtitle> fails { std.json.B
     move entries
 }
 
-priv fn subtitle_list(data: [u8]) -> str fails { std.json.Bad } {
+priv fn subtitle_list(data: [u8]) -> Vec<Subtitle> fails { std.json.Bad } {
+    if data.len() > 6291456 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { return "" }
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
     let entries = subtitle_rows(root.field("subtitles")?)?
-    if !docs.at_end() { return "" }
-    std.json.encode(entries)
-}
-
-@export("bloodio_subtitles")
-pub fn subtitles(data: [u8], mut out: [u8]) -> u64 {
-    if data.len() > 6291456 { return 0 }
-    let result = subtitle_list(data) ?? ""
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
+    if !docs.at_end() { fail invalid() }
+    move entries
 }
 
 // OpenSubtitles MovieHash is a wrapping checksum of two 64 KiB windows plus the file size.
 @overflow(wrap)
-@export("bloodio_movie_hash")
-pub fn movie_hash(size: u64, head: [u8], tail: [u8]) -> u64 {
+priv fn movie_hash(size: u64, head: [u8], tail: [u8]) -> u64 {
     if size < 131072 || head.len() != 65536 || tail.len() != 65536 { return 0 }
     let sum = size
     for i in 0..8192 {
@@ -75,10 +67,10 @@ pub fn movie_hash(size: u64, head: [u8], tail: [u8]) -> u64 {
 
 test "subtitle provider rows keep indices and ignore malformed and local entries" {
     let data = r#"{"subtitles":[null,{},{"url":"file:///x"},{"url":"https://example.org/a","lang":" ","locale":" eng ","id":4},{"url":"https://example.org/b","label":"Thai"},{"url":"https://example.org/c"}]}"#
-    let list = std.json.decode<Vec<Subtitle>>(subtitle_list(data)?)?
+    let list = subtitle_list(data)?
     assert list.len() == 3 && list[0].index == 3 && list[0].id == "4"
     assert list[0].language == "eng" && list[1].language == "Thai" && list[2].language == "unknown"
-    assert (subtitle_list(r#"{"subtitles":[]}{}"#) ?? "") == ""
+    assert (try subtitle_list(r#"{"subtitles":[]}{}"#)).is_err()
 }
 
 test "movie hash uses little endian words and wraps on overflow" {

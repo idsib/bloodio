@@ -12,6 +12,8 @@ priv struct Card {
     @std.Json(rename: "type") kind: str,
     name: str,
     poster: Option<str> = .None,
+    background: Option<str> = .None,
+    logo: Option<str> = .None,
     @std.Json(rename: "releaseInfo") release: Option<str> = .None,
     description: Option<str> = .None,
     runtime: Option<str> = .None,
@@ -32,7 +34,7 @@ priv fn read_card(row: std.json.Cursor) -> Card fails { std.json.Bad } {
     card.anime = card.kind == "anime" || card.id.starts_with("kitsu:") || (card.genres is .Some(tags) &&
         (tags.contains("Anime") || (tags.contains("Animation") && country.contains("Japan"))))
     // Keep inline episodes opaque until a title is opened. A grid can hold thousands of them.
-    card.videos = if card.videos.starts_with("[") { std.json.encode(card.videos) } else { "null" }
+    if !card.videos.starts_with("[") { card.videos = "null" }
     let rating = std.json.Cursor.new(card.rating)
     if rating.kind()? == .Number { card.rating = std.json.encode(card.rating) }
     else if rating.kind()? != .Str { card.rating = "null" }
@@ -40,7 +42,8 @@ priv fn read_card(row: std.json.Cursor) -> Card fails { std.json.Bad } {
 }
 
 priv fn valid(card: Card) -> bool {
-    !card.id.is_empty() && !card.kind.is_empty() && !card.name.is_empty()
+    !card.id.is_empty() && card.id.len() <= 2048 && !card.kind.is_empty() && card.kind.len() <= 128 &&
+        !card.name.is_empty() && card.name.len() <= 2048
 }
 
 @derive(std.Json)
@@ -65,12 +68,13 @@ priv fn credits(meta: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Ba
     move people
 }
 
-priv fn metadata(data: [u8]) -> str fails { std.json.Bad } {
+priv fn metadata(data: [u8]) -> Details fails { std.json.Bad } {
+    if data.len() > 6291456 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { return "" }
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
     let row = root.field("meta")?
     let card = read_card(row)?
-    if !valid(card) { return "" }
+    if !valid(card) { fail invalid() }
     let trailers: Vec<Source> = []
     if row.opt_field("trailerStreams")? is .Some(list) { trailers = sources(list) ?? [] }
     let language = row.str_or("originalLanguage", "") ?? ""
@@ -80,16 +84,8 @@ priv fn metadata(data: [u8]) -> str fails { std.json.Bad } {
         item: move card, directors: credits(row, "director") ?? [], cast: credits(row, "cast") ?? [],
         trailers: move trailers, language: move language, country: row.str_or("country", "") ?? "",
     }
-    if !docs.at_end() { return "" }
-    std.json.encode(details)
-}
-
-@export("bloodio_meta")
-pub fn meta(data: [u8], mut out: [u8]) -> u64 {
-    if data.len() > 6291456 { return 0 }
-    let result = metadata(data) ?? ""
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
+    if !docs.at_end() { fail invalid() }
+    move details
 }
 
 @derive(std.Json)
@@ -99,9 +95,10 @@ priv struct Page {
     @std.Json(rename: "nextSkip") next_skip: Option<u64>,
 }
 
-priv fn page(data: [u8], skip: u64) -> str fails { std.json.Bad } {
+priv fn page(data: [u8], skip: u64) -> Page fails { std.json.Bad } {
+    if data.len() > 6291456 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { return "" }
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
     let rows = root.opt_field("metas")? ?? root.field("metasDetailed")?
     let more = root.bool_or("hasMore", true)?
     let items: Vec<Card> = []
@@ -110,61 +107,57 @@ priv fn page(data: [u8], skip: u64) -> str fails { std.json.Bad } {
         let .Some(row) = rows.next_elem()? else { break }
         // The provider offset counts all rows, even rejected or repeated titles.
         received += 1
-        if received > 10000 { return "" }
+        if received > 10000 { fail invalid() }
         let .Ok(card) = try read_card(row) else { continue }
         if !valid(card) { continue }
         items.push(move card)
     }
-    if !docs.at_end() || (received > 0 && items.is_empty()) || skip > std.u64.MAX - received { return "" }
+    if !docs.at_end() || (received > 0 && items.is_empty()) || skip > std.u64.MAX - received { fail invalid() }
     let next: Option<u64> = if more && received > 0 { .Some(skip + received) } else { .None }
-    std.json.encode(Page { items: move items, received, next_skip: next })
-}
-
-@export("bloodio_catalog")
-pub fn catalog(data: [u8], skip: u64, mut out: [u8]) -> u64 {
-    if data.len() > 6291456 { return 0 }
-    let result = page(data, skip) ?? ""
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
+    Page { items: move items, received, next_skip: next }
 }
 
 test "page offsets count rejected and duplicate rows, and preserve inline episodes" {
     let data = r#"{"metas":[null,{"type":"series","id":"tt1","name":"A","videos":[{"id":"s1"}]},{"type":"series","id":"tt1","name":"A"},{"name":"partial"}]}"#
-    let first = std.json.decode<Page>(page(data, 50)?)?
+    let first = page(data, 50)?
     assert first.received == 4
     assert first.next_skip == .Some(54)
-    assert std.json.decode<str>(first.items[0].videos)? == r#"[{"id":"s1"}]"#
-    let last = std.json.decode<Page>(page(r#"{"metasDetailed":[{"id":"tt2","type":"movie","name":"Café"}],"hasMore":false}"#, 54)?)?
+    assert first.items[0].videos == r#"[{"id":"s1"}]"#
+    let last = page(r#"{"metasDetailed":[{"id":"tt2","type":"movie","name":"Café"}],"hasMore":false}"#, 54)?
     assert last.items[0].name == "Café"
     assert last.next_skip.is_none()
-    let empty = std.json.decode<Page>(page(r#"{"metas":[],"hasMore":true}"#, 0)?)?
+    let empty = page(r#"{"metas":[],"hasMore":true}"#, 0)?
     assert empty.items.is_empty() && empty.next_skip.is_none()
 }
 
 test "metadata shares catalog validation and tolerates missing or numeric ratings" {
     let data = r#"{"meta":{"id":"a","name":"A","type":"series","imdbRating":8.1,"videos":[{"id":"a:1"}],"cast":[1,"B"],"director":"C","trailerStreams":[{"ytId":"abcdefgh_1-"}]}}"#
-    let details = std.json.decode<Details>(metadata(data)?)?
+    let details = metadata(data)?
     assert std.json.decode<str>(details.item.rating)? == "8.1"
-    assert std.json.decode<str>(details.item.videos)? == r#"[{"id":"a:1"}]"#
+    assert details.item.videos == r#"[{"id":"a:1"}]"#
     assert details.cast[0] == "B" && details.directors[0] == "C" && details.trailers[0].external.is_some()
-    assert metadata(r#"{"meta":{"id":"","name":"A","type":"movie"}}"#)? == ""
-    assert (metadata("{}") ?? "") == ""
+    assert (try metadata(r#"{"meta":{"id":"","name":"A","type":"movie"}}"#)).is_err()
+    assert (try metadata("{}")).is_err()
+}
+
+test "a title keeps its provider logo and backdrop independently of its poster" {
+    let response = r#"{"meta":{"id":"a","type":"movie","name":"A","logo":"logo","background":"scene","poster":"cover"}}"#
+    let item = metadata(response)?.item
+    assert item.background == .Some("scene") && item.logo == .Some("logo") && item.poster == .Some("cover")
 }
 
 test "discover recognizes Japanese animation and real premiere dates without retyping provider IDs" {
     let payload = r#"{"metas":[{"id":"a","type":"series","name":"A","genres":["Animation"],"country":"Japan","released":"2026-01-03T00:00:00.000Z"},{"id":"b","type":"movie","name":"B","country":"Canada","genres":["Animation"]}]}"#
-    let rows = std.json.decode<Page>(page(payload, 0)?)?
+    let rows = page(payload, 0)?
     assert rows.items[0].anime && rows.items[0].kind == "series" && rows.items[0].premiere.is_some()
     assert !rows.items[1].anime && rows.items[1].premiere.is_none()
-    let kitsu = std.json.decode<Page>(page(r#"{"metas":[{"id":"kitsu:42","type":"movie","name":"Feature"}]}"#, 0)?)?
+    let kitsu = page(r#"{"metas":[{"id":"kitsu:42","type":"movie","name":"Feature"}]}"#, 0)?
     assert kitsu.items[0].anime && kitsu.items[0].kind == "movie"
 }
 
-test "malformed catalogs cannot masquerade as an empty page or overrun the output" {
-    let out: [u8; 1] = [42]
+test "malformed catalogs cannot masquerade as an empty page" {
     for data in ["{}", r#"{"error":"offline"}"#, r#"{"metas":[null,{}]}"#, r#"{"metas":[]}{}"#, r#"{"metas":{},"hasMore":false}"#] {
-        assert catalog(data, 0, mut out) == 0
+        assert (try page(data, 0)).is_err()
     }
-    assert catalog(r#"{"metas":[]}"#, 0, mut out) > out.len()
-    assert out[0] == 42
+    assert page(r#"{"metas":[]}"#, 0)?.items.is_empty()
 }

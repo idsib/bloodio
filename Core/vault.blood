@@ -1,0 +1,114 @@
+namespace bloodio
+
+// https://learn.microsoft.com/windows/win32/api/wincred/ns-wincred-credentiala
+@repr(C)
+priv struct Credential {
+    flags: u32 = 0, kind: u32 = 1, target: u64 = 0, comment: u64 = 0, written: u64 = 0,
+    size: u32 = 0, data: u64 = 0, persist: u32 = 2, count: u32 = 0, attributes: u64 = 0,
+    alias: u64 = 0, user: u64 = 0,
+}
+
+priv extern service Vault {
+    @target(os: "macos") fn find(chain: u64, sl: u32, @ptr service_name: [u8], kl: u32, @ptr key: [u8],
+        mut size: u32, mut data: u64, mut item: u64) -> i32 = "SecKeychainFindGenericPassword";
+    @target(os: "macos") fn add(chain: u64, sl: u32, @ptr service_name: [u8], kl: u32, @ptr key: [u8],
+        size: u32, @ptr data: [u8], out: u64) -> i32 = "SecKeychainAddGenericPassword";
+    @target(os: "macos") fn replace(item: u64, attributes: u64, size: u32, @ptr data: [u8]) -> i32 = "SecKeychainItemModifyAttributesAndData";
+    @target(os: "macos") fn delete(item: u64) -> i32 = "SecKeychainItemDelete";
+    @target(os: "macos") fn free(attributes: u64, data: u64) -> i32 = "SecKeychainItemFreeContent";
+    @target(os: "macos") fn release(item: u64) = "CFRelease";
+    @target(os: "windows") fn write_win(item: Credential, flags: u32) -> i32 = "CredWriteA";
+    @target(os: "windows") fn read_win(key: std.ffi.CStr, kind: u32, flags: u32, mut out: u64) -> i32 = "CredReadA";
+    @target(os: "windows") fn delete_win(key: std.ffi.CStr, kind: u32, flags: u32) -> i32 = "CredDeleteA";
+    @target(os: "windows") fn free_win(item: u64) = "CredFree";
+    @target(os: "windows") fn copy_win(mut dst: Credential, source: u64, n: u64) -> u64 = "memcpy";
+    fn copy(@ptr mut dst: [u8], source: u64, n: u64) -> u64 = "memcpy";
+}
+
+@derive(Copy, Eq)
+priv enum Access { Read, Write, Erase }
+
+priv fn copy_secret(ptr: u64, size: u32) -> Option<str> needs { Vault } {
+    if ptr == 0 || size == 0 || size > 16384 { return .None }
+    let bytes = Vec.filled<u8>(size.to_u64(), 0)
+    let _ = Vault.copy(mut bytes.items.slice_mut(0, size.to_u64()), ptr, size.to_u64())
+    (try std.text.from_utf8(bytes)).ok()
+}
+
+priv fn secret(op: Access, service_name: str, key: str, value: str = "") -> Option<str>
+    needs { Vault, std.sys.Process } {
+    if (try std.Uuid.parse(key)).is_err() || value.len() > 16384 || (op == .Write && value.is_empty()) { return .None }
+    if std.os.target() is .MacOs {
+        let sl = service_name.len().to_u32()
+        let kl = key.len().to_u32()
+        let size = 0u32
+        let data = 0u64
+        let item = 0u64
+        let result = Vault.find(0, sl, service_name, kl, key, mut size, mut data, mut item)
+        if result == -25300 {
+            if op == .Erase { return .Some("") }
+            if op == .Write && Vault.add(0, sl, service_name, kl, key, value.len().to_u32(), value, 0) == 0 { return .Some("") }
+            return .None
+        }
+        if result != 0 { return .None }
+        defer { if data != 0 { let _ = Vault.free(0, data) } }
+        if item == 0 { return .None }
+        defer Vault.release(item)
+        if op == .Read { return copy_secret(data, size) }
+        let status = if op == .Erase { Vault.delete(item) } else { Vault.replace(item, 0, value.len().to_u32(), value) }
+        return if status == 0 { .Some("") } else { .None }
+    }
+    if std.os.target() is .Windows {
+        provide { std.mem.Arena } {
+            let .Ok(name) = try std.ffi.CStr.from_str("$service_name:$key") else { return .None }
+            if op == .Erase { return if Vault.delete_win(name, 1, 0) != 0 { .Some("") } else { .None } }
+            if op == .Write {
+                if value.len() > 2560 { return .None }
+                let .Ok(data) = try std.ffi.CStr.from_str(value) else { return .None }
+                let item = Credential { target: name.as_ptr(), user: c"Bloodio".as_ptr(), size: value.len().to_u32(), data: data.as_ptr() }
+                return if Vault.write_win(item, 0) != 0 { .Some("") } else { .None }
+            }
+            let ptr = 0u64
+            if Vault.read_win(name, 1, 0, mut ptr) == 0 || ptr == 0 { return .None }
+            defer Vault.free_win(ptr)
+            let item = Credential {}
+            let _ = Vault.copy_win(mut item, ptr, std.mem.size_of<Credential>())
+            return copy_secret(item.data, item.size)
+        }
+    }
+    let cmd = std.sys.command("/usr/bin/secret-tool")
+    cmd.args = match op {
+        .Read => ["lookup"]
+        .Write => ["store", "--label=Bloodio"]
+        .Erase => ["clear"]
+    }
+    for arg in ["service", service_name.clone(), "account", key.clone()] { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 15000000000
+    cmd.stderr = .Null
+    let .Ok(child) = try std.sys.spawn_stdin(cmd) else { return .None }
+    if op == .Write && (try child.write_all(value)).is_err() { child.abort(); return .None }
+    let .Ok(result) = try child.close() else { return .None }
+    if result.status != .Code(0) || result.stdout.len() > 16385 { return .None }
+    .Some(result.stdout.trim())
+}
+
+priv const ADDON_SERVICE: str = "io.github.idsib.bloodio.addon"
+priv const ACCOUNT_SERVICE: str = "io.github.idsib.bloodio.trakt"
+
+priv fn vault_check() -> u8 needs { std.sys.Random, std.sys.Process, Vault } {
+    let .Ok(uuid) = try std.Uuid.v4() else { return 61 }
+    let key = uuid.text()
+    let name = "io.github.idsib.bloodio.selftest"
+    if secret(.Write, name, key, "temporary").is_none() { return 62 }
+    let read = secret(.Read, name, key) == .Some("temporary")
+    let changed = secret(.Write, name, key, "updated").is_some() && secret(.Read, name, key) == .Some("updated")
+    if secret(.Erase, name, key).is_none() || secret(.Read, name, key).is_some() { return 63 }
+    if read && changed { 0 } else { 64 }
+}
+
+test "credential store refuses free-form selectors before invoking the platform" {
+    provide { std.sys.Host, Vault } {
+        assert secret(.Read, ADDON_SERVICE, "../bad").is_none()
+        assert secret(.Write, ACCOUNT_SERVICE, "00000000-0000-4000-8000-000000000001", "").is_none()
+    }
+}

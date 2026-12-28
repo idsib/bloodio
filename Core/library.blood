@@ -22,23 +22,19 @@ priv struct Projection {
 // Return original indices so filtering never changes the title an action targets.
 priv fn project(p: Projection) -> Vec<u64> {
     let rows = p.rows
-    let names = Vec.with_capacity<hero.Item>(rows.len())
+    let names: Vec<str> = []
+    let filter = hero.core.Filter.query(p.query, .Base)
     let scores = Vec.filled<u64>(rows.len(), 0)
+    let indices: Vec<u64> = []
     for i in 0..rows.len() {
         let row = rows[i]
-        names.push(hero.Item { key: "$i", label: std.text.lower(row.name) })
+        if p.mode == "az" || p.mode == "za" { names.push(std.text.lower(row.name)) }
+        if !filter.matches(row.name) { continue }
         if p.mode == "picks" {
             for genre in row.genres {
                 if p.interests.contains(genre) { scores[i] += 1 }
             }
         }
-    }
-    let collection = hero.Collection.new(move names, .None)
-    if !p.query.is_empty() { collection.search(p.query) }
-    let indices: Vec<u64> = []
-    for n in 0..collection.len() {
-        let .Some(i) = collection.source(n) else { continue }
-        let row = rows[i]
         let include = match p.mode {
             "continue" => row.position > 0 && row.position < row.duration
             "watched" => row.plays > 0
@@ -50,9 +46,7 @@ priv fn project(p: Projection) -> Vec<u64> {
     }
     indices.sort_by { a, b =>
         if p.mode == "az" || p.mode == "za" {
-            let .Some(x) = collection.item(a) else { return Ordering.Equal }
-            let .Some(y) = collection.item(b) else { return Ordering.Equal }
-            if p.mode == "az" { std.text.cmp(x.label, y.label) } else { std.text.cmp(y.label, x.label) }
+            if p.mode == "az" { std.text.cmp(names[a], names[b]) } else { std.text.cmp(names[b], names[a]) }
         } else if p.mode == "picks" {
             std.Ord.cmp(scores[b], scores[a])
         } else if p.mode == "most" && rows[a].plays != rows[b].plays {
@@ -64,19 +58,8 @@ priv fn project(p: Projection) -> Vec<u64> {
     move indices
 }
 
-@export("bloodio_library")
-pub fn library(data: [u8], mut out: [u8]) -> u64 {
-    if data.is_empty() || data.len() > 4194304 { return 0 }
-    let .Ok(request) = try std.json.decode_bytes<Projection>(data) else { return 0 }
-    if request.rows.len() > 2000 || request.interests.len() > 128 { return 0 }
-    let result = std.json.encode(project(request))
-    if result.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, result) }
-    result.len()
-}
-
 /// A completed viewing counts only once per pass through a video.
-@export("bloodio_completed")
-pub fn completed(position: u64, duration: u64) -> bool {
+priv fn completed(position: u64, duration: u64) -> bool {
     duration > 0 && position >= duration - duration / 10
 }
 
