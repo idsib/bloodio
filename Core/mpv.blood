@@ -1,9 +1,9 @@
 namespace bloodio
 
-// Win32 HANDLE and LPDWORD use the pointer ABI of ReadFile and WriteFile.
+// Blood passes a transparent word as a Win32 HANDLE only when its field is private.
 @derive(Copy)
 @repr(transparent)
-priv struct PipeHandle { addr: u64 }
+priv struct PipeHandle { priv addr: u64 }
 
 @derive(Copy)
 @repr(C)
