@@ -4,7 +4,7 @@ Describe the behavior and why it changes. Link the issue or milestone.
 
 ## Verification
 
-List commands, macOS versions, CPU architectures and results. Include UI
+List commands, operating systems, CPU architectures and results. Include UI
 captures or benchmark data when relevant. Record remaining limitations.
 
 ## Documentation

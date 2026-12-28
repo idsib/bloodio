@@ -1,71 +1,55 @@
 # Releasing Bloodio
 
-## Build and test
+1. Set the version in `Core/network.blood`, `Core/package.blood`,
+   `Resources/Info.plist`, `scripts/windows/Bloodio.iss` and
+   `scripts/linux/package.sh`. Increment the bundle build. Update the
+   changelog, downloads, screenshots and [user guide](usage.md).
+2. Follow [the compiler guide](adr/001-blood.md). Run
+   `bash scripts/package.sh --player-check --live` and test the credential
+   backend with `--vault-check` in an unlocked session. Never use real
+   account secrets or viewing history for fixtures.
+3. Open a PR to `main`. The [package workflow](../.github/workflows/package.yml)
+   and [native jobs](../.github/workflows/native.yml) validate the dependencies,
+   optimized tests, rendering, mpv and two distribution formats per target.
+   Review failures before merging. Confirm the final `main` commit and
+   download its five `Bloodio-*` artifacts. Exclude the compiler artifact.
 
-Use a logged-in macOS 15+ session and Xcode command line tools. Install a
-[native Blood compiler](adr/001-blood.md) and run `bash scripts/package.sh --live`.
-The script checks Blood and the generated ABI, tests the native windows and
-playback, verifies live Cinemeta browsing, builds the app and creates
-`dist/Bloodio-macOS-$(uname -m).dmg` and a matching `.zip` app archive.
-The archive is extracted independently. Both copies must pass the same
-bundle checks and launch from outside the checkout. Repeat provider failures after
-diagnosing the cause. A release needs successful live tests on both CPUs.
-Each native job also records `workload-<arch>.jsonl` for the live catalog
-and generated 1080p playback test. Keep these separate from the DMG assets.
-Use `bash scripts/package.sh --live --mpv --fullscreen` on a Mac with mpv
-and a desktop session to exercise external playback and full-screen transitions.
-The two pinned Python wheels are build tools for the Finder layout only.
+| Target | Verification |
+| --- | --- |
+| macOS arm64 and x86_64 | Check the CPU, deployment target, resources and signature. Mount the DMG read-only, verify the Finder layout, extract the ZIP separately and launch both copies. |
+| Linux x86_64 and arm64 | Extract tar.gz and DEB independently. Open native X11 windows and render Vulkan snapshots with the packaged shared library. |
+| Windows x86_64 | Render using Direct3D WARP. Extract the ZIP, install Setup into a temporary directory, launch both copies, then verify uninstallation. |
 
-The image is compressed, mounted read-only and checked for the Applications
-link, window layout, artwork, volume icon, license files, app signature and
-CPU and deployment target of both binaries. The mounted executable must
-load the native library and display its welcome window. To repeat the
-mount test on the matching Mac, run:
-
-```sh
-.build/packaging/bin/python scripts/dmg.py --verify "dist/Bloodio-macOS-$(uname -m).dmg"
-```
-
-Only run that command on trusted builds: it launches the mounted app.
+On a matching Mac, repeat a trusted image's launch and layout checks with
+`.build/packaging/bin/python scripts/dmg.py --verify "dist/Bloodio-macOS-$(uname -m).dmg"`.
 
 ## Signing
 
-By default the library and app have ad-hoc signatures. The disk image has
-no Developer ID signature or notarization. Disclose this prominently with
-the downloads. An ad-hoc signature checks integrity without establishing
-the developer's identity. Gatekeeper can block downloaded builds.
-
-For a Developer ID distribution, use a trusted Mac with a Developer ID
-Application identity and a `notarytool` Keychain profile. Set
-`BLOODIO_IDENTITY` and `BLOODIO_NOTARY_PROFILE` privately in that shell
-before running the package script. The build signs the library and app
-with hardened runtime and timestamps, signs the DMG, submits it to Apple
-and requires acceptance and a valid stapled ticket. Repeat the mount and
-Gatekeeper checks on each CPU after signing. Keep credentials and profile
-details out of the repository, logs, pull requests and untrusted builds.
+Hosted build jobs have read-only repository permissions and no signing
+secrets. The Mac app is ad-hoc signed. The DMGs and Windows packages are
+unsigned. Disclose the lack of Apple notarization and publisher signatures.
+For Developer ID distribution, set `BLOODIO_IDENTITY` and
+`BLOODIO_NOTARY_PROFILE` privately on a trusted Mac. Verify the signed app,
+the accepted notarization and stapled DMG on each architecture. Regenerate
+checksums after signing. Never mix revisions or signing modes.
 
 ## Publish
 
-1. Cut `release/<version>` from `main`. Review the changelog, version and
-   build in `Resources/Info.plist`, user guide, screenshots, raw measurements
-   and known limitations.
-2. Open a PR to `main`. Development checks use
-   the checksum-pinned Apple Silicon seed. The [installer workflow](../.github/workflows/package.yml)
-   builds both compilers from the pinned revision. Each CPU uses one
-   [native job](../.github/workflows/native.yml) for the compiler test,
-   app tests, packaging and mounted launch. The Apple Silicon job stages
-   the Intel compiler; the Intel job builds its own standard library.
-   GitHub-hosted jobs use ad-hoc app signatures, have read-only repository
-   permissions and never publish releases.
-3. Merge only after both native jobs pass. Check the `main` run and its
-   commit. Download the two `Bloodio-macOS-*` artifacts from that run.
-   Each must contain one DMG, one ZIP and one two-line checksum file.
-   In their common directory, combine `SHA256-arm64.txt` and
-   `SHA256-x86_64.txt` into `SHA256SUMS` and verify `shasum -a 256 -c SHA256SUMS`.
-   If signing locally, generate fresh checksums from the final stapled
-   images after the same tests. Never mix revisions or signing modes.
-4. Tag the tested `main` commit. Attach both images, both ZIPs and `SHA256SUMS` to a
-   draft with the release notes, signing status, minimum OS, known gaps
-   and verification instructions. Mark alpha builds as prereleases.
-   Verify the uploaded files against the local hashes before publishing,
-   then check the public downloads. Delete only merged release branches.
+Each artifact contains two packages and `SHA256-<target>.txt`. Put them
+in a fresh directory, check the exact ten filenames against the README,
+then run:
+
+```sh
+LC_ALL=C sort -k2 SHA256-*.txt > SHA256SUMS
+test "$(wc -l < SHA256SUMS)" -eq 10
+shasum -a 256 -c SHA256SUMS
+```
+
+Tag the tested `main` commit with an annotated `vX.Y.Z` tag. Attach the
+ten packages and `SHA256SUMS` to a draft with English release notes,
+installation, migration, signing and verification details. Compare the
+GitHub asset sizes and SHA-256 digests with local files. The updater
+requires the exact DMG, Windows ZIP and Linux tar.gz names in
+`Core/updates.blood`. Publish only after all assets pass. Verify the
+public downloads and latest-release metadata, and preserve earlier tags.
+Delete a branch only after confirming its commits have reached `main`.

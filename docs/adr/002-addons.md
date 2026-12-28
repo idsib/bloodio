@@ -13,7 +13,7 @@ blocked browsing even though search passed. For requests from
 or `imdbRating`). It checks the media type, genre and numeric offset.
 For `images.metahub.space`, only a matching small IMDb poster path on
 `live.metahub.space` may cross hosts. Both rules match public HTTPS URLs
-in full. Other cross-host redirects fail closed.
+in full. Other cross-host redirects for addon requests fail closed.
 
 The full Rust crate also includes accounts, a library, events, models,
 notifications, runtime and platform environment contracts. Bloodio needs
@@ -29,10 +29,10 @@ Bloodio keeps a title ID separate from its selected video ID. A matching
 `defaultVideoId` takes priority; otherwise the first released episode is
 selected, with specials after numbered seasons. Both inline and fetched
 streams belong to that video. An external link always needs confirmation.
-The implementation uses Blood and native macOS APIs. The
+Bloodio uses Blood and native desktop APIs on each platform. The
 [upstream notice](../licenses/Stremio.LICENSE) ships with the app.
 
-The first implementation supports HTTPS manifests and JSON resources.
+Bloodio supports HTTPS manifests and JSON resources.
 Legacy JSON-RPC, IPFS, player/library event transmission, proxy headers
 and peer-to-peer or archive transports require separate validation. Never
 send user activity to an addon simply because its manifest advertises events.
