@@ -13,7 +13,6 @@ Package {
             "CFGetTypeID", "CFDataCreate", "CFDataGetTypeID", "CFDataGetLength", "CFDataGetBytePtr",
             "GetUserDefaultLocaleName", "memset",
             "blood_mac_nswindow", "sel_registerName", "objc_msgSend", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
-            "blood_ui_panel_origin", "blood_ui_set_panel_origin",
             "ui_win_hwnd_for_host", "IsIconic",
             "mpv_create", "mpv_set_option_string", "mpv_initialize", "mpv_terminate_destroy",
             "mpv_observe_property", "mpv_command_async", "mpv_wait_event",

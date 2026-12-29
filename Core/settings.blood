@@ -330,7 +330,9 @@ priv fn device_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         heading(mut v, "title", settings_label(es, 5), t, t.font_lg)
         toggle_row(mut v, "surround", tr(es, "Surround Sound", "Sonido envolvente"), p.surround, t, .Surround)
         toggle_row(mut v, "hw", tr(es, "Hardware-accelerated Decoding", "Decodificación por hardware"), p.hardware, t, .Hardware)
-        toggle_row(mut v, "pause", tr(es, "Pause Playback When Minimized", "Pausar al minimizar"), p.pause_minimized, t, .Minimized)
+        let pause = if std.os.target() is .Linux { tr(es, "Pause in Compact Window", "Pausar en ventana compacta") }
+            else { tr(es, "Pause Playback When Minimized", "Pausar al minimizar") }
+        toggle_row(mut v, "pause", pause, p.pause_minimized, t, .Minimized)
         line(mut v, "config", tr(es, "Custom MPV Config", "Configuración de MPV"), t.foreground, t.font_md, ui.FACE_MEDIUM)
         paragraph(mut v, "hint", tr(es, "Separate display options with a semicolon. Clear to restore defaults.", "Separa las opciones de imagen con punto y coma. Borra el texto para restablecer los valores."), t.muted, t.font_sm)
         v.row("options", ui.Box { gap: 8.0 }) { mut v =>

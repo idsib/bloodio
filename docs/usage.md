@@ -99,9 +99,11 @@ cherry-red accent controls.
   then tries one compatible alternative from the same provider. Peer
   sources are never chosen automatically. A permanent error stops playback
   with a notice.
-- **Minimizing** the window pauses playback when **Pause Playback When
-  Minimized** is enabled. Restoring resumes only if minimizing paused it;
-  a manual pause stays paused.
+- On macOS and Windows, **Pause Playback When Minimized** pauses playback
+  when the window is minimized or switched to the compact window. On Linux,
+  **Pause in Compact Window** applies when closing to Bloodio's compact
+  window. The Linux window host does not report desktop minimization.
+  Restoring resumes only an automatic pause; a manual pause stays paused.
 
 Bloodio saves progress every 15 seconds and when you stop or switch
 sources. Resume applies to the matching video. A play counts once at 90%
@@ -154,7 +156,7 @@ fullscreen start, autoplay, seek interval, buffer and adaptive bitrate.
   skips existing bookmarks. Bloodio does not send viewing history to Trakt.
   **Disconnect** deletes local credentials. Revoke access on Trakt separately.
 - **Device → Playback → Playback** controls surround sound,
-  hardware-accelerated decoding, pausing when minimized and **Custom MPV
+  hardware-accelerated decoding, automatic pausing and **Custom MPV
   Config**. Enter display options such as `deband=yes; scale=lanczos` and
   save. Only [approved presentation options](../Core/settings.blood) are
   accepted. **Desktop App** controls **Quit on Close** and **Escape Key

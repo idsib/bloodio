@@ -46,6 +46,9 @@
   episode, artwork or authorization results cannot affect playback.
 - Fixed Windows test startup with the bundled libmpv DLL and restored
   benchmark uploads for all five build targets.
+- Kept macOS title-bar dragging aligned with the pointer across successive
+  moves. Playback benchmarks now check the uploaded frame size even on
+  smaller displays.
 
 ## 0.3.0 — 2026-12-28
 

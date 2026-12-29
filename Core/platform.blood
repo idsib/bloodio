@@ -4,8 +4,6 @@ priv extern service DesktopHost {
     @target(os: "macos") fn window(host: u64) -> u64 = "blood_mac_nswindow";
     @target(os: "macos") fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName";
     @target(os: "macos") fn flag(window: u64, sel: u64) -> u8 = "objc_msgSend";
-    fn origin(host: u64, mut xy: [f32]) -> u64 = "blood_ui_panel_origin";
-    fn place(host: u64, x: f32, y: f32) -> u64 = "blood_ui_set_panel_origin";
     @target(os: "macos") fn push_pool() -> u64 = "objc_autoreleasePoolPush";
     @target(os: "macos") fn pop_pool(pool: u64) = "objc_autoreleasePoolPop";
     @target(os: "windows") fn hwnd(host: u64) -> u64 = "ui_win_hwnd_for_host";
@@ -25,15 +23,6 @@ priv extern service DesktopHost {
     @target(os: "macos") fn size(value: u64) -> i64 = "CFDataGetLength";
     @target(os: "macos") fn bytes(value: u64) -> u64 = "CFDataGetBytePtr";
     @target(os: "windows") fn locale(@ptr mut out: [u16], size: i32) -> i32 = "GetUserDefaultLocaleName";
-}
-
-priv fn window_origin(host: u64) -> Option<(f32, f32)> needs { DesktopHost } {
-    let xy: [f32; 2] = [0.0, 0.0]
-    if host != 0 && DesktopHost.origin(host, mut xy) == 1u64 { .Some((xy[0], xy[1])) } else { .None }
-}
-
-priv fn window_move(host: u64, x: f32, y: f32) -> bool needs { DesktopHost } {
-    host != 0 && DesktopHost.place(host, x, y) == 1u64
 }
 
 priv fn title_inset() -> f32 {

@@ -107,7 +107,7 @@ priv fn title_strip(mut v: ui.View<Msg>, key: str, height: f32) {
     }
     if std.os.target() is .MacOs {
         v.on_drag() { ev =>
-            .Some(Msg.TitleDrag { kind: ev.kind, dx: ev.dx, dy: ev.dy })
+            if ev.kind == .Move { .Some(Msg.TitleDrag { dx: ev.dx, dy: ev.dy }) } else { .None }
         }
     }
 }

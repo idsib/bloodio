@@ -69,6 +69,7 @@ def measure(clip, software):
             monitor.join()
     raw = data["render_upload_ns"]
     stamps = data["uploaded_at_ns"]
+    assert (data["width"], data["height"]) == (1920, 1080), "Expected a full 1080p upload"
     assert len(raw) == len(stamps) == 120 and stamps == sorted(stamps)
     assert sorted(raw)[113] // 1000 == data["p95_us"] and data["span_us"] > 0
     data.update(os=platform.system(), version=platform.mac_ver()[0] if mac else platform.release(),

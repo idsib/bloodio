@@ -56,11 +56,12 @@ then run:
 ```sh
 LC_ALL=C sort -k2 SHA256-*.txt > SHA256SUMS
 test "$(wc -l < SHA256SUMS)" -eq 10
+shasum -a 256 RELEASE-NOTES.md >> SHA256SUMS
 shasum -a 256 -c SHA256SUMS
 ```
 
 Tag the tested `main` commit with an annotated `vX.Y.Z` tag. Attach the
-ten packages and `SHA256SUMS` to a draft with English release notes,
+ten packages, `RELEASE-NOTES.md` and `SHA256SUMS` to a draft with English release notes,
 installation, migration, signing and verification details. Compare the
 GitHub asset sizes and SHA-256 digests with local files. The updater
 requires the exact DMG, Windows ZIP and Linux tar.gz names in

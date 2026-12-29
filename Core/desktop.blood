@@ -23,9 +23,6 @@ priv struct App {
     device: str = "en",
     compact_window: bool = false,
     host: u64 = 0,
-    title_ox: f32 = 0.0,
-    title_oy: f32 = 0.0,
-    title_drag: bool = false,
     viewport: ui.WindowInfo = ui.WindowInfo { w: 1180.0, h: 760.0 },
     dirty: bool = false,
     readonly: bool = false,
@@ -60,7 +57,7 @@ priv struct App {
 priv enum Msg {
     Ready
     Resize(ui.WindowInfo)
-    TitleDrag { kind: ui.DragKind, dx: f32, dy: f32 }
+    TitleDrag { dx: f32, dy: f32 }
     Tick
     Nav { index: u64 }
     Set { change: Setting }
@@ -249,21 +246,17 @@ priv fn navigate(mut s: App, index: u64) {
 }
 
 priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Clock, Media, DesktopHost } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Clock, Media } {
     match move msg {
         .Ready => s.splash = false
         .Resize(info) => s.viewport = info
-        .TitleDrag { kind, dx, dy } => match kind {
-            .Start => if window_origin(s.host) is .Some(xy) {
-                s.title_ox = xy.0
-                s.title_oy = xy.1
-                s.title_drag = true
+        .TitleDrag { dx, dy } => {
+            // Drag offsets are local to the window, whose origin changes after each move.
+            let xy: [f32; 2] = [0.0, 0.0]
+            if s.host != 0 && ui.WindowHost.panel_origin(s.host, mut xy) == 1 {
+                let (x, y) = dragged_origin(xy[0], xy[1], dx, dy)
+                let _ = ui.WindowHost.set_panel_origin(s.host, x, y)
             }
-            .Move => if s.title_drag {
-                let (x, y) = dragged_origin(s.title_ox, s.title_oy, dx, dy)
-                let _ = window_move(s.host, x, y)
-            }
-            .End | .Cancel => s.title_drag = false
         }
         .Tick => {}
         .Nav(i) => {
@@ -432,6 +425,38 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
                 }
             }
         }
+    }
+}
+
+@target(os: "macos")
+test "title drag keeps the pointer anchored across consecutive window moves" {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Memory, Media } {
+        let sh = ui.Window.open(320.0, 180.0, "Drag test", .Dark, .Standard { start_hidden: true, unified_toolbar: true })
+        defer sh.close()
+        let s = App { host: sh.host_handle() }
+        let cmds = ui.Cmds.new<Msg>()
+        let .Some((x, y)) = sh.panel_origin() else { assert false; return }
+        update(mut s, .TitleDrag { dx: 8.0, dy: 0.0 }, mut cmds)
+        assert sh.panel_origin() == .Some((x + 8.0, y))
+        update(mut s, .TitleDrag { dx: 7.0, dy: 0.0 }, mut cmds)
+        assert sh.panel_origin() == .Some((x + 15.0, y))
+    }
+}
+
+test "Escape closes the track drawer before leaving fullscreen and respects the player setting" {
+    provide { std.sys.Host, ui.WindowHost, ui.desktop.Host.Memory, Media } {
+        let s = App { player: PlayerUi { active: true } }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Player(.Fullscreen), mut cmds)
+        update(mut s, .Player(.Panel(1)), mut cmds)
+        update(mut s, .Back, mut cmds)
+        assert s.player.active && s.player.fullscreen && s.player.panel == 0
+        s.p.player.escape = false
+        update(mut s, .Back, mut cmds)
+        assert s.player.active && s.player.fullscreen
+        s.p.player.escape = true
+        update(mut s, .Back, mut cmds)
+        assert s.player.active && !s.player.fullscreen
     }
 }
 
@@ -608,8 +633,9 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
                         bound = ui.ImageId.none()
                     }
                     if s.player.ready && s.player.mpv.ctx != 0 && !(s.player.minimized && s.player.paused) {
-                        let w = (s.viewport.w * s.viewport.scale).to_u64()
-                        let h = (s.viewport.h * s.viewport.scale).to_u64()
+                        // Keep benchmark uploads at 1080p even on small hosted displays.
+                        let w = if bench { 1920u64 } else { (s.viewport.w * s.viewport.scale).to_u64() }
+                        let h = if bench { 1080u64 } else { (s.viewport.h * s.viewport.scale).to_u64() }
                         let before = if probe { std.sys.Clock.now() } else { 0u64 }
                         if render_frame(mut s.player.mpv, w, h) {
                             let m = s.player.mpv

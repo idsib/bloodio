@@ -13,8 +13,9 @@ on Windows and wgpu-native with Vulkan on Linux. The main window uses the
 native unified toolbar with a responsive sidebar and an in-app drag strip;
 macOS moves the window through the host panel origin, Windows uses the
 host-drawn caption buttons and `HTCAPTION`. Linux keeps native window
-decorations. `platform.blood` wraps those controls, native minimize
-detection and file/browser helpers.
+decorations. `platform.blood` detects native minimization on macOS and
+Windows and supplies file/browser helpers. The app tracks the compact
+window on every platform.
 
 BloodHeroUI supplies the theme, buttons, sliders, switches and progress
 indicators. `design.blood` uses SF Pro through CoreText on macOS and bundled
