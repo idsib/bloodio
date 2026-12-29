@@ -111,9 +111,12 @@ def windows():
     path = fetch("https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip",
                  "8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce")
     with zipfile.ZipFile(path) as z:
-        (LIB / "mpv.lib").write_bytes(z.read("libmpv.dll.a"))
         for name in ("libmpv-2.dll", "LICENSE.LGPL"):
             (OUT / name).write_bytes(z.read(name))
+    # LLD needs short COFF imports for /DELAYLOAD; the upstream MinGW archive embeds eager thunks.
+    symbols = re.findall(r'"(mpv_\w+)"', (ROOT / "Core/package.blood").read_text(encoding="utf-8"))
+    (LIB / "mpv.def").write_text("LIBRARY libmpv-2.dll\nEXPORTS\n" + "\n".join(symbols) + "\n", encoding="ascii")
+    subprocess.run(["lld-link", "/lib", "/machine:x64", "/def:mpv.def", "/out:mpv.lib"], cwd=LIB, check=True)
 
 
 if __name__ == "__main__":

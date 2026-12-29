@@ -23,7 +23,7 @@
 | --- | --- |
 | macOS arm64 and x86_64 | Check the CPU, deployment target, resources and signature. Mount the DMG read-only, verify the Finder layout, extract the ZIP separately and launch both copies. |
 | Linux x86_64 and arm64 | Extract tar.gz and DEB independently. Open native X11 windows and render Vulkan snapshots with the packaged shared library. |
-| Windows x86_64 | Render using Direct3D WARP. Extract the ZIP, install Setup into a temporary directory, launch both copies, then verify uninstallation. |
+| Windows x86_64 | Extract the ZIP and install Setup into a temporary directory. Render with Direct3D WARP and run the embedded playback check in both copies, then verify uninstallation. |
 
 The Mac jobs build the pinned libmpv 0.42.0 dylib from upstream source with
 pinned MPVKit codec archives and verify it inside the app bundle. Windows

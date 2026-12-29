@@ -1,6 +1,6 @@
 # Bloodio 0.4.0
 
-Base: `v0.3.0` (`73e89e0`), branch `feature/bloodio-040`. Keep the published release intact. Target: a verified 0.4.0 release candidate and draft, pending approval to publish.
+Base: `v0.3.0` (`73e89e0`), branch `feature/bloodio-040`. Keep the published release intact. Target: verify and publish stable 0.4.0 from `main`.
 
 ## Checkpoints (UTC)
 
@@ -10,3 +10,4 @@ Base: `v0.3.0` (`73e89e0`), branch `feature/bloodio-040`. Keep the published rel
 - 10:20 · 60% · Finished the unified native title bar integration: macOS manual drag through host panel origin, Windows host caption hit-testing, Linux native decorations, responsive unified sidebar width and fullscreen title-strip hiding. Added drag orientation and platform tests. Verified Intel optimized build, 57 Core tests, `--window-check`, rendered snapshots and the full Intel package gate.
 - 10:55 · 80% · Added regression tests for timeline scrubbing, subtitle delay/size bounds, minimize/resume behavior, autoplay cancellation, manual source switching and progress saving. Verified 62/62 Core tests, live addon checks, vault and embedded libmpv player check, and rebuilt the signed Intel app and validated DMG/ZIP. Reviewed pinned libmpv 0.42.0 archives, Inter 4.1 fonts, LGPL notice and runtime packaging.
 - 11:05 · 95% · Updated README, CHANGELOG, usage, architecture, security, contributing, releasing, roadmap, screenshots and benchmark records for 0.4.0. Final Intel package gate passed with `--live --vault-check --player-check`; 62 compiled tests passed; 0 lint errors; `--window-check` passed; DMG SHA-256 `123b01f39e0834cbe426b963e14f513a56690e974eff6b80743aa173a5f29461`. Next: commit, push, PR and native CI verification.
+- 13:46 · 96% · PR #18 run `52499970812` passed macOS and Linux on both architectures, including benchmark uploads. Windows still had 37 isolated test launches fail with exit 53. Replaced the MinGW import archive with LLVM short imports for delay loading and added playback checks to both Windows package formats.

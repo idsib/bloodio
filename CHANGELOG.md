@@ -44,6 +44,8 @@
   Torrentio-shaped responses.
 - Kept loading and error states isolated by generation so stale subtitle,
   episode, artwork or authorization results cannot affect playback.
+- Fixed Windows test startup with the bundled libmpv DLL and restored
+  benchmark uploads for all five build targets.
 
 ## 0.3.0 — 2026-12-28
 
