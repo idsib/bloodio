@@ -57,4 +57,5 @@ Bloodio is an independent implementation of the
 [Stremio addon protocol](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/protocol.md).
 It is unaffiliated with Stremio or Anomaly. See the [MIT license](LICENSE),
 [third-party notices](docs/licenses/) and [visual identity](docs/branding.md).
-Bundled libmpv and its codecs are covered by the [LGPL notice](docs/licenses/libmpv.LICENSE).
+See the [libmpv sources and build details](docs/licenses/libmpv.NOTICE)
+and [LGPL license](docs/licenses/libmpv.LICENSE) for the bundled player.

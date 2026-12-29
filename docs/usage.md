@@ -89,12 +89,12 @@ cherry-red accent controls.
 - **Skip intro and credits** appears only for recognized chapter markers
   such as `Intro`, `Opening`, `Credits` or `Outro`, or their Spanish
   equivalents. It never guesses unmarked scenes.
-- **Next episode** appears in the final 90 seconds when the series has a
-  following episode and autoplay is enabled. Bloodio preloads metadata from
-  the same provider, honours active stream filters and `bingeGroup`, skips
-  specials and future episodes, and **Cancel autoplay** clears the queue
-  before the final 15 seconds. If autoplay is cancelled, the next episode
-  can still be started manually.
+- With autoplay enabled, Bloodio starts fetching **Next episode** sources
+  from the same provider with 90 seconds left. The countdown and **Cancel
+  autoplay** appear in the final 15 seconds. At the end, Bloodio plays a
+  matching source or asks you to choose one. It respects active filters
+  and `bingeGroup` and skips specials and future episodes. Cancelling
+  clears the queue. You can still start the next episode manually.
 - **Recovery** retries a failed network stream once from the saved position,
   then tries one compatible alternative from the same provider. Peer
   sources are never chosen automatically. A permanent error stops playback

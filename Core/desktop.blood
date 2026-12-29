@@ -635,7 +635,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
                     if s.player.ready && s.player.mpv.ctx != 0 && !(s.player.minimized && s.player.paused) {
                         // Keep benchmark uploads at 1080p even on small hosted displays.
                         let w = if bench { 1920u64 } else { (s.viewport.w * s.viewport.scale).to_u64() }
-                        let h = if bench { 1080u64 } else { (s.viewport.h * s.viewport.scale).to_u64() }
+                        let h = if bench { 1080u64 } else { (player_height(s.viewport.h, s.player.fullscreen) * s.viewport.scale).to_u64() }
                         let before = if probe { std.sys.Clock.now() } else { 0u64 }
                         if render_frame(mut s.player.mpv, w, h) {
                             let m = s.player.mpv

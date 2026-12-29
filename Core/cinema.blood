@@ -54,7 +54,7 @@ priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let black = ui.Color.from_rgb(0x000000, 1.0)
     let base = v.style(ui.Style { bg: .Some(black), clip_children: true })
     let width = v.width()
-    let height = v.height()
+    let height = player_height(v.height(), p.fullscreen)
     v.stack("cinema", ui.Box { h: .Fill, style: base }) { mut v =>
         if !p.image.is_none() {
             let fit = std.f32.min(width / p.mpv.width.to_f32(), height / p.mpv.height.to_f32())

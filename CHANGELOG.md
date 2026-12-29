@@ -4,18 +4,18 @@
 
 ### Added
 
-- Embedded native playback in Blood using libmpv 0.42.0 with a black
+- Embedded native playback in Blood using libmpv with a black
   cinematic interface and cherry-red `#DC1F3A` controls. No external mpv
   installation or separate video window is used. macOS and Windows include
-  libmpv; Linux packages use the system `libmpv2`.
+  libmpv 0.42.0; Linux packages use the system `libmpv2`.
 - Custom player controls: play/pause, seek, draggable timeline with preview,
   volume, mute, fullscreen, keyboard shortcuts and native title bar
   integration with platform window controls and responsive sidebar.
 - Source switching drawer with Quality, HDR, Codec, Language and Provider
   filters, playable-source deduplication and progress preservation.
-- Next-episode preloading and autoplay in the final 90 seconds, honouring
-  filters and `bingeGroup`, with cancellation before the final 15 seconds,
-  plus recognized intro and credits chapter skipping.
+- Next-episode autoplay fetches sources with 90 seconds left, respects
+  filters and `bingeGroup`, and shows a cancellable 15-second countdown.
+  You can skip recognized intro and credits chapters.
 - Bounded recovery that retries a failed network stream once and then tries
   one compatible alternative from the same provider, keeping the saved
   position and refusing automatic peer sources.
@@ -47,8 +47,10 @@
 - Fixed Windows test startup with the bundled libmpv DLL and restored
   benchmark uploads for all five build targets.
 - Kept macOS title-bar dragging aligned with the pointer across successive
-  moves. Playback benchmarks now check the uploaded frame size even on
-  smaller displays.
+  moves. Windowed video now fits below the title bar on macOS and Windows
+  so tall frames keep their top and bottom edges.
+- Playback benchmarks now check the uploaded frame size even on smaller
+  displays.
 
 ## 0.3.0 — 2026-12-28
 

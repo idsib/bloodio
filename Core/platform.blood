@@ -29,6 +29,10 @@ priv fn title_inset() -> f32 {
     if std.os.target() is .MacOs || std.os.target() is .Windows { 36.0 } else { 0.0 }
 }
 
+priv fn player_height(height: f32, fullscreen: bool) -> f32 {
+    if fullscreen { height } else { std.f32.max(0.0, height - title_inset()) }
+}
+
 priv fn dragged_origin(ox: f32, oy: f32, dx: f32, dy: f32) -> (f32, f32) {
     (ox + dx, oy + if std.os.target() is .MacOs { -dy } else { dy })
 }
@@ -155,6 +159,12 @@ test "window drag offsets follow screen orientation" {
     assert x == 115.0
     assert y == if std.os.target() is .MacOs { 225.0 } else { 175.0 }
     assert title_inset() == if std.os.target() is .MacOs || std.os.target() is .Windows { 36.0 } else { 0.0 }
+}
+
+test "video fits below the title strip and fills the full height in fullscreen" {
+    assert player_height(760.0, false) == if std.os.target() is .Linux { 760.0 } else { 724.0 }
+    assert player_height(760.0, true) == 760.0
+    assert player_height(0.0, false) == 0.0
 }
 
 test "native desktop receives only approved browser addresses" {

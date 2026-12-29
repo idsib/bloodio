@@ -9,8 +9,8 @@
    `bash scripts/package.sh --player-check --live` and test the credential
    backend with `--vault-check` in an unlocked session. Never use real
    account secrets or viewing history for fixtures. Include
-   `docs/licenses/libmpv.LICENSE`; bundled and system libmpv components keep
-   their LGPL notices.
+   `docs/licenses/libmpv.LICENSE` and `docs/licenses/libmpv.NOTICE` and
+   check the source links when updating the runtime.
 3. Open a PR to `main`. The [package workflow](../.github/workflows/package.yml)
    and [native jobs](../.github/workflows/native.yml) validate the pinned
    runtime preparation, optimized tests, rendering, embedded libmpv playback,
