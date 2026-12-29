@@ -1,8 +1,43 @@
 # Bloodio benchmarks
 
-These are historical Mac measurements of the 0.1.0 application. The
-0.3.0 desktop uses a different renderer and a separate mpv process.
-The figures below apply only to the versions and workloads specified.
+The 0.4.0 embedded player is measured by `scripts/benchmark.py`; the
+sections below preserve earlier 0.1.0–0.3.0 measurements under their own
+versions and workloads.
+
+## 0.4.0 build 5 · Embedded libmpv playback (Intel)
+
+Three local runs on 2026-12-29 on a MacBook Pro 15,2, Intel Core i7-8559U at
+2.70 GHz, 16 GiB RAM, 8 logical CPUs, macOS 15.8.5, optimized x86_64 build.
+Power state was not recorded. The harness generates a silent 24-second
+1920 × 1080 H.264 `testsrc2` clip at 24 fps with the pinned
+`imageio-ffmpeg` wheel and runs the optimized desktop executable with `--benchmark` and
+`--benchmark-software`. The [raw Intel samples](player-intel-2026-12-29.jsonl)
+contain three chronological pairs, each automatic then software. The first
+two pairs are from earlier 0.4.0 builds. The table shows the last pair,
+after the windowed video framing fix.
+
+| Metric | Auto-copy (`hwdec=auto-copy`) | Software (`hwdec=no`) |
+| --- | ---: | ---: |
+| Decoder reported by mpv | `videotoolbox-copy` | `no` |
+| First frame upload (µs) | 267,196 | 161,231 |
+| Span for 119 upload intervals (µs) | 4,921,241 | 4,916,663 |
+| Upload/loop median (µs) | 36,100 | 36,267 |
+| Upload/loop p95 (µs) | 41,634 | 41,984 |
+| Process CPU time (s) | 5.154 | 5.561 |
+| Peak RSS (bytes) | 144,826,368 | 164,081,664 |
+| Sampled GPU busy (%) | 55–86 | 54–88 |
+
+Limitations: the clip is synthetic and silent. Each run stops after 120
+uploads, including the first frame. Process times include decoder and
+renderer startup. `render_upload_ns` measures the loop around
+`render_frame` and the upload, including libmpv frame pacing/waiting, so
+these numbers are not pure upload latency. GPU busy was sampled through
+`ioreg` and includes other activity on this Mac. This
+measures embedded playback only, not browsing, network video or energy.
+Native CI runs the same harness on all five targets and uploads its JSONL
+samples as `measurements-*` artifacts. Benchmark textures stay at
+1920 × 1080 even on smaller displays. Normal playback sizes the texture
+to the window. An automatic run can fall back to software; check `decoder`.
 
 ## 0.1.0 build 2 · Browse and play
 

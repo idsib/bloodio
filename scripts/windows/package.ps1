@@ -10,10 +10,12 @@ try {
     Compress-Archive .build/portable/Bloodio "$base.zip" -Force
     Expand-Archive "$base.zip" "$work/portable"
     Run "$work/portable/Bloodio/Bloodio.exe" @('--snapshot', "`"$work/zip.png`"", 'profiles')
+    Run "$work/portable/Bloodio/Bloodio.exe" @('--player-check')
     & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp scripts/windows/Bloodio.iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
     Run "$base-Setup.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/DIR=`"$work\installed`"")
     Run "$work/installed/Bloodio.exe" @('--snapshot', "`"$work/setup.png`"", 'home')
+    Run "$work/installed/Bloodio.exe" @('--player-check')
     foreach ($image in 'zip.png', 'setup.png') {
         if ((Get-Item "$work/$image").Length -lt 1024) { throw "Empty snapshot: $image" }
     }

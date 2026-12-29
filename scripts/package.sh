@@ -9,11 +9,12 @@ case $(uname -s) in
     rm -rf "$dest"
     mkdir -p "$dest"
     cp .build/desktop/bloodio.rgba assets/branding/app-icon.png LICENSE docs/licenses/* "$dest/"
+    cp .build/desktop/Inter* "$dest/"
     if [[ $(uname -s) == Linux ]]; then
       cp .build/desktop/{Bloodio,libwgpu_native.so} "$dest/"
       bash scripts/linux/package.sh
     else
-      cp .build/desktop/Bloodio.exe "$dest/"
+      cp .build/desktop/{Bloodio.exe,libmpv-2.dll,LICENSE.LGPL} "$dest/"
       pwsh -NoProfile -File scripts/windows/package.ps1
     fi
     exit 0 ;;

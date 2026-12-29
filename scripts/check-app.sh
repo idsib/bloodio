@@ -7,7 +7,9 @@ codesign --verify --deep --strict --verbose=2 "$app"
 file="$contents/MacOS/Bloodio"
 [[ $(lipo -archs "$file") == "$(uname -m)" ]]
 [[ $(otool -l "$file" | awk '$1 == "minos" {print $2}') == 15.0 ]]
-otool -L "$file" | awk 'NR > 1 && ($1 !~ /^\/(System\/Library|usr\/lib)\// || $1 ~ /libswift/) {exit 1}'
+lib="$contents/Frameworks/libmpv.dylib"
+[[ $(lipo -archs "$lib") == "$(uname -m)" ]]
+otool -L "$file" "$lib" | awk '/^[[:space:]]/ && $1 != "@rpath/libmpv.dylib" && ($1 !~ /^\/(System\/Library|usr\/lib)\// || $1 ~ /libswift/) {exit 1}'
 [[ $(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist") == 15.0 ]]
 [[ $(plutil -extract CFBundleIconFile raw "$contents/Info.plist") == Bloodio.icns ]]
 for file in logo.png Bloodio.icns; do

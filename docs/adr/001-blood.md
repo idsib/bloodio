@@ -34,7 +34,9 @@ disables automatic toolchain switching and sets `BLOOD_CPU=generic`.
 - **Windows x64:** install Git Bash, LLVM with `lld-link`, Visual Studio
   C++ Build Tools, Windows SDK, 7-Zip, PowerShell 7 and Inno Setup 6.
   Use LF checkouts and run `bash scripts/bootstrap-blood.sh` from Git Bash.
-  The compiler's Windows support is experimental.
+  Keep `lld-link` on `PATH`. The build generates a delay-load import library
+  from the libmpv symbols in `Core/package.blood` so isolated tests can start
+  without a system-wide DLL. The compiler's Windows support is experimental.
 
 `BLOOD_BIN` can point to an existing matching compiler. The Linux build
 still needs the verified renderer. See [Contributing](../../CONTRIBUTING.md)

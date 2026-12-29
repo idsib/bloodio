@@ -9,8 +9,17 @@ addon protocol.
 
 `desktop.blood` owns the native `ui.app.Runner`, windows, timers and
 message handling. Blood's UI package uses Metal on macOS, Direct3D 12
-on Windows and wgpu-native with Vulkan on Linux. BloodHeroUI supplies the
-theme, buttons, sliders, switches and progress indicators. `Artwork/`
+on Windows and wgpu-native with Vulkan on Linux. The main window uses the
+native unified toolbar with a responsive sidebar and an in-app drag strip;
+macOS moves the window through the host panel origin, Windows uses the
+host-drawn caption buttons and `HTCAPTION`. Linux keeps native window
+decorations. `platform.blood` detects native minimization on macOS and
+Windows and supplies file/browser helpers. The app tracks the compact
+window on every platform.
+
+BloodHeroUI supplies the theme, buttons, sliders, switches and progress
+indicators. `design.blood` uses SF Pro through CoreText on macOS and bundled
+Inter 4.1 Regular/Medium/SemiBold/Bold on Windows and Linux. `Artwork/`
 uses BloodUI to rasterize the cherry and navigation glyphs. It packs those
 pixels and the twelve avatars into `bloodio.rgba`. The desktop checks
 the exact size before uploading textures. Build tools stay out of the app.
@@ -37,13 +46,24 @@ and limits cached remote image data to 32 MiB.
    type and ID. `videos.blood` expands a title's video list when opened.
    `playback.blood` separates direct media from external destinations.
    The latter require confirmation. Addon code never executes.
-4. `mpv.blood` launches the installed mpv with fixed arguments and a
-   restricted set of optional display settings. Bloodio sends `loadfile`
-   and control commands over a private Unix socket or a random Windows
-   named pipe with a server PID check. mpv handles subsequent media
-   requests, decoding, rendering and video-window input. `player.blood`
-   consumes newline-delimited IPC events, saves progress every 15 seconds
-   and at stop, counts completion once, and removes temporary files.
+4. `mpv.blood` links libmpv directly and drives the libmpv client API
+   through Blood FFI. It configures the player with a fixed option set,
+   receives asynchronous events and properties and renders software RGBA
+   frames through the `libmpv` render API into reused aligned storage.
+   `desktop.blood` uploads the frame as an external GPU texture where
+   supported and uses image replacement on Linux. Source-sized frames are
+   capped at 1920 × 1080 and upscaled by the GPU. The macOS package links a
+   pinned LGPL libmpv 0.42.0 build without Swift; Windows bundles the
+   upstream LGPL DLL; Linux uses the system libmpv2.
+5. `player.blood` and `cinema.blood` own the player state, timeline
+   scrubbing, controls, track/subtitle drawer, progress saves every 15
+   seconds and at stop, completion counting and temporary file cleanup.
+   `sources.blood`, `episodes.blood` and `playback.blood` parse and filter
+   stream rows, preload and advance episodes, skip recognized chapters and
+   perform bounded recovery. Peer rows require explicit consent and a
+   configured streaming server. Only direct HTTPS media, verified server
+   paths and local files reach libmpv; libmpv handles TLS, redirects and
+   subsequent media requests for the chosen source.
 
 ## Subtitle policy
 
@@ -61,8 +81,8 @@ code or binary is included.
   and fallback choices. A manual selection takes precedence. Automatic
   downloads stop after three failures.
 - `captions.blood` converts timed SubRip, WebVTT and standard ASS/SSA
-  dialogue to plain SRT before mpv receives a temporary file. The app
-  remembers a manual remote choice once mpv acknowledges it. Stored
+  dialogue to plain SRT before libmpv receives a temporary file. The app
+  remembers a manual remote choice once libmpv acknowledges it. Stored
   fingerprints match the video and current provider results without
   retaining a playable address. Local paths are transient.
 

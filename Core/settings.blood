@@ -20,6 +20,7 @@ priv enum Setting {
     Compact
     Board
     Streams
+    Autoplay
     Remember
     Resume
     Recommend
@@ -134,6 +135,7 @@ priv fn change_setting(mut s: App, move value: Setting) {
         .Compact => s.p.compact = !s.p.compact
         .Board => s.p.board = !s.p.board
         .Streams => s.p.search_streams = !s.p.search_streams
+        .Autoplay => s.p.player.autoplay = !s.p.player.autoplay
         .Remember => s.p.profiles[i].remember = !s.p.profiles[i].remember
         .Resume => s.p.profiles[i].resume = !s.p.profiles[i].resume
         .Recommend => s.p.profiles[i].recommendations = !s.p.profiles[i].recommendations
@@ -309,6 +311,7 @@ priv fn player_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }
             _ => {
                 toggle_row(mut v, "fullscreen", tr(es, "Start in Fullscreen", "Iniciar a pantalla completa"), p.fullscreen, t, .Fullscreen)
+                toggle_row(mut v, "autoplay", tr(es, "Preload and play next episode", "Precargar y reproducir el siguiente episodio"), p.autoplay, t, .Autoplay)
                 heading(mut v, "seek", tr(es, "Seek interval", "Intervalo de salto"), t, t.font_md)
                 v.row("steps", ui.Box { gap: 6.0 }) { mut v =>
                     for n in [5u64, 10, 15, 30] { action(mut v, "seek$n", "$n s", t, n == p.seek_seconds, .Set(.Seek(n))) }
@@ -327,7 +330,9 @@ priv fn device_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         heading(mut v, "title", settings_label(es, 5), t, t.font_lg)
         toggle_row(mut v, "surround", tr(es, "Surround Sound", "Sonido envolvente"), p.surround, t, .Surround)
         toggle_row(mut v, "hw", tr(es, "Hardware-accelerated Decoding", "Decodificación por hardware"), p.hardware, t, .Hardware)
-        toggle_row(mut v, "pause", tr(es, "Pause Playback When Minimized", "Pausar al minimizar"), p.pause_minimized, t, .Minimized)
+        let pause = if std.os.target() is .Linux { tr(es, "Pause in Compact Window", "Pausar en ventana compacta") }
+            else { tr(es, "Pause Playback When Minimized", "Pausar al minimizar") }
+        toggle_row(mut v, "pause", pause, p.pause_minimized, t, .Minimized)
         line(mut v, "config", tr(es, "Custom MPV Config", "Configuración de MPV"), t.foreground, t.font_md, ui.FACE_MEDIUM)
         paragraph(mut v, "hint", tr(es, "Separate display options with a semicolon. Clear to restore defaults.", "Separa las opciones de imagen con punto y coma. Borra el texto para restablecer los valores."), t.muted, t.font_sm)
         v.row("options", ui.Box { gap: 8.0 }) { mut v =>
@@ -461,8 +466,10 @@ priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl + " }
             let labels = [section_name(es, 0), section_name(es, 1), section_name(es, 2), section_name(es, 3), section_name(es, 4), section_name(es, 5),
                 tr(es, "Back", "Volver"), tr(es, "Open file", "Abrir archivo"), tr(es, "Open URL", "Abrir URL"),
-                tr(es, "Play or pause", "Reproducir o pausar"), tr(es, "Seek", "Saltar"), tr(es, "Fullscreen", "Pantalla completa")]
-            let extra = ["Esc", "${mod_key}O", "${mod_key}L", tr(es, "Space", "Espacio"), "← / →", "F"]
+                tr(es, "Play or pause", "Reproducir o pausar"), tr(es, "Seek", "Saltar"), tr(es, "Fullscreen", "Pantalla completa"),
+                tr(es, "Volume", "Volumen"), tr(es, "Mute", "Silenciar"), tr(es, "Audio & subtitles", "Audio y subtítulos"),
+                tr(es, "Next episode", "Siguiente episodio"), tr(es, "Skip intro or credits", "Saltar intro o créditos")]
+            let extra = ["Esc", "${mod_key}O", "${mod_key}L", tr(es, "Space", "Espacio"), "← / →", "F", "↑ / ↓", "M", "C", "N", "S"]
             for i in 0..labels.len() {
                 v.row_ix(i, ui.Box { align: .Center }) { mut v =>
                     line(mut v, "name", labels[i], t.foreground, t.font_md)

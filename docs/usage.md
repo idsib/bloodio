@@ -2,36 +2,36 @@
 
 ## Installation
 
-Download the [package for your platform](../README.md#download-bloodio-030)
+Download the [package for your platform](../README.md#download-bloodio-040)
 and compare its hash with `SHA256SUMS` from the same release. Use
 `shasum -a 256 FILE` on macOS, `Get-FileHash FILE -Algorithm SHA256` in
 PowerShell or `sha256sum FILE` on Linux.
 
 - **macOS 15 or later:** open the DMG or extract the ZIP, then drag
-  Bloodio to Applications. Install [mpv](https://mpv.io/installation/) in
-  Applications. On Apple Silicon you can also use `brew install mpv`.
-  Bloodio also checks your personal
-  Applications folder, MacPorts and `PATH`. Mac builds are ad-hoc signed,
-  without Developer ID or notarization. Gatekeeper may block the download.
+  Bloodio to Applications. The app bundles libmpv, so no separate player is
+  needed. Mac builds are ad-hoc signed, without Developer ID or
+  notarization. Gatekeeper may block the download.
 - **Windows x64 (experimental):** run Setup for the current user or extract
-  the entire ZIP. Keep the executable and `bloodio.rgba` together.
-  Install `mpv.exe` under `Program Files\mpv` or add its folder to `PATH`,
-  then restart Bloodio. Use a current Windows installation with Direct3D 12
-  and system curl. SmartScreen may warn about the unsigned installer.
+  the entire ZIP. Keep the executable, `libmpv-2.dll`, `LICENSE.LGPL`,
+  fonts, `bloodio.rgba` and resources together. Use a current Windows
+  installation with Direct3D 12 and system curl. SmartScreen may warn about
+  the unsigned installer.
 - **Linux:** the DEB targets Ubuntu 24.04 on Intel/AMD or arm64. Run
   `sudo apt install ./Bloodio-Linux-x86_64.deb` with the matching filename.
-  Alternatively extract the tarball and run `./Bloodio/Bloodio` with its
-  bundled `libwgpu_native.so` and `bloodio.rgba`. You need glibc 2.39+,
-  X11 or Wayland, a Vulkan driver, the [desktop libraries](../scripts/linux/package.sh),
-  curl, mpv, `xdg-utils`, Zenity or KDialog, and `secret-tool` with an
-  unlocked Secret Service keyring for credentials.
+  Alternatively install `libmpv2`, extract the tarball and run
+  `./Bloodio/Bloodio` with its bundled `libwgpu_native.so`, fonts and
+  `bloodio.rgba`. You need glibc 2.39+, X11 or Wayland, a Vulkan driver,
+  the [desktop libraries](../scripts/linux/package.sh), curl, `xdg-utils`,
+  Zenity or KDialog, and `secret-tool` with an unlocked Secret Service
+  keyring for credentials.
 
-**Upgrading from 0.2.0 on a Mac:** quit the old app before launching
-0.3.0. With no existing 0.3.0 preferences, Bloodio copies compatible
-profiles, bookmarks, watched counts and resume positions. It leaves the
-old preferences and Keychain entries intact. Reinstall addons, reconnect
+**Upgrading from 0.2.0 on a Mac:** quit the old app before launching.
+With no existing preferences, Bloodio copies compatible profiles,
+bookmarks, watched counts and resume positions. It leaves the old
+preferences and Keychain entries intact. Reinstall addons, reconnect
 Trakt and choose languages and avatars again. Keep your old data until you
-have checked the import. The [previous release](https://github.com/idsib/bloodio/releases/tag/v0.2.0)
+have checked the import. The
+[previous release](https://github.com/idsib/bloodio/releases/tag/v0.2.0)
 remains available.
 
 ## Find something to play
@@ -49,28 +49,75 @@ remains available.
   Mark a title watched or unwatched, or filter and sort the library.
 - **Addons** offers Cinemeta, Anime Kitsu and OpenSubtitles. To add
   another provider, paste its configured HTTPS or `stremio://` link ending
-  in `/manifest.json`. Install only trusted providers. **Retry** reconnects
-  an offline provider. Confirm **Remove** to forget its saved configuration.
+  in `/manifest.json`. Stremio stream addons such as Torrentio work when
+  their manifests, resource paths and stream rows are compatible. Install
+  only trusted providers. **Retry** reconnects an offline provider. Confirm
+  **Remove** to forget its saved configuration.
+- **Settings → Device → Streaming** can validate a Stremio-compatible
+  streaming server you operate. Peer sources require your explicit
+  confirmation before Bloodio sends their info hash and file index to that
+  server. Without a configured server, peer-only rows stay unavailable.
+  Bloodio does not ship a torrent engine or streaming server.
 
 Catalog and subtitle providers do not guarantee a playable source.
-Bloodio accepts direct HTTPS media and opens external links after confirmation.
-It skips sources that require proxy headers, torrent hashes alone, archives,
+Bloodio accepts direct HTTPS media, including HLS links whose path ends
+in `.m3u8` and whose segments use HTTPS. It opens external links after
+confirmation. It skips sources that require proxy headers, archives,
 DRM or unsupported transports. For your own media, **Open file** and
 **Open URL** work without an account or addon.
 
-## Playback and subtitles
+## Playback inside Bloodio
 
-![Bloodio playback controls and available tracks](screenshots/playback.png)
+![Bloodio playback controls](screenshots/playback.png)
 
-mpv opens the video in a separate window. Keep Bloodio open to control
-pause, seek, volume, fullscreen, audio and subtitles. **Stop** or navigating
-to another section ends playback. Bloodio saves catalog progress periodically
-and when you stop. Resume applies to the matching video. A play counts
-once at 90% completion. Direct URLs and local files stay out of the library.
+Playback is embedded in the Bloodio window using libmpv. The interface
+keeps the platform title bar, a responsive sidebar and native window
+controls. The player fills the content area with a black canvas and
+cherry-red accent controls.
 
-Under **Settings → Player**, use the **Subtitles**, **Audio** and **Control**
-sections to set preferred and secondary languages, subtitle size, volume,
-initial fullscreen, seek interval, buffer and adaptive bitrate.
+- **Play or pause**, jump backward or forward by the configured seek
+  interval, drag or click the timeline, adjust volume or mute, and toggle
+  fullscreen. The timeline previews the target while dragging.
+- **Switch source** opens the source drawer with **Quality**, **HDR**,
+  **Codec**, **Language** and **Provider** filters. Changing sources keeps
+  the current position, play count and fullscreen state. Use **Next** on
+  the timeline or press `N` to advance manually.
+- **Audio & subtitles** opens the track drawer. It includes **Audio**,
+  **Subtitles**, **Off**, **Open subtitle file…**, subtitle sync
+  (`−100`/`+100` ms), subtitle size (`A−`/`A+`), inline tracks and up to
+  500 provider results in pages of 16. Track choices and sync/size updates
+  apply immediately.
+- **Skip intro and credits** appears only for recognized chapter markers
+  such as `Intro`, `Opening`, `Credits` or `Outro`, or their Spanish
+  equivalents. It never guesses unmarked scenes.
+- With autoplay enabled, Bloodio starts fetching **Next episode** sources
+  from the same provider with 90 seconds left. The countdown and **Cancel
+  autoplay** appear in the final 15 seconds. At the end, Bloodio plays a
+  matching source or asks you to choose one. It respects active filters
+  and `bingeGroup` and skips specials and future episodes. Cancelling
+  clears the queue. You can still start the next episode manually.
+- **Recovery** retries a failed network stream once from the saved position,
+  then tries one compatible alternative from the same provider. Peer
+  sources are never chosen automatically. A permanent error stops playback
+  with a notice.
+- On macOS and Windows, **Pause Playback When Minimized** pauses playback
+  when the window is minimized or switched to the compact window. On Linux,
+  **Pause in Compact Window** applies when closing to Bloodio's compact
+  window. The Linux window host does not report desktop minimization.
+  Restoring resumes only an automatic pause; a manual pause stays paused.
+
+Bloodio saves progress every 15 seconds and when you stop or switch
+sources. Resume applies to the matching video. A play counts once at 90%
+completion. Direct URLs and local files stay out of the library. Temporary
+subtitle files are removed when playback ends.
+
+## Subtitles and tracks
+
+![Audio and subtitle drawer](screenshots/tracks.png)
+
+Under **Settings → Player**, the **Subtitles**, **Audio** and **Control**
+tabs set preferred and secondary languages, subtitle size, volume,
+fullscreen start, autoplay, seek interval, buffer and adaptive bitrate.
 
 ![Player settings](screenshots/player-settings.png)
 
@@ -85,17 +132,17 @@ initial fullscreen, seek interval, buffer and adaptive bitrate.
 3. **Find Subtitles** asks compatible addons concurrently for catalog
    streams. They can receive the video ID, filename, size and movie hash.
    To obtain a missing hash, Bloodio can read the first and last 64 KiB of
-   a range-capable HTTPS source. Turning discovery off skips these requests.
+   a range-capable source. Turning discovery off skips these requests.
    Embedded tracks and subtitles included with a stream remain available.
 4. A matching embedded track takes priority. Fallback languages wait for
    provider results. Bloodio distinguishes regional variants and tries up
    to three automatic downloads. **Show Only Preferred Languages** keeps
    the selected track and tracks with unknown languages visible.
-5. Choose an audio or subtitle track in Bloodio to override the automatic
-   selection. **Off** disables subtitles. With history enabled, choices are
-   remembered by profile and title. Remote choices require the same video
-   and a matching current provider result. **Open subtitle file** accepts
-   UTF-8 SRT, WebVTT and standard ASS/SSA dialogue up to 2 MiB. Formatting,
+5. Choose an audio or subtitle track to override the automatic selection.
+   **Off** disables subtitles. With history enabled, choices are remembered
+   by profile and title. Remote choices require the same video and a
+   matching current provider result. **Open subtitle file** accepts UTF-8
+   SRT, WebVTT and standard ASS/SSA dialogue up to 2 MiB. Formatting,
    drawings and embedded fonts are discarded. Local paths are never saved.
 
 ## Settings
@@ -109,17 +156,18 @@ initial fullscreen, seek interval, buffer and adaptive bitrate.
   Import up to 100 movies and 100 shows with IMDb IDs. Importing again
   skips existing bookmarks. Bloodio does not send viewing history to Trakt.
   **Disconnect** deletes local credentials. Revoke access on Trakt separately.
-- **Device → Playback → Playback** controls surround sound, hardware decoding,
-  pausing when the mpv window is minimized and **Custom MPV Config**.
-  Enter display options such as `deband=yes; scale=lanczos` and save.
-  Only [approved presentation options](../Core/settings.blood) are accepted.
-  **Desktop App** controls **Quit on Close** and **Escape Key Exits Fullscreen**.
-  With Quit on Close off, a small window lets you reopen Bloodio or quit.
+- **Device → Playback → Playback** controls surround sound,
+  hardware-accelerated decoding, automatic pausing and **Custom MPV
+  Config**. Enter display options such as `deband=yes; scale=lanczos` and
+  save. Only [approved presentation options](../Core/settings.blood) are
+  accepted. **Desktop App** controls **Quit on Close** and **Escape Key
+  Exits Fullscreen**. With Quit on Close off, closing shows a compact
+  window with **Open Bloodio** and **Quit**.
 - **Device → Streaming** checks a compatible server you operate. HTTPS is
   required outside loopback. Review the server address before checking.
   **Server Options** can change the HTTPS endpoint, cache size, caching
   drive, torrent profile and transcode profile on that server. These changes
-  affect its other clients. Bloodio does not ship a streaming server.
+  affect its other clients.
 - **Account → Manage Profiles:** create up to eight profiles with up to 1,000
   library records per profile. Profiles share addons and device settings.
   Deleting a profile removes its local library and Trakt credentials.
@@ -137,8 +185,9 @@ appear under **Help → Shortcuts**.
 | --- | --- |
 | Command/Ctrl + 1 through 6 | Home, Discover, Library, Addons, Settings, Manage Profiles |
 | Command/Ctrl + O or L | Open a file or URL outside playback |
-| Command/Ctrl + comma | Settings |
-| Space, Left/Right, F | Pause or resume, seek, toggle fullscreen during playback |
+| Space, Left/Right, Up/Down | Pause or resume, seek, adjust volume during playback |
+| F, M, C | Fullscreen, mute, audio and subtitle drawer |
+| N, S | Next episode, skip recognized intro or credits |
 | Escape | Back, exit fullscreen when enabled, or stop playback |
 | Command/Ctrl + Q | Quit |
 

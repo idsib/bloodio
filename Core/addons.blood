@@ -18,10 +18,12 @@ priv fn supports(manifest: std.json.Cursor, resource: str, kind: str, id: str) -
         let name = if short { entry.as_str()? } else { entry.field("name")?.as_str()? }
         if name != resource { continue }
         let spec = if short { manifest } else { entry }
-        let types = spec.field("types") ?? manifest.field("types")?
+        let types = if spec.opt_field("types")? is .Some(kinds) && !list_empty(kinds)? { kinds } else { manifest.field("types")? }
         if !contains(types, kind, false)? { continue }
-        if spec.opt_field("idPrefixes")? is .Some(prefixes) {
-            if !contains(prefixes, id, true)? { continue }
+        let filter = spec.opt_field("idPrefixes")?
+        if filter.is_none() && !short { filter = manifest.opt_field("idPrefixes")? }
+        if filter is .Some(prefixes) {
+            if !list_empty(prefixes)? && !contains(prefixes, id, true)? { continue }
         }
         return true
     }

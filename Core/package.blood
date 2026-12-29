@@ -1,6 +1,6 @@
 Package {
     name: "bloodio"
-    version: "0.3.0"
+    version: "0.4.0"
     entry: "bloodio.main"
     windows: Windows { icon: "Bloodio.ico", product: "Bloodio", description: "Bloodio desktop media client" }
     ffi: Ffi {
@@ -11,11 +11,17 @@ Package {
             "CFLocaleCopyPreferredLanguages", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFStringGetCString",
             "CFStringCreateWithCString", "CFPropertyListCreateWithData", "CFDictionaryGetTypeID", "CFDictionaryGetValue",
             "CFGetTypeID", "CFDataCreate", "CFDataGetTypeID", "CFDataGetLength", "CFDataGetBytePtr",
-            "GetUserDefaultLocaleName", "CreateFileW", "GetNamedPipeServerProcessId", "PeekNamedPipe",
-            "SetNamedPipeHandleState", "ReadFile", "WriteFile", "CloseHandle",
+            "GetUserDefaultLocaleName", "memset",
+            "blood_mac_nswindow", "sel_registerName", "objc_msgSend", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop",
+            "ui_win_hwnd_for_host", "IsIconic",
+            "mpv_create", "mpv_set_option_string", "mpv_initialize", "mpv_terminate_destroy",
+            "mpv_observe_property", "mpv_command_async", "mpv_wait_event",
+            "mpv_render_context_create", "mpv_render_context_update", "mpv_render_context_render",
+            "mpv_render_context_free",
         ]
-        macos: Link { frameworks: ["Security", "CoreFoundation"] }
-        windows: Link { libs: ["advapi32", "kernel32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        macos: Link { frameworks: ["Security", "CoreFoundation"], libs: ["mpv", "objc"], lib_dirs: [".build/lib"], ld_flags: ["-Wl,-rpath,@loader_path/lib"] }
+        linux: Link { libs: ["mpv"] }
+        windows: Link { libs: ["advapi32", "kernel32", "user32", "mpv"], lib_dirs: [".build/lib"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:libmpv-2.dll"] }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -23,6 +29,7 @@ Package {
         // juddisjudd's Windows header fix for anomalyco/blood#214, in the shared GitHub fork network.
         Dep { name: "ui.desktop", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "9a61ebb830e580c2813a07f00ff2e31fdb717ba4", path: "pkg/ui/desktop" }, allow_ffi: true }
         Dep { name: "image", source: .Blood }
+        Dep { name: "motion", source: .Blood }
         Dep { name: "hero.core", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "9ba142db506c52d034abbe92f3d2b79d4418cfe3", path: "packages/core" } }
         Dep { name: "hero.theme", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "9ba142db506c52d034abbe92f3d2b79d4418cfe3", path: "packages/theme" } }
         Dep { name: "hero", source: .Git { url: "https://github.com/Porabuild/BloodHeroUI.git", rev: "9ba142db506c52d034abbe92f3d2b79d4418cfe3", path: "packages/components" } }

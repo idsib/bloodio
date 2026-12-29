@@ -3,13 +3,17 @@ namespace bloodio
 priv fn theme(dark: bool) -> hero.theme.Theme {
     let t = hero.theme.ThemeDocument {
         appearance: if dark { .Dark } else { .Light }, preset: .BloodRed,
-        accent: .Some(hero.core.rgba32(0xdc1f3aff)), radius: .Some(10.0),
+        accent: .Some(hero.core.rgba32(0xdc1f3aff)), radius: .Some(14.0),
     }.resolve()
     if dark {
-        t.background = hero.core.rgba32(0x0d0e13ff)
-        t.surface = hero.core.rgba32(0x181a21ff)
-        t.surface_secondary = hero.core.rgba32(0x242631ff)
-        t.muted = hero.core.rgba32(0xabaebdff)
+        t.background = hero.core.rgba32(0x09090bff)
+        t.surface = hero.core.rgba32(0x161618ff)
+        t.surface_secondary = hero.core.rgba32(0x29292dff)
+        t.muted = hero.core.rgba32(0xb4b4bcff)
+    } else {
+        t.background = hero.core.rgba32(0xf5f5f7ff)
+        t.surface = hero.core.rgba32(0xffffffff)
+        t.surface_secondary = hero.core.rgba32(0xe9e9eeff)
     }
     t
 }
@@ -23,7 +27,9 @@ priv fn panel(mut v: ui.View<Msg>, color: hero.core.RgbaColor, radius: f32) -> u
 }
 
 priv fn font(size: f32, face: u8) -> ui.Font {
-    ui.Font { size_pt: size, face, explicit_face: true }
+    // CoreText resolves the optical SF Pro system face. Inter is bundled elsewhere.
+    let slot = if std.os.target() is .MacOs || face > ui.FACE_BOLD { face } else { ui.FACE_USER + face }
+    ui.Font { size_pt: size, face: slot, explicit_face: true }
 }
 
 priv fn heading(mut v: ui.View<Msg>, key: str, text: str, t: hero.theme.Theme, size: f32) {
@@ -33,7 +39,14 @@ priv fn heading(mut v: ui.View<Msg>, key: str, text: str, t: hero.theme.Theme, s
 }
 
 priv fn action(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, primary: bool, move msg: Msg) {
-    hero.button(mut v, key, label, t, hero.Button { variant: if primary { .Primary } else { .Tertiary }, radius: .Md }, move msg)
+    let style = v.style(ui.Style {
+        bg: .Some(ink(if primary { t.accent } else { t.surface_secondary })),
+        color: .Some(if primary { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
+        hover_bg: .Some(if primary { ui.Color.from_rgb(0xf22e48, 1.0) } else { ink(t.foreground).with_alpha(0.19) }),
+        font: font(14.0, ui.FACE_SEMIBOLD), radius: 19.0, pad: ui.Insets.xy(16.0, 9.0),
+        pressed_opacity: .Some(0.72), animate: true,
+    })
+    v.button_styled(key, label, style, move msg)
 }
 
 priv fn line(mut v: ui.View<Msg>, key: str, text: str, color: hero.core.RgbaColor, size: f32, face: u8 = ui.FACE_REGULAR) {
@@ -84,31 +97,65 @@ priv fn section_name(es: bool, i: u64) -> str {
     }
 }
 
-priv fn nav(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn rail_width(width: f32, section: u64) -> f32 {
+    if width >= 1120.0 && (section < 4 || width >= 1260.0) { 210.0 } else { 80.0 }
+}
+
+priv fn title_strip(mut v: ui.View<Msg>, key: str, height: f32) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed(height), align: .Center }) { mut v =>
+        v.spacer("grip", .Fill, .Fill)
+    }
+    if std.os.target() is .MacOs {
+        v.on_drag() { ev =>
+            if ev.kind == .Move { .Some(Msg.TitleDrag { dx: ev.dx, dy: ev.dy }) } else { .None }
+        }
+    }
+}
+
+priv fn nav(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, top: f32) {
+    let width = rail_width(v.width(), s.section)
+    let expanded = width > 80.0
+    let rail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(t.surface), to: ink(t.background), vertical: true }) })
     v.col("rail", ui.Box {
-        w: .Fixed(80.0), h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { top: 24.0, bottom: 20.0 },
-        style: panel(mut v, t.surface, 0.0),
+        w: .Fixed(width), h: .Fill, align: .Center, gap: 6.0,
+        pad: ui.Insets { left: 14.0, right: 14.0, top: if top > 0.0 { 0.0 } else { 24.0 }, bottom: 24.0 }, style: rail,
     }) { mut v =>
-        picture(mut v, "mark", s.art.mark, 40.0, 40.0)
-        v.spacer("head", .Fill, .Fixed(14.0))
+        if top > 0.0 {
+            title_strip(mut v, "bar", top)
+            v.spacer("gap", .Fill, .Fixed(12.0))
+        }
+        v.row("brand", ui.Box { align: .Center, justify: if expanded { .Start } else { .Center }, gap: 7.0,
+            pad: ui.Insets { left: if expanded { 8.0 } else { 0.0 } } }) { mut v =>
+            picture(mut v, "mark", s.art.mark, 40.0, 40.0)
+            if expanded { heading(mut v, "brand", "Bloodio", t, 23.0) }
+        }
+        v.spacer("head", .Fill, .Fixed(26.0))
         for i in 0..6 {
             if i == 4 { v.spacer("space", .Fill, .Fill) }
             let active = s.section == i
+            let amount = v.spring("active$i", if active { 1.0 } else { 0.0 }, motion.SNAP)
+            let label = section_name(s.p.es, i)
             let style = v.style(ui.Style {
-                bg: .Some(if active { ink(t.accent) } else { ui.Color.clear() }),
-                hover_bg: .Some(ink(if active { t.accent } else { t.surface_secondary })), radius: 15.0,
+                bg: .Some(ink(t.accent).with_alpha(amount)),
+                hover_bg: .Some(ink(if active { t.accent } else { t.surface_secondary })), radius: 16.0,
+                scale: 0.97 + 0.03 * amount, pressed_opacity: .Some(0.78),
             })
-            v.col_ix(i, ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style }) { mut v =>
+            v.row_ix(i, ui.Box { h: .Fixed(50.0), align: .Center, justify: if expanded { .Start } else { .Center },
+                pad: ui.Insets { left: if expanded { 16.0 } else { 0.0 } }, gap: 13.0, style }) { mut v =>
                 if i == 5 {
                     picture(mut v, "profile", s.art.avatars[s.p.profiles[s.p.selected].avatar], 38.0, 38.0)
                 } else {
                     let offset = if active || s.p.dark { 0u64 } else { 5u64 }
-                    picture(mut v, "glyph", s.art.icons[i + offset], 22.0, 22.0)
+                    picture(mut v, "glyph", s.art.icons[i + offset], 20.0, 20.0)
                 }
                 v.decorative()
+                if expanded {
+                    let name = if i == 5 { s.p.profiles[s.p.selected].name.clone() } else { label.clone() }
+                    line(mut v, "label", shortened(name, 19), if active { hero.core.rgba32(0xffffffff) } else { t.foreground }, 16.0, ui.FACE_SEMIBOLD)
+                }
             }
             v.on_click(.Nav(i))
-            v.describe_click_label(section_name(s.p.es, i))
+            v.describe_click_label(label)
             v.key(.Char((49 + i).to_u32()), ui.Mods { cmd: true }, .Nav(i))
         }
     }

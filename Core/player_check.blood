@@ -1,0 +1,104 @@
+namespace bloodio
+
+priv fn element(mut buf: std.bytes.Bytes, tag: u32, payload: [u8]) {
+    if tag > 65535 { buf.push_u32_be(tag) }
+    else if tag > 255 { buf.push_u16_be(tag.to_u16()) }
+    else { buf.push_byte(tag.to_u8()) }
+    buf.push_u32_be(0x10000000 | payload.len().to_u32())
+    buf.push_bytes(payload)
+}
+
+// Synthetic Matroska/MJPEG; some distribution builds exclude YUV4MPEG.
+priv fn test_clip(path: str, frames: u64) -> bool needs { std.sys.Fs } {
+    let pixels = Vec.filled<u8>(320 * 180 * 4, 255)
+    for y in 0..180 {
+        for x in 0..320 {
+            let i = (y * 320 + x) * 4
+            pixels[i] = (64 + x / 2).to_u8()
+            pixels[i + 1] = (y + 20).to_u8()
+            pixels[i + 2] = (230 - x / 2).to_u8()
+        }
+    }
+    let .Ok(jpeg) = try image.jpeg_encode_420(image.Image { w: 320, h: 180, pixels }, 90) else { return false }
+    let bytes = std.bytes.Bytes.new()
+    let header = std.bytes.Bytes.new()
+    element(mut header, 0x4282, "matroska")
+    element(mut bytes, 0x1a45dfa3, header.view_of())
+    bytes.push_u32_be(0x18538067)
+    bytes.push_byte(255)
+    let info = std.bytes.Bytes.new()
+    let duration = std.bytes.Bytes.new()
+    duration.push_u64_be(std.f64.to_bits(frames.to_f64() * 1000.0 / 24.0))
+    element(mut info, 0x4489, duration.view_of())
+    element(mut info, 0x4d80, "Bloodio")
+    element(mut info, 0x5741, "Bloodio")
+    element(mut bytes, 0x1549a966, info.view_of())
+    let tracks = std.bytes.Bytes.new()
+    let video = std.bytes.Bytes.new()
+    let entry = std.bytes.Bytes.new()
+    element(mut entry, 0xd7, [1u8])
+    element(mut entry, 0x73c5, [1u8])
+    element(mut entry, 0x83, [1u8])
+    element(mut entry, 0x86, "V_MJPEG")
+    element(mut video, 0xb0, [1u8, 64])
+    element(mut video, 0xba, [180u8])
+    element(mut entry, 0xe0, video.view_of())
+    element(mut tracks, 0xae, entry.view_of())
+    element(mut bytes, 0x1654ae6b, tracks.view_of())
+    let block = std.bytes.Bytes.new()
+    block.push_u32_be(0x81000080)
+    block.push_bytes(jpeg.view_of())
+    for i in 0..frames {
+        let cluster = std.bytes.Bytes.new()
+        let time = std.bytes.Bytes.new()
+        time.push_u32_be((i * 1000 / 24).to_u32())
+        element(mut cluster, 0xe7, time.view_of())
+        element(mut cluster, 0xa3, block.view_of())
+        element(mut bytes, 0x1f43b675, cluster.view_of())
+    }
+    (try private_write(path, bytes.view_of())).is_ok()
+}
+
+priv fn player_check() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Media, std.Unsafe } {
+    let .Some(dir) = scratch() else { return 11 }
+    defer { let _ = try std.sys.Fs.remove_tree(dir) }
+    let path = std.path.join_in(std.path.host_flavor(), dir, "test clip.mkv")
+    if !test_clip(path, 48) { return 12 }
+    let .Some(m) = open_mpv(PlayerPrefs { hardware: false, volume: 0 }, true) else { return 13 }
+    let s = App { player: PlayerUi { active: true, local: true, mpv: move m, last_progress: std.sys.Clock.now() } }
+    defer { if s.player.active { player_stop(mut s) } }
+    let sub = std.path.join_in(std.path.host_flavor(), dir, "probe.srt")
+    if (try private_write(sub, "1\n00:00:00,000 --> 00:00:01,800\nTest\n")).is_err() { return 14 }
+    enqueue(mut s, Command { name: "loadfile", first: path, second: "replace", id: 1 })
+    let step = 0u8
+    let start = std.sys.Clock.now()
+    while s.player.active && std.sys.Clock.now() - start < 10000000000 {
+        player_step(mut s)
+        if !s.player.active { break }
+        if s.player.ready && render_frame(mut s.player.mpv, 320, 180) && step == 0 && s.player.duration > 1.9 && s.player.mpv.frames > 1 {
+            let m = s.player.mpv
+            let center = m.offset + 4 * (90 * 320 + 160)
+            if m.pixels.view_of()[center] < 60 || m.pixels.view_of()[center + 3] != 255 { return 15 }
+            player_msg(mut s, .Toggle)
+            step = 1
+        } else if step == 1 && s.player.paused && s.player.cmds.is_empty() {
+            player_add_subtitle(mut s, sub)
+            enqueue(mut s, Command { name: "seek", first: "1.1", second: "absolute+exact" })
+            step = 2
+        } else if step == 2 && s.player.position >= 1.0 && !s.player.subs.is_empty() && s.player.sid != 0 {
+            player_msg(mut s, .Toggle)
+            step = 3
+        }
+        std.time.sleep(std.time.Duration { ns: 8000000 })
+    }
+    if step != 3 || s.player.active || !s.notice.starts_with("Finished:") { return 20 + step }
+    0
+}
+
+test "native video renders inside libmpv, pauses, seeks, loads captions and ends" {
+    provide { std.sys.Host, Media, std.Unsafe } {
+        let result = player_check()
+        if result != 0 { std.sys.Stdio.eprintln("Player check stage: $result") }
+        assert result == 0
+    }
+}

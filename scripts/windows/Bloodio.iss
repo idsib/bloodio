@@ -1,7 +1,7 @@
 [Setup]
 AppId=io.github.idsib.bloodio
 AppName=Bloodio
-AppVersion=0.3.0
+AppVersion=0.4.0
 AppPublisher=Bloodio contributors
 AppPublisherURL=https://github.com/idsib/bloodio
 ArchitecturesAllowed=x64compatible

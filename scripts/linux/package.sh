@@ -30,12 +30,12 @@ Categories=AudioVideo;Video;Player;
 EOF
 cat > "$base/DEBIAN/control" <<EOF
 Package: bloodio
-Version: 0.3.0
+Version: 0.4.0
 Architecture: $deb
 Maintainer: Bloodio contributors <idsib@users.noreply.github.com>
 Section: video
 Priority: optional
-Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0, libxcb1, libxcb-randr0, libxkbcommon0, libfontconfig1, libfreetype6, libharfbuzz0b, libvulkan1, curl, mpv, xdg-utils, zenity | kdialog, libsecret-tools
+Depends: libc6 (>= 2.39), libgcc-s1, libwayland-client0, libxcb1, libxcb-randr0, libxkbcommon0, libfontconfig1, libfreetype6, libharfbuzz0b, libvulkan1, curl, libmpv2 (>= 0.37), xdg-utils, zenity | kdialog, libsecret-tools
 Recommends: mesa-vulkan-drivers, gnome-keyring
 Description: Native Bloodio desktop media client
 EOF

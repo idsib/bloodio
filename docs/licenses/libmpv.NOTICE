@@ -1,0 +1,21 @@
+Bloodio uses libmpv, the playback library from the mpv project.
+Copyright belongs to the mpv, MPlayer and other upstream contributors.
+The bundled libmpv builds use the GNU Lesser General Public License,
+version 2.1 or later. See libmpv.LICENSE and the upstream copyright notes.
+Individual dependencies retain their own licenses.
+
+mpv 0.42.0 source and copyright notes:
+https://github.com/mpv-player/mpv/tree/v0.42.0
+https://github.com/mpv-player/mpv/blob/v0.42.0/Copyright
+
+macOS: Bloodio builds libmpv.dylib from mpv with -Dgpl=false and links
+the codec and support archives listed in the pinned MPVKit manifest.
+The build commands, archive selection and checksums are available here:
+https://github.com/idsib/bloodio/blob/v0.4.0/scripts/runtime.py
+https://github.com/mpvkit/MPVKit/blob/a92e5605ec66108cb9d11ec8e5d9165feba0b255/Package.swift
+
+Windows: libmpv-2.dll and LICENSE.LGPL come from the upstream x86_64
+LGPL archive at https://github.com/mpv-player/mpv/releases/tag/v0.42.0
+
+Linux: the distribution supplies libmpv2 and its dependencies. Refer to
+your distribution's packages for their corresponding source and notices.
