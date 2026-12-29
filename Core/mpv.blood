@@ -76,11 +76,11 @@ priv fn scratch() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random
     .Some(move dir)
 }
 
-priv fn media_options(p: PlayerPrefs, silent: bool) -> Vec<str> {
+priv fn media_options(p: PlayerPrefs, silent: bool, path: str = "") -> Vec<str> {
     let opts: Vec<str> = [
         "config=no", "terminal=no", "idle=yes", "vo=libmpv", "force-window=no", "osc=no",
         "load-scripts=no", "ytdl=no", "input-default-bindings=no", "input-vo-keyboard=no",
-        "tls-verify=yes", "access-references=no", "load-unsafe-playlists=no", "autoload-files=no",
+        "tls-verify=yes", "load-unsafe-playlists=no", "autoload-files=no",
         "sub-auto=no", "audio-file-auto=no", "resume-playback=no", "save-position-on-quit=no",
         "sid=no", "sub-font-size=${p.sub_size}", "sub-ass-override=force", "volume=${p.volume}",
         "cache-secs=${p.buffer}", "demuxer-readahead-secs=${p.buffer}", "network-timeout=12",
@@ -88,15 +88,22 @@ priv fn media_options(p: PlayerPrefs, silent: bool) -> Vec<str> {
         if p.hardware { "hwdec=auto-copy" } else { "hwdec=no" },
         if p.surround { "audio-channels=auto" } else { "audio-channels=stereo" },
     ]
+    // HLS needs nested requests. Restrict them to the HTTPS transport and media demuxers.
+    if address(path) is .Some(url) && std.text.ascii_lower_str(url.path).ends_with(".m3u8") {
+        opts.push("demuxer=lavf")
+        opts.push("stream-lavf-o=protocol_whitelist=[https,tls,tcp]")
+        opts.push("demuxer-lavf-o=format_whitelist=[hls,mpegts,mov,aac,mp3,srt,webvtt],protocol_whitelist=[https,tls,tcp,crypto]")
+        opts.push("access-references=yes")
+    } else { opts.push("access-references=no") }
     if p.bitrate > 0 && p.bitrate <= 1000 { opts.push("hls-bitrate=${p.bitrate * 1000000}") }
     if mpv_options(p.config) is .Some(custom) { for opt in custom { opts.push(opt[2..opt.len()].clone()) } }
     if silent { opts.push("ao=null") }
     move opts
 }
 
-priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool) -> bool needs { Media } {
+priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool, path: str) -> bool needs { Media } {
     provide { std.mem.Arena } {
-        for opt in media_options(p, silent) {
+        for opt in media_options(p, silent, path) {
             let .Ok(pair) = try std.text.split_once(opt, "=") else { return false }
             let .Ok(name) = try std.ffi.CStr.from_str(pair.before) else { return false }
             let .Ok(value) = try std.ffi.CStr.from_str(pair.after) else { return false }
@@ -117,12 +124,12 @@ priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool) -> bool needs { Me
         Media.observe(ctx, 13, c"dwidth", 4) >= 0 && Media.observe(ctx, 14, c"dheight", 4) >= 0
 }
 
-priv fn open_mpv(p: PlayerPrefs, silent: bool) -> Option<Mpv> needs { std.sys.Fs, std.sys.Env, std.sys.Random, Media } {
+priv fn open_mpv(p: PlayerPrefs, silent: bool, path: str = "") -> Option<Mpv> needs { std.sys.Fs, std.sys.Env, std.sys.Random, Media } {
     let ctx = Media.create()
     if ctx == 0 { return .None }
     let render = 0u64
     let params: [u64; 4] = [1, c"sw".as_ptr(), 0, 0]
-    if !configure_mpv(ctx, p, silent) || Media.renderer(mut render, ctx, params) < 0 {
+    if !configure_mpv(ctx, p, silent, path) || Media.renderer(mut render, ctx, params) < 0 {
         Media.destroy(ctx)
         return .None
     }
@@ -228,6 +235,22 @@ priv fn read_list(mut p: PlayerUi, node: Node, chapters: bool) needs { std.Unsaf
             item.external = external
             if kind == "audio" { p.audio.push(move item) } else { p.subs.push(move item) }
         }
+    }
+}
+
+test "only direct HTTPS HLS paths enable restricted segment loading" {
+    let path = "https://media.example/live/INDEX.M3U8?quality=hd"
+    let opts = media_options(PlayerPrefs {}, true, path)
+    assert opts.contains("access-references=yes") && !opts.contains("access-references=no")
+    assert opts.contains("tls-verify=yes") && opts.contains("demuxer=lavf") && opts.contains("load-unsafe-playlists=no")
+    assert opts.contains("stream-lavf-o=protocol_whitelist=[https,tls,tcp]")
+    assert opts.contains("demuxer-lavf-o=format_whitelist=[hls,mpegts,mov,aac,mp3,srt,webvtt],protocol_whitelist=[https,tls,tcp,crypto]")
+    for other in ["/media/live.m3u8", "http://127.0.0.1/list.m3u8", "https://media.example/clip.mp4?file=a.m3u8", "https://media.example/list.m3u"] {
+        assert media_options(PlayerPrefs {}, false, other).contains("access-references=no")
+    }
+    provide { std.sys.Host, Media } {
+        let .Some(m) = open_mpv(PlayerPrefs {}, true, path) else { assert false; return }
+        close_mpv(move m)
     }
 }
 

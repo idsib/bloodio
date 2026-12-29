@@ -529,7 +529,7 @@ priv fn player_start(mut s: App, move req: PlayRequest)
         s.redraw = true
         return
     }
-    let .Some(mpv) = open_mpv(s.p.player, false) else {
+    let .Some(mpv) = open_mpv(s.p.player, false, path) else {
         s.notice = tr(s.p.es, "Could not start the player.", "No se pudo iniciar el reproductor.")
         s.redraw = true
         return

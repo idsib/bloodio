@@ -17,7 +17,10 @@ library and history are readable by that user. See [data locations](docs/usage.m
 
 Playback uses embedded libmpv with TLS verification enabled and a fixed
 option set; media requests and redirects for the chosen source are handled
-by libmpv. The macOS and Windows packages bundle libmpv; Linux uses the
+by libmpv. Only validated HTTPS `.m3u8` paths enable nested HLS requests.
+Their playlists can contact other HTTPS hosts. Local files, ordinary
+streams and peer sources keep reference loading disabled.
+The macOS and Windows packages bundle libmpv; Linux uses the
 distribution `libmpv2`. Keep the operating system and package sources up to
 date. Use a trusted streaming server: applying its settings changes the
 remote service, and a peer source's info hash and file index are sent to it

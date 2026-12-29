@@ -40,6 +40,8 @@
 
 ### Fixed
 
+- Restored HTTPS segment loading for direct `.m3u8` playlists while
+  keeping local file references and unencrypted HTTP segments blocked.
 - Restored Stremio addon resource paths and stream parsing for compatible
   Torrentio-shaped responses.
 - Kept loading and error states isolated by generation so stale subtitle,

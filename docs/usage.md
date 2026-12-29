@@ -60,8 +60,9 @@ remains available.
   Bloodio does not ship a torrent engine or streaming server.
 
 Catalog and subtitle providers do not guarantee a playable source.
-Bloodio accepts direct HTTPS media, including HLS, and opens external links
-after confirmation. It skips sources that require proxy headers, archives,
+Bloodio accepts direct HTTPS media, including HLS links whose path ends
+in `.m3u8` and whose segments use HTTPS. It opens external links after
+confirmation. It skips sources that require proxy headers, archives,
 DRM or unsupported transports. For your own media, **Open file** and
 **Open URL** work without an account or addon.
 
