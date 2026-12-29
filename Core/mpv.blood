@@ -133,7 +133,7 @@ priv fn open_mpv(p: PlayerPrefs, silent: bool) -> Option<Mpv> needs { std.sys.Fs
 priv fn close_mpv(move m: Mpv) needs { std.sys.Fs, Media } {
     if m.render != 0 { Media.free(m.render) }
     if m.ctx != 0 { Media.destroy(m.ctx) }
-    if !m.dir.is_empty() { let _ = try std.sys.Fs.remove_tree(m.dir) }
+    if !m.dir.is_empty() { std.sys.Fs.remove_tree(m.dir) ?? () }
 }
 
 // The first 32 bytes hold int[2] size, size_t stride and a zero (nonblocking render).

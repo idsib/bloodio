@@ -91,6 +91,7 @@ jobs:
         with:
           name: measurements-${{ inputs.target }}
           path: .build/player-*.jsonl
+          include-hidden-files: true
           if-no-files-found: error
       - name: Check pinned dependencies and hash both packages
         run: |

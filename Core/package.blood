@@ -22,7 +22,7 @@ Package {
         ]
         macos: Link { frameworks: ["Security", "CoreFoundation"], libs: ["mpv", "objc"], lib_dirs: [".build/lib"], ld_flags: ["-Wl,-rpath,@loader_path/lib"] }
         linux: Link { libs: ["mpv"] }
-        windows: Link { libs: ["advapi32", "kernel32", "user32", "mpv"], lib_dirs: [".build/lib"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+        windows: Link { libs: ["advapi32", "kernel32", "user32", "mpv"], lib_dirs: [".build/lib"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS", "-Wl,/DELAYLOAD:libmpv-2.dll"] }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
