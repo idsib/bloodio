@@ -28,24 +28,6 @@ priv fn track(id: u64, language: str, title: str, forced: bool = false) -> Track
     }
 }
 
-priv fn media_tracks(data: std.json.Cursor) -> (Vec<Track>, Vec<Track>) fails { std.json.Bad } {
-    let rows = data
-    let audio: Vec<Track> = []
-    let subtitles: Vec<Track> = []
-    for _ in 0..512 {
-        let .Some(row) = rows.next_elem()? else { break }
-        let kind = row.str_or("type", "")?
-        if kind != "audio" && kind != "sub" { continue }
-        let id = row.u64_or("id", 0)?
-        if id == 0 || id > 2147483647 { continue }
-        let item = track(id, row.str_or("lang", "") ?? "", row.str_or("title", "") ?? "", row.bool_or("forced", false) ?? false)
-        item.selected = row.bool_or("selected", false) ?? false
-        item.external = row.bool_or("external", false) ?? false
-        if kind == "audio" { audio.push(move item) } else { subtitles.push(move item) }
-    }
-    (move audio, move subtitles)
-}
-
 priv fn track_index(tracks: Vec<Track>, id: u64) -> Option<u64> {
     if id == 0 { return .None }
     for i in 0..tracks.len() { if tracks[i].id == id { return .Some(i) } }

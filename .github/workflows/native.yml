@@ -56,20 +56,6 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = "${TARGET#macOS-}"
-          # Homebrew no longer provides Intel bottles. Use mpv's macOS 15 test bundles.
-          if [[ $TARGET == macOS-arm64 ]]; then
-            cpu=arm
-            sha=be1b8d2445e6880860869c080b8710dee189721f1fa4689840db6a2c10d7be69
-          else
-            cpu=intel
-            sha=2d2f34350ff844b6014c35f21ca142937275e19c0c673150a8564fcd2f3bfa14
-          fi
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o .build/mpv.zip \
-            "https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-macos-15-$cpu.zip"
-          echo "$sha  .build/mpv.zip" | shasum -a 256 -c -
-          unzip -p .build/mpv.zip mpv.tar.gz | tar -xzf - -C .build
-          lipo .build/mpv.app/Contents/MacOS/mpv -verify_arch "$(uname -m)"
-          export PATH="$PWD/.build/mpv.app/Contents/MacOS:$PATH"
           bash scripts/package.sh --player-check --live
       - name: Build and launch Linux packages with Vulkan on X11
         if: runner.os == 'Linux'
@@ -77,7 +63,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-19 lld-19 patchelf libwayland-dev \
             libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev \
-            libfontconfig-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core xvfb xauth mpv \
+            libfontconfig-dev mesa-vulkan-drivers libvulkan1 fonts-dejavu-core xvfb xauth libmpv-dev \
             dbus-daemon gnome-keyring libsecret-tools
           sudo install -Dm644 .build/toolchain/wgpu/include/webgpu/*.h -t /usr/local/include/bloodio-v29/webgpu
           export XDG_RUNTIME_DIR=$(mktemp -d)
@@ -91,12 +77,21 @@ jobs:
         env:
           BLOOD_UI_FORCE_WARP: "1"
         run: |
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o .build/mpv.7z \
-            https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z
-          echo 'f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a  .build/mpv.7z' | sha256sum -c -
-          7z x .build/mpv.7z -o.build/mpv -y
-          export PATH="$PWD/.build/mpv:$PATH"
           bash scripts/package.sh --player-check --vault-check
+      - name: Measure 1080p playback with automatic and software decoding
+        env:
+          BLOOD_UI_FORCE_WARP: ${{ runner.os == 'Windows' && '1' || '0' }}
+        run: |
+          python=python3
+          if [[ $RUNNER_OS == Windows ]]; then python=python; fi
+          "$python" -m pip install --disable-pip-version-check --only-binary=:all: --no-deps --require-hashes \
+            --target .build/benchmark -r scripts/benchmark-requirements.txt
+          "$python" scripts/benchmark.py > .build/player-"$TARGET".jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measurements-${{ inputs.target }}
+          path: .build/player-*.jsonl
+          if-no-files-found: error
       - name: Check pinned dependencies and hash both packages
         run: |
           git diff --exit-code -- Artwork/package.lock Core/package.lock

@@ -58,6 +58,8 @@ priv struct Inspector {
     season_page: u64 = 0,
     episode_page: u64 = 0,
     source_page: u64 = 0,
+    filters: StreamFilter = StreamFilter {},
+    consent: Option<u64> = .None,
     video: str = "",
 }
 
@@ -262,7 +264,7 @@ priv fn refresh_cards(mut s: App) {
 priv fn leave_title(mut s: App) {
     s.detail = Inspector { generation: s.detail.generation + 1 }
     s.confirm = ""
-    s.queue.retain { w => w.job != .Metadata && w.job != .Streams && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
+    s.queue.retain { w => w.job != .Metadata && w.job != .Streams && w.job != .Upcoming && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
     s.menu = ""
     s.refresh_art = true
 }
@@ -324,6 +326,8 @@ priv fn select_video(mut s: App, search: bool) {
     s.queue.retain { w => w.job != .Streams }
     s.detail.sources.clear()
     s.detail.source_page = 0
+    s.detail.consent = .None
+    s.detail.filters = StreamFilter {}
     s.detail.failures = 0
     s.detail.loading = 0
     s.detail.searched = search
@@ -346,7 +350,7 @@ priv fn select_video(mut s: App, search: bool) {
     for addon in s.addons {
         if s.detail.loading >= 24 { break }
         if endpoint(addon.url, addon.data, q) is .Some(url) {
-            s.queue.push(Work { job: .Streams, generation: s.detail.generation, key: addon.info.name.clone(), request: Request { url: move url } })
+            s.queue.push(Work { job: .Streams, generation: s.detail.generation, key: addon.key.clone(), request: Request { url: move url } })
             s.detail.loading += 1
         }
     }
@@ -361,6 +365,7 @@ priv fn receive(mut s: App, move response: Response) needs { std.sys.Random, std
         .Subtitles => player_subtitle_list(mut s, work, move payload)
         .SubtitleFile => player_subtitle_file(mut s, work, move payload)
         .FileHash => player_hash_result(mut s, work, move payload)
+        .Upcoming => upcoming_result(mut s, work, move payload)
         .Install => {
             s.installing.retain { link => link != work.request.url }
             if move payload is .Addon { info, data } { installed(mut s, work, move info, move data) }
@@ -393,11 +398,11 @@ priv fn receive(mut s: App, move response: Response) needs { std.sys.Random, std
             if work.generation != s.detail.generation || s.detail.loading == 0 { return }
             s.detail.loading -= 1
             if move payload is .Streams(items) {
-                for item in move items {
-                    if s.detail.sources.len() >= 500 { break }
-                    if !playable(item) { continue }
-                    if item.name.is_none() { item.name = .Some(work.key.clone()) }
-                    s.detail.sources.push(move item)
+                for addon in s.addons {
+                    if addon.key == work.key {
+                        add_sources(mut s.detail.sources, move items, addon)
+                        break
+                    }
                 }
             } else { s.detail.failures += 1 }
         }

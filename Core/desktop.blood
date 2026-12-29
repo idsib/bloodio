@@ -22,6 +22,11 @@ priv struct App {
     trakt: Trakt = Trakt {},
     device: str = "en",
     compact_window: bool = false,
+    host: u64 = 0,
+    title_ox: f32 = 0.0,
+    title_oy: f32 = 0.0,
+    title_drag: bool = false,
+    viewport: ui.WindowInfo = ui.WindowInfo { w: 1180.0, h: 760.0 },
     dirty: bool = false,
     readonly: bool = false,
     now: i64 = 0,
@@ -47,12 +52,15 @@ priv struct App {
     browser: str = "",
     pending: Option<PlayRequest> = .None,
     player: PlayerUi = PlayerUi {},
+    full: bool = false,
     url_text: str = "",
     url_open: bool = false,
 }
 
 priv enum Msg {
     Ready
+    Resize(ui.WindowInfo)
+    TitleDrag { kind: ui.DragKind, dx: f32, dy: f32 }
     Tick
     Nav { index: u64 }
     Set { change: Setting }
@@ -91,6 +99,9 @@ priv enum Msg {
     Seasons { page: u64 }
     Episodes { page: u64 }
     Sources { page: u64 }
+    Filter { index: u64, value: str }
+    Consent
+    CancelSource
     Sort { order: str }
     Player { change: PlayerMsg }
     PlayerTick
@@ -101,17 +112,17 @@ priv enum Msg {
 }
 
 priv fn load_art(mut sh: ui.Window, folder: str) -> Option<Art> needs { ui.WindowHost, std.sys.Fs } {
-    let size = (384u64 * 384 + 10 * 66 * 66 + AVATAR_COUNT * 192 * 192) * 4
+    let size = (384u64 * 384 + 22 * 66 * 66 + AVATAR_COUNT * 192 * 192) * 4
     let .Ok(data) = try std.sys.Fs.read_regular_bounded(std.path.join_in(std.path.host_flavor(), folder, "bloodio.rgba"), size) else { return .None }
     if data.len() != size { return .None }
     let art = Art {}
     let at = 0u64
-    for i in 0..(11 + AVATAR_COUNT) {
-        let side = if i == 0 { 384u64 } else if i <= 10 { 66u64 } else { 192u64 }
+    for i in 0..(23 + AVATAR_COUNT) {
+        let side = if i == 0 { 384u64 } else if i <= 22 { 66u64 } else { 192u64 }
         let end = at + side * side * 4
         let id = sh.upload_image(data.view_of()[at..end], side, side)
         if id.is_none() { return .None }
-        if i == 0 { art.mark = id } else if i <= 10 { art.icons.push(id) } else { art.avatars.push(id) }
+        if i == 0 { art.mark = id } else if i <= 22 { art.icons.push(id) } else { art.avatars.push(id) }
         at = end
     }
     .Some(move art)
@@ -120,11 +131,13 @@ priv fn load_art(mut sh: ui.Window, folder: str) -> Option<Art> needs { ui.Windo
 priv fn shell(s: App, mut sh: ui.app.Shell<u64, Msg>) {
     sh.window_with(0, "Bloodio", ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.app.Size.new(1180.0, 760.0), min: .Some(ui.app.Size.new(880.0, 580.0)),
+            toolbar: .Unified { sidebar_w: rail_width(if s.viewport.w > 0.0 { s.viewport.w } else { 1180.0 }, s.section) },
             visible: !s.compact_window, close: if s.p.quit_on_close { .Close } else { .Ask } },
         theme: if s.p.dark { .Dark } else { .Light },
         capacity: 768,
     })
     if !s.p.quit_on_close { sh.on_close(.Close) }
+    sh.on_change() { info => .Resize(info) }
     if s.compact_window {
         sh.window_with(1, "Bloodio", ui.app.WindowSpec {
             kind: .Standard { initial_size: ui.app.Size.new(350.0, 140.0), min: .Some(ui.app.Size.new(320.0, 130.0)), close: .Ask },
@@ -135,7 +148,7 @@ priv fn shell(s: App, mut sh: ui.app.Shell<u64, Msg>) {
     if s.splash { sh.every("start", std.time.millis(480), .Ready) }
     if s.running > 0 { sh.every("network", std.time.millis(48), .Tick) }
     if s.trakt.code.is_some() { sh.every("trakt", std.time.millis(1000), .Tick) }
-    if s.player.active { sh.every("player", std.time.millis(33), .PlayerTick) }
+    if s.player.active { sh.every("player", std.time.millis(if s.player.paused { 80 } else { 12 }), .PlayerTick) }
 }
 
 priv fn draw(window: u64, s: App, mut v: ui.View<Msg>) {
@@ -154,8 +167,8 @@ priv fn draw(window: u64, s: App, mut v: ui.View<Msg>) {
         }
         return
     }
+    let top = title_inset()
     v.row("desktop", ui.Box { h: .Fill, style }) { mut v =>
-        nav(s, mut v, t)
         let es = s.p.es
         v.key(.Escape, ui.Mods {}, .Back)
         v.key(.Char(','), ui.Mods { cmd: true }, .Nav(4))
@@ -167,34 +180,49 @@ priv fn draw(window: u64, s: App, mut v: ui.View<Msg>) {
             v.key(.Left, ui.Mods {}, .Player(.SeekRel(-step)))
             v.key(.Right, ui.Mods {}, .Player(.SeekRel(step)))
             v.key(.Char('f'), ui.Mods {}, .Player(.Fullscreen))
-            player_view(s, mut v, t)
+            v.key(.Char('m'), ui.Mods {}, .Player(.Mute))
+            v.key(.Char('c'), ui.Mods {}, .Player(.Panel(1)))
+            if s.player.upcoming.is_some() { v.key(.Char('n'), ui.Mods {}, .Player(.Next)) }
+            if skip_point(s.player).is_some() { v.key(.Char('s'), ui.Mods {}, .Player(.Skip)) }
+            v.key(.Up, ui.Mods {}, .Player(.Volume(5)))
+            v.key(.Down, ui.Mods {}, .Player(.Volume(-5)))
+            if top > 0.0 && !s.player.fullscreen {
+                v.col("main", ui.Box.fill()) { mut v =>
+                    title_strip(mut v, "title", top)
+                    player_view(s, mut v, theme(true))
+                }
+            } else { player_view(s, mut v, theme(true)) }
             return
         }
+        nav(s, mut v, t, top)
         v.key(.Char('o'), ui.Mods { cmd: true }, .PickFile(false))
         v.key(.Char('l'), ui.Mods { cmd: true }, .OpenUrl)
-        if s.url_open {
-            url_prompt(s, mut v, t)
-            return
-        }
-        if s.detail.details is .Some(info) {
-            title_page(s, mut v, t, info)
-            return
-        }
-        if s.section >= 4 { settings_view(s, mut v, t); return }
-        v.scroll("content${s.section}-${s.grid_page}", ui.Box.fill()) { mut v =>
-            v.col("body", ui.Box { gap: 18.0, pad: ui.Insets.all(32.0) }) { mut v =>
-                heading(mut v, "title", section_name(es, s.section), t, t.font_xl)
-                if s.readonly {
-                    paragraph(mut v, "warning", tr(es, "Preferences could not be read. Changes will be temporary.", "No se pudieron leer los ajustes. Los cambios serán temporales."), t.muted, t.font_sm)
-                }
-                if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
-                if s.section <= 2 {
-                    v.row("open", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                        action(mut v, "local", tr(es, "Open file…", "Abrir archivo…"), t, false, .PickFile(false))
-                        action(mut v, "url", tr(es, "Open URL…", "Abrir URL…"), t, false, .OpenUrl)
+        v.col("main", ui.Box.fill()) { mut v =>
+            if top > 0.0 { title_strip(mut v, "title", top) }
+            if s.url_open {
+                url_prompt(s, mut v, t)
+                return
+            }
+            if s.detail.details is .Some(info) {
+                title_page(s, mut v, t, info)
+                return
+            }
+            if s.section >= 4 { settings_view(s, mut v, t); return }
+            v.scroll("content${s.section}-${s.grid_page}", ui.Box.fill()) { mut v =>
+                v.col("body", ui.Box { gap: 18.0, pad: ui.Insets.all(32.0) }) { mut v =>
+                    heading(mut v, "title", section_name(es, s.section), t, t.font_xl)
+                    if s.readonly {
+                        paragraph(mut v, "warning", tr(es, "Preferences could not be read. Changes will be temporary.", "No se pudieron leer los ajustes. Los cambios serán temporales."), t.muted, t.font_sm)
                     }
-                    board(s, mut v, t)
-                } else { addon_page(s, mut v, t) }
+                    if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
+                    if s.section <= 2 {
+                        v.row("open", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                            action(mut v, "local", tr(es, "Open file…", "Abrir archivo…"), t, false, .PickFile(false))
+                            action(mut v, "url", tr(es, "Open URL…", "Abrir URL…"), t, false, .OpenUrl)
+                        }
+                        board(s, mut v, t)
+                    } else { addon_page(s, mut v, t) }
+                }
             }
         }
     }
@@ -221,16 +249,29 @@ priv fn navigate(mut s: App, index: u64) {
 }
 
 priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net, PipeHost } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Process, std.sys.Clock, Media, DesktopHost } {
     match move msg {
         .Ready => s.splash = false
+        .Resize(info) => s.viewport = info
+        .TitleDrag { kind, dx, dy } => match kind {
+            .Start => if window_origin(s.host) is .Some(xy) {
+                s.title_ox = xy.0
+                s.title_oy = xy.1
+                s.title_drag = true
+            }
+            .Move => if s.title_drag {
+                let (x, y) = dragged_origin(s.title_ox, s.title_oy, dx, dy)
+                let _ = window_move(s.host, x, y)
+            }
+            .End | .Cancel => s.title_drag = false
+        }
         .Tick => {}
         .Nav(i) => {
             if s.player.active { player_stop(mut s) }
             navigate(mut s, i)
         }
-        .Close => s.compact_window = true
-        .Restore => s.compact_window = false
+        .Close => { s.compact_window = true; player_visibility(mut s, true) }
+        .Restore => { s.compact_window = false; player_visibility(mut s, false) }
         .Quit => cmds.quit()
         .Check => check_updates(mut s)
         .Download => download_update(mut s)
@@ -275,12 +316,14 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Back => {
             s.notice = ""
             if s.player.active {
-                if s.player.fullscreen {
+                if s.detail.consent.is_some() { s.detail.consent = .None }
+                else if s.player.panel > 0 { player_msg(mut s, .Panel(0)) }
+                else if s.player.fullscreen {
                     if !s.p.player.escape { return }
                     s.player.fullscreen = false
-                    queue_line(mut s, mpv_property("fullscreen", "false"))
                 } else { player_stop(mut s) }
             }
+            else if s.detail.consent.is_some() { s.detail.consent = .None }
             else if s.url_open { s.url_open = false; s.url_text = "" }
             else if !s.confirm.is_empty() { s.confirm = "" }
             else if !s.menu.is_empty() { s.menu = "" }
@@ -329,6 +372,20 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
         .Seasons(i) => s.detail.season_page = i
         .Episodes(i) => { s.detail.episode_page = i; s.refresh_art = true }
         .Sources(i) => s.detail.source_page = i
+        .Consent => if s.detail.consent is .Some(i) { choose_source(mut s, i, false, true) }
+        .CancelSource => s.detail.consent = .None
+        .Filter { index, value } => {
+            match index {
+                0 => s.detail.filters.resolution = move value
+                1 => s.detail.filters.range = move value
+                2 => s.detail.filters.codec = move value
+                3 => s.detail.filters.language = move value
+                4 => s.detail.filters.provider = move value
+                _ => s.detail.filters = StreamFilter {}
+            }
+            s.detail.source_page = 0
+            s.menu = ""
+        }
         .Sort(order) => {
             s.p.profiles[s.p.selected].order = move order
             s.grid_page = 0
@@ -337,7 +394,7 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
             refresh_cards(mut s)
         }
         .Player { change } => player_msg(mut s, move change)
-        .PlayerTick => player_step(mut s)
+        .PlayerTick => {}
         .UrlInput { value } => s.url_text = move value
         .OpenUrl => {
             s.url_open = true
@@ -379,13 +436,30 @@ priv fn update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>)
 }
 
 priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<Work>, output: std.sync.Channel<Response>) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Net, Vault, DesktopHost, PipeHost } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, Vault, DesktopHost, Media, std.Unsafe } {
     // The Linux swapchain does not support PNG readback; use the same GPU renderer offscreen.
     let r = if std.os.target() is .Linux && !snapshot.is_empty() && scene != "window" {
         ui.app.Runner.open_headless<u64, Msg>()
     } else { ui.app.Runner.open<u64, Msg>() }
     defer r.close()
+    if !(std.os.target() is .MacOs) {
+        let fonts = ui.app.FontSet.new()
+        for face in 0..4 {
+            let weight = if face == 0 { "Regular" } else if face == 1 { "Medium" } else if face == 2 { "SemiBold" } else { "Bold" }
+            fonts.add(ui.FACE_USER + face.to_u8(), std.path.join_in(std.path.host_flavor(), folder, "Inter-$weight.ttf"), face.to_u8())
+        }
+        r.set_fonts(move fonts)
+    }
     let s = App { now: std.sys.Clock.wall().ns / 1000000000, device: device_language() }
+    defer { if s.player.active { player_stop(mut s) } }
+    let bench = scene == "benchmark" || scene == "software"
+    let probe = !snapshot.is_empty() && (scene == "video" || bench)
+    let fixture = if bench { std.sys.Env.var("BLOODIO_BENCH_CLIP") ?? "" } else { "" }
+    let temp = if probe && fixture.is_empty() { scratch() ?? "" } else { "" }
+    defer { if !temp.is_empty() { let _ = try std.sys.Fs.remove_tree(temp) } }
+    let first = 0u64
+    let samples: Vec<u64> = []
+    let uploads: Vec<u64> = []
     let dir = if snapshot.is_empty() { directory() ?? "" } else { "" }
     s.updater.name = distribution()
     if !dir.is_empty() { s.updater.folder = std.path.join_in(std.path.host_flavor(), dir, "Updates") }
@@ -408,6 +482,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
     s.server.input = s.p.server.clone()
     r.wake_now()
     if !r.next(mut s, shell, draw, update) || r.open_error_count() != 0 { return 2 }
+    s.host = r.window_handle(0)
     let loaded = false
     let _ = r.with_window(0) { mut sh =>
         if load_art(mut sh, folder) is .Some(art) {
@@ -420,6 +495,17 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
     if snapshot.is_empty() { refresh_cards(mut s); restore_addons(mut s) }
     else {
         match scene {
+            "video" | "benchmark" | "software" => {
+                let path = fixture.clone()
+                if path.is_empty() {
+                    if temp.is_empty() { return 11 }
+                    path = std.path.join_in(std.path.host_flavor(), temp, "Bloodio.mkv")
+                    if !test_clip(path, if bench { 720 } else { 168 }) { return 12 }
+                } else if !std.path.is_abs_in(std.path.host_flavor(), path) { return 12 }
+                s.p.player.hardware = scene != "software"
+                s.splash = false
+                s.pending = .Some(local_request(move path))
+            }
             "home" | "splash" | "window" => {}
             "addons" => navigate(mut s, 3)
             "library" => navigate(mut s, 2)
@@ -430,11 +516,11 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
             "streaming" => { navigate(mut s, 4); s.settings.page = 6 }
             "trakt" => { navigate(mut s, 4); s.settings.page = 4 }
             "profiles" => navigate(mut s, 5)
-            "playing" | "tracks" => {
+            "playing" | "tracks" | "sources" | "next" => {
                 navigate(mut s, 0)
                 s.player = PlayerUi {
                     active: true, ready: true, label: "Big Buck Bunny", volume: 80.0,
-                    position: 143.0, duration: 596.0, aid: 1, sid: 2, last_ping: std.sys.Clock.now(),
+                    position: 143.0, duration: 596.0, aid: 1, sid: 2, seekable: true, buffered: 35.0, last_progress: std.sys.Clock.now(),
                     audio: [Track { id: 1, language: "en", title: "English", selected: true },
                         Track { id: 2, language: "es", title: "Español" }],
                     subs: [Track { id: 1, language: "en", title: "English" },
@@ -445,7 +531,18 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
                     ],
                     sub_discovered: true,
                 }
-                if scene == "tracks" {
+                if scene == "sources" {
+                    s.player.panel = 2
+                    s.player.source = .Some(0)
+                    s.menu = "filters"
+                    s.detail.sources = sources_from_reply(r#"{"streams":[{"name":"Sample 4K HDR10+","description":"HEVC · English / Español","url":"https://sample.example/one"},{"name":"Sample 1080p","description":"AV1 · English","url":"https://sample.example/two"}]}"#) ?? []
+                    for item in mut s.detail.sources { item.provider = "Sample" }
+                } else if scene == "next" {
+                    s.player.position = 585.0
+                    s.player.auto = true
+                    s.player.upcoming = .Some(Upcoming { season: 0, episode: 1 })
+                } else if scene == "tracks" {
+                    s.player.panel = 1
                     for i in 3..501 {
                         s.player.providers.push(Track { id: i + 100, language: "en", title: "Captions $i", provider: "OpenSubtitles" })
                     }
@@ -461,7 +558,9 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
         }
     }
     let start = std.sys.Clock.now()
+    let bound = ui.ImageId.none()
     while r.next(mut s, shell, draw, update) {
+        s.host = r.window_handle(0)
         s.now = std.sys.Clock.wall().ns / 1000000000
         if s.settings.deleting.take() is .Some(i) { delete_profile(mut s, i) }
         trakt_tick(mut s)
@@ -492,9 +591,48 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
             open_title(mut s, Card { kind: scene.clone(), id, name: if scene == "movie" { "Big Buck Bunny" } else { "Breaking Bad" } })
         }
         pump(mut s, input, output)
-        if s.pending is .Some(request) {
-            let req = s.pending.take() ?? PlayRequest { source: Source {} }
-            player_start(mut s, move req)
+        if s.pending.take() is .Some(req) { player_start(mut s, move req) }
+        if s.player.active {
+            player_visibility(mut s, s.compact_window || minimized(r.window_handle(0)))
+            player_step(mut s)
+            if s.pending.take() is .Some(req) { player_start(mut s, move req) }
+        }
+        if s.player.active || !bound.is_none() || s.full {
+            let _ = r.with_window(0) { mut sh =>
+                if s.full != s.player.fullscreen && ui.WindowHost.toggle_fullscreen(sh.host_handle()) != 0 {
+                    s.full = s.player.fullscreen
+                }
+                if ui.ExternalSlot.new(1) is .Some(slot) {
+                    if !bound.is_none() && s.player.image.is_none() {
+                        if bound.is_external() { sh.clear_external(slot) } else { sh.release_image(bound) }
+                        bound = ui.ImageId.none()
+                    }
+                    if s.player.ready && s.player.mpv.ctx != 0 && !(s.player.minimized && s.player.paused) {
+                        let w = (s.viewport.w * s.viewport.scale).to_u64()
+                        let h = (s.viewport.h * s.viewport.scale).to_u64()
+                        let before = if probe { std.sys.Clock.now() } else { 0u64 }
+                        if render_frame(mut s.player.mpv, w, h) {
+                            let m = s.player.mpv
+                            let pixels = m.pixels.view_of()[m.offset..m.offset + m.width * m.height * 4]
+                            let id = if sh.has_cap(ui.CAP_EXTERNAL_TEX) {
+                                if sh.upload_external(slot, pixels, m.width, m.height, .Rgba8) { ui.ImageId.external(slot) }
+                                else { ui.ImageId.none() }
+                            } else { sh.replace_image(bound, pixels, m.width, m.height) }
+                            if !id.is_none() {
+                                bound = id
+                                s.player.image = id
+                                s.redraw = true
+                                if probe {
+                                    let now = std.sys.Clock.now()
+                                    if first == 0 { first = now }
+                                    samples.push(now - before)
+                                    uploads.push(now - start)
+                                }
+                            } else { s.player.error = tr(s.p.es, "Video output unavailable.", "Salida de vídeo no disponible.") }
+                        }
+                    }
+                }
+            }
         }
         if !s.art.ready.is_empty() {
             let _ = r.with_window(0) { mut sh => upload(mut sh, mut s.art) }
@@ -508,6 +646,23 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
         }
         if s.redraw { s.redraw = false; r.invalidate(0) }
         if !snapshot.is_empty() && std.sys.Clock.now() - start > 100000000000 { return 6 }
+        if probe {
+            if !s.player.active || !s.player.error.is_empty() || std.sys.Clock.now() - start > 35000000000 {
+                std.sys.Stdio.eprintln("Video check ended after ${samples.len()} frame uploads.")
+                return 13
+            }
+            if bench {
+                if samples.len() < 120 { continue }
+                let m = s.player.mpv
+                let elapsed = uploads[119] - uploads[0]
+                let raw = std.json.encode(samples)
+                samples.sort()
+                let result = "{\"width\":${m.width},\"height\":${m.height},\"first_us\":${(first - start) / 1000},\"span_us\":${elapsed / 1000},\"median_us\":${samples[59] / 1000},\"p95_us\":${samples[113] / 1000},\"decoder\":${std.json.encode(s.player.decoder)},\"render_upload_ns\":$raw,\"uploaded_at_ns\":${std.json.encode(uploads)}}\n"
+                if (try std.sys.Stdio.write_out(result)).is_err() { return 14 }
+                return 0
+            }
+            if samples.len() < 6 { continue }
+        }
         if !snapshot.is_empty() && (scene == "splash" || (!s.splash && s.running == 0 && s.queue.is_empty())) {
             if scene == "discover" && (s.cards.is_empty() || s.art.remote.is_empty()) { return 7 }
             if scene == "updates" && s.updater.release.is_none() { return 9 }
@@ -527,7 +682,7 @@ priv fn desktop(folder: str, snapshot: str, scene: str, input: std.sync.Channel<
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Vault, DesktopHost, PipeHost } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live, Vault, DesktopHost, Media, std.Unsafe } {
         let exe = std.sys.Process.self_path() ?? ""
         let dir = std.path.parent_in(std.path.host_flavor(), exe) ?? ""
         if dir.is_empty() { return 1 }
@@ -539,8 +694,10 @@ pub fn main() -> u8 {
         if args.len() == 1 && args[0] == "--vault-check" { return vault_check() }
         if args.len() == 1 && args[0] == "--player-check" { return player_check() }
         let window_check = args.len() == 1 && args[0] == "--window-check"
-        let snapshot = if window_check { "-" } else if args.len() >= 2 && args[0] == "--snapshot" { args[1].clone() } else { "" }
-        let scene = if window_check { "window" } else if args.len() == 3 && !snapshot.is_empty() { args[2].clone() } else { "home" }
+        let bench = args.len() == 1 && (args[0] == "--benchmark" || args[0] == "--benchmark-software")
+        let snapshot = if window_check || bench { "-" } else if args.len() >= 2 && args[0] == "--snapshot" { args[1].clone() } else { "" }
+        let scene = if bench { if args[0] == "--benchmark" { "benchmark" } else { "software" } }
+            else if window_check { "window" } else if args.len() == 3 && !snapshot.is_empty() { args[2].clone() } else { "home" }
         let curl = curl_path()
         let input = std.sync.Channel.new<Work>(4)
         let output = std.sync.Channel.new<Response>(4)

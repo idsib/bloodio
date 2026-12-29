@@ -1,7 +1,7 @@
 namespace bloodio
 
 @derive(Copy, Eq)
-priv enum Job { Install, Catalog, Metadata, Streams, Subtitles, SubtitleFile, FileHash, Image, Release, Download, Server, Trakt }
+priv enum Job { Install, Catalog, Metadata, Streams, Upcoming, Subtitles, SubtitleFile, FileHash, Image, Release, Download, Server, Trakt }
 
 priv struct Work {
     job: Job,
@@ -54,7 +54,7 @@ priv fn decode_reply(work: Work, move reply: Reply) -> Payload needs { std.sys.F
         }
         .Catalog => .Titles(page(data, work.offset)?)
         .Metadata => .Title(metadata(data)?)
-        .Streams => .Streams(sources_from_reply(data)?)
+        .Streams | .Upcoming => .Streams(sources_from_reply(data)?)
         .Subtitles => .Subtitles { items: subtitle_list(data)? }
         .Release => .Release(release_info(data, work.key)?)
         .Download => if stage_update(work, data) { .Verified } else { .Failed(422) }

@@ -1,8 +1,39 @@
 # Bloodio benchmarks
 
-These are historical Mac measurements of the 0.1.0 application. The
-0.3.0 desktop uses a different renderer and a separate mpv process.
-The figures below apply only to the versions and workloads specified.
+The 0.4.0 embedded player is measured by `scripts/benchmark.py`; the
+sections below preserve earlier 0.1.0–0.3.0 measurements under their own
+versions and workloads.
+
+## 0.4.0 build 5 · Embedded libmpv playback (Intel)
+
+One local run on 2026-12-29 on a MacBook Pro 15,2, Intel Core i7-8559U at
+2.70 GHz, 16 GiB RAM, 8 logical CPUs, macOS 15.8.5, optimized x86_64 build.
+Power state was not recorded. The harness generates a silent 24-second
+1920 × 1080 H.264 `testsrc2` clip at 24 fps with the pinned
+`imageio-ffmpeg` wheel and runs the packaged app with `--benchmark` and
+`--benchmark-software`. [Raw Intel samples](player-intel-2026-12-29.jsonl) (two JSON
+samples).
+
+| Metric | Auto-copy (`hwdec=auto-copy`) | Software (`hwdec=no`) |
+| --- | ---: | ---: |
+| Decoder reported by mpv | `videotoolbox-copy` | `no` |
+| First frame upload (µs) | 338,881 | 189,035 |
+| Span for 119 upload intervals (µs) | 4,905,903 | 5,301,718 |
+| Upload/loop median (µs) | 36,948 | 38,907 |
+| Upload/loop p95 (µs) | 43,280 | 43,700 |
+| Process CPU time (s) | 5.345 | 5.918 |
+| Peak RSS (bytes) | 160,538,624 | 179,425,280 |
+| Sampled GPU busy (%) | 42–77 | 54–77 |
+
+Limitations: the clip is synthetic and silent; a 24-second run includes
+decoder and renderer startup; `render_upload_ns` measures the loop around
+`render_frame` and the upload, including libmpv frame pacing/waiting, so
+these numbers are not pure upload latency. GPU busy was sampled through
+`ioreg` on this Mac only and is not available on the other targets. This
+measures embedded playback only, not browsing, network video or energy.
+Native CI runs the same harness on all five targets and uploads its JSONL
+samples as `measurements-*` artifacts; ARM64, Windows and Linux figures
+must be read from those artifacts for the specific runner.
 
 ## 0.1.0 build 2 · Browse and play
 

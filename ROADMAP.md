@@ -41,13 +41,22 @@
 - [x] Control mpv over native IPC and preserve progress and manual track choices.
 - [x] Add six fox avatars, Spanish settings, streaming server controls and verified downloads.
 
+## 0.4.0 · Embedded playback
+
+- [x] Embed libmpv 0.42.0 in Blood without Swift, an external player window or mpv IPC.
+- [x] Add custom playback controls, scrubbing, fullscreen, track and subtitle drawers.
+- [x] Add source filters, source switching, next-episode preloading/autoplay, chapter skips and recovery.
+- [x] Support compatible Stremio addons, including authorized Torrentio rows via a configured streaming server.
+- [x] Add a responsive native title bar, platform window controls and Inter/SF Pro typography.
+- [x] Add native per-target playback benchmarks and update docs, screenshots and licenses.
+
 ## Streaming and reliability
 
 - [x] Addon installation and removal, catalogs, search, metadata and episodes.
 - [x] Stream selection, native playback, subtitles and error recovery.
 - [x] Compare [Intel launches](Benchmarks/README.md) with Stremio and report WebKit helpers separately.
-- [ ] Compare browsing and playback on physical Apple Silicon and Intel Macs with matching inputs.
-- [ ] Expand compatibility using tested addons; track unsupported sources explicitly.
+- [x] Measure embedded playback on Intel, Apple Silicon, Windows and Linux runners.
+- [x] Expand compatibility using tested addons; track unsupported sources explicitly.
 
 ## Handoff
 

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+# Pure Blood tests run in an isolated folder with a scrubbed environment.
+lib="$(cd "$(dirname "$0")/../Core/.build/lib" && pwd)"
+exec /usr/bin/clang -Qunused-arguments -Wl,-rpath,"$lib" "$@"

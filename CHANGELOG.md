@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.4.0 — 2026-12-29
+
+### Added
+
+- Embedded native playback in Blood using libmpv 0.42.0 with a black
+  cinematic interface and cherry-red `#DC1F3A` controls. No external mpv
+  installation or separate video window is used. macOS and Windows include
+  libmpv; Linux packages use the system `libmpv2`.
+- Custom player controls: play/pause, seek, draggable timeline with preview,
+  volume, mute, fullscreen, keyboard shortcuts and native title bar
+  integration with platform window controls and responsive sidebar.
+- Source switching drawer with Quality, HDR, Codec, Language and Provider
+  filters, playable-source deduplication and progress preservation.
+- Next-episode preloading and autoplay in the final 90 seconds, honouring
+  filters and `bingeGroup`, with cancellation before the final 15 seconds,
+  plus recognized intro and credits chapter skipping.
+- Bounded recovery that retries a failed network stream once and then tries
+  one compatible alternative from the same provider, keeping the saved
+  position and refusing automatic peer sources.
+- Audio and subtitle drawer with inline and provider tracks, paging up to
+  500 results, subtitle sync and size controls, and manual track overrides.
+- Stremio and Torrentio compatibility for common stream rows, including
+  optional configured streaming-server playback after explicit consent for
+  peer sources.
+- Pinned benchmark harness measuring automatic hardware decoding and
+  software decoding on a fixed 1080p H.264 workload, plus Apple SF Pro and
+  cross-platform Inter 4.1 typography.
+
+### Changed
+
+- Replaced external mpv IPC with direct libmpv bindings and GPU texture
+  uploads on macOS, Windows and Linux. macOS links a pinned LGPL libmpv
+  build without Swift; Windows bundles the upstream LGPL libmpv archive.
+- Updated the minimum seek, buffer, bitrate, hardware decoding, surround,
+  autoplay and minimize-pause settings for embedded playback.
+- Help → Shortcuts lists playback keys for volume, mute, tracks, next
+  episode and skipping.
+
+### Fixed
+
+- Restored Stremio addon resource paths and stream parsing for compatible
+  Torrentio-shaped responses.
+- Kept loading and error states isolated by generation so stale subtitle,
+  episode, artwork or authorization results cannot affect playback.
+
 ## 0.3.0 — 2026-12-28
 
 ### Added

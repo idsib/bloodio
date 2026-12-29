@@ -45,8 +45,9 @@ runs release-mode tests and captures native Home, profile and player
 screens in `.build/`. Use a desktop session with the platform renderer
 available. On macOS, a separate fixture checks migration in a temporary home.
 
-- `--player-check` requires mpv. It uses a generated silent WAV and SRT
-  to verify IPC, pause, seek, subtitle loading and end-of-file handling.
+- `--player-check` exercises the linked libmpv runtime with a generated
+  Matroska/MJPEG clip and SRT to verify rendering, pause, seek, subtitle
+  loading and end-of-file handling. No external mpv is used.
 - `--vault-check` writes, reads, changes and deletes an isolated test
   credential in the operating system's credential store.
 - `--live` contacts Cinemeta, Anime Kitsu, OpenSubtitles and a fixed public
@@ -57,7 +58,17 @@ matching compiler and native environment. Keep provider art, user profiles
 and credentials out of commits. Use `--snapshot FILE profiles` on the built
 executable for the synthetic avatar picker. See [branding](docs/branding.md).
 
-`bash scripts/package.sh --player-check --live` runs checks and creates
-the native installer and archive in `dist/`. See [releasing](docs/releasing.md)
-for platform verification and signing. The [benchmarks](Benchmarks/README.md)
-are historical measurements from earlier Mac releases.
+`scripts/benchmark.py` renders the fixed 1080p H.264 workload twice
+(automatic and software decoding) and writes one JSON line per run. Install
+the pinned encoder wheel first with
+`python3 -m pip install --only-binary=:all: --no-deps --require-hashes --target .build/benchmark -r scripts/benchmark-requirements.txt`.
+CI runs it natively on every packaged target.
+
+`scripts/runtime.py` prepares the pinned libmpv 0.42.0 runtime during
+`scripts/core.sh`: a locally linked dylib from pinned upstream MPVKit
+archives on macOS, the upstream LGPL archive on Windows, and Inter 4.1
+fonts off macOS. Linux links the system `libmpv-dev`. `scripts/package.sh
+--player-check --live` runs checks and creates the native installer and
+archive in `dist/`. See [releasing](docs/releasing.md) for platform
+verification and signing. [Benchmarks](Benchmarks/README.md) record the
+0.4.0 embedded-player measurements and preserved earlier Mac results.

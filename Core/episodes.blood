@@ -1,0 +1,229 @@
+namespace bloodio
+
+@derive(Copy)
+priv struct Upcoming { season: u64, episode: u64 }
+
+@derive(Copy)
+priv struct SkipPoint { target: f64, credits: bool }
+
+priv fn next_episode(sel: Selection, now: i64) -> Option<Upcoming> {
+    if sel.season >= sel.seasons.len() { return .None }
+    let season = sel.seasons[sel.season]
+    if sel.episode >= season.episodes.len() || (season.number ?? 0) == 0 { return .None }
+    let next = Upcoming { season: sel.season, episode: sel.episode + 1 }
+    if next.episode == season.episodes.len() {
+        next.season += 1
+        next.episode = 0
+    }
+    if next.season >= sel.seasons.len() { return .None }
+    let following = sel.seasons[next.season]
+    if (following.number ?? 0) == 0 || next.episode >= following.episodes.len() { return .None }
+    let ep = following.episodes[next.episode]
+    if (ep.released ?? now) > now || ep.id.contains("://") { return .None }
+    .Some(next)
+}
+
+priv fn skip_point(p: PlayerUi) -> Option<SkipPoint> {
+    if !p.seekable || p.duration <= 0.0 { return .None }
+    for i in 0..p.chapters.len() {
+        let chapter = p.chapters[i]
+        if chapter.time > p.position { break }
+        let last = i + 1 == p.chapters.len()
+        let end = if last { p.duration } else { p.chapters[i + 1].time }
+        if end <= p.position || end > p.duration { continue }
+        let name = std.text.lower(chapter.title.trim())
+        let intro = name == "intro" || name == "op" || name == "opening" || name == "opening credits" ||
+            name == "introducción" || name == "cabecera" || name == "créditos iniciales" || name.starts_with("opening theme")
+        let credits = name == "credits" || name == "créditos" || name == "end credits" || name == "closing credits" ||
+            name == "outro" || name == "ed" || name == "ending" || name == "créditos finales" || name.starts_with("ending theme")
+        if (intro && !last && end - chapter.time <= 600.0) || (credits && chapter.time >= p.duration * 0.5) {
+            return .Some(SkipPoint { target: end, credits })
+        }
+    }
+    .None
+}
+
+priv fn preload(mut s: App) {
+    s.player.preloaded = true
+    let .Some(next) = s.player.upcoming else { return }
+    let .Some(i) = s.player.source else { return }
+    if i >= s.detail.sources.len() || s.player.peer || !s.player.auto { return }
+    let current = s.detail.sources[i]
+    let video = s.detail.selection.seasons[next.season].episodes[next.episode]
+    if current.origin.is_empty() {
+        for item in video.streams {
+            if direct(item).is_some() { s.player.prepared.push(item.clone()) }
+        }
+        return
+    }
+    let .Some(card) = s.player.card else { return }
+    let query = std.json.encode(Query { resource: "stream", kind: card.kind.clone(), id: video.id.clone() })
+    for addon in s.addons {
+        if addon.key != current.origin { continue }
+        if endpoint(addon.url, addon.data, query) is .Some(url) {
+            s.queue.push(Work { job: .Upcoming, request: Request { url: move url }, key: addon.key.clone(), generation: s.player.sub_gen })
+        }
+        break
+    }
+}
+
+priv fn upcoming_result(mut s: App, work: Work, move payload: Payload) {
+    if !s.player.active || !s.player.auto || s.player.sub_gen != work.generation || s.player.upcoming.is_none() { return }
+    let .Streams(items) = move payload else { return }
+    for addon in s.addons {
+        if addon.key == work.key {
+            add_sources(mut s.player.prepared, move items, addon)
+            break
+        }
+    }
+}
+
+priv fn continuation(src: Source, items: Vec<Source>, filters: StreamFilter) -> Option<u64> {
+    let group = if src.hints is .Some(h) { h.group.clone() ?? "" } else { "" }
+    let best: Option<u64> = .None
+    let score = 0u64
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.origin != src.origin || direct(item).is_none() || !matches(item, filters) { continue }
+        if !group.is_empty() && !(item.hints is .Some(h) && h.group is .Some(g) && g == group) { continue }
+        let weight = 1u64
+        if src.tags.resolution == item.tags.resolution { weight += 4 }
+        if src.tags.codec == item.tags.codec { weight += 2 }
+        if src.tags.range == item.tags.range { weight += 1 }
+        if weight > score { score = weight; best = .Some(i) }
+    }
+    best
+}
+
+priv fn advance(mut s: App, manual: bool) needs { std.sys.Fs, Media } {
+    let .Some(next) = s.player.upcoming else { return }
+    let .Some(i) = s.player.source else { return }
+    if i >= s.detail.sources.len() || next.season >= s.detail.selection.seasons.len() ||
+        next.episode >= s.detail.selection.seasons[next.season].episodes.len() { return }
+    let prepared = std.mem.take(mut s.player.prepared)
+    let best = continuation(s.detail.sources[i], prepared, s.detail.filters)
+    let filters = s.detail.filters.clone()
+    let full = s.player.fullscreen
+    player_stop(mut s)
+    s.detail.selection.season = next.season
+    s.detail.selection.episode = next.episode
+    s.detail.season_page = next.season / SEASONS
+    s.detail.episode_page = next.episode / EPISODES
+    select_video(mut s, prepared.is_empty() && manual && s.p.search_streams)
+    if !prepared.is_empty() {
+        s.detail.sources = move prepared
+        s.detail.searched = true
+    }
+    if best is .Some(index) {
+        s.detail.filters = move filters
+        choose_source(mut s, index, false)
+        if s.pending.take() is .Some(req) {
+            req.fullscreen = .Some(full)
+            s.pending = .Some(move req)
+        }
+    } else {
+        s.notice = tr(s.p.es, "Choose a source for the next episode.", "Elige una fuente para el siguiente episodio.")
+    }
+}
+
+// Retry a network stream once, then try one compatible alternative from the same provider.
+priv fn recover(mut s: App) needs { std.sys.Fs, Media } {
+    let p = s.player
+    if !p.local && !p.peer && p.attempts < 2 && address(p.path).is_some() {
+        let attempt = p.attempts + 1
+        let pos = std.num.max(p.position.to_u64(), if p.ready { 0u64 } else { p.start })
+        if p.source is .Some(index) && index < s.detail.sources.len() {
+            let selected: Option<u64> = .Some(index)
+            if attempt == 2 {
+                selected = .None
+                let src = s.detail.sources[index]
+                for i in 0..s.detail.sources.len() {
+                    let candidate = s.detail.sources[i]
+                    if i != index && candidate.origin == src.origin && direct(candidate).is_some() &&
+                        candidate.url != src.url && matches(candidate, s.detail.filters) { selected = .Some(i); break }
+                }
+            }
+            if selected is .Some(i) {
+                choose_source(mut s, i, false)
+                if s.pending.take() is .Some(req) {
+                    req.attempts = attempt
+                    req.start = pos
+                    s.pending = .Some(move req)
+                    return
+                }
+            }
+        } else if attempt == 1 {
+            s.pending = .Some(PlayRequest {
+                source: Source { url: .Some(p.path.clone()) }, label: p.label.clone(), start: pos, attempts: attempt,
+            })
+            return
+        }
+    }
+    player_stop(mut s)
+    s.notice = tr(s.p.es, "Playback failed. Check the source or streaming server.", "No se pudo reproducir. Comprueba la fuente o el servidor.")
+}
+
+test "chapter skips preserve bonus scenes and never guess unmarked intros" {
+    let p = PlayerUi { seekable: true, duration: 1200.0, position: 15.0, chapters: [
+        Chapter { time: 0.0, title: "Opening" }, Chapter { time: 90.0, title: "Main" },
+        Chapter { time: 1100.0, title: "Créditos finales" }, Chapter { time: 1180.0, title: "Bonus" },
+    ] }
+    assert skip_point(p) is .Some(intro) && !intro.credits && intro.target == 90.0
+    p.position = 91.0
+    assert skip_point(p).is_none()
+    p.position = 1110.0
+    assert skip_point(p) is .Some(credits) && credits.credits && credits.target == 1180.0
+    p.seekable = false
+    assert skip_point(p).is_none()
+}
+
+test "autoplay preloads only the current provider and rejects stale jobs, specials and future episodes" {
+    provide { std.sys.Host, Media } {
+        let rows = r#"[{"id":"a","season":1,"episode":1},{"id":"b","season":2,"episode":1,"released":"2026-01-01T00:00:00Z"},{"id":"extra","season":0}]"#
+        let sel = selection(rows, "a", 1800000000)?
+        assert next_episode(sel, 1500000000).is_none()
+        let s = App { now: 1800000000 }
+        let data = r#"{"id":"demo","version":"1","name":"Demo","types":["series"],"resources":["stream"]}"#
+        for key in ["a", "b"] {
+            s.addons.push(Addon { key: key.clone(), url: "https://$key.test/manifest.json", data: data.clone(), info: manifest_info(data)? })
+        }
+        let info = metadata(r#"{"meta":{"type":"series","name":"Show","id":"tt1"}}"#)?
+        s.player = PlayerUi { active: true, ready: true, card: .Some(info.item.clone()), video: "a", auto: true, source: .Some(0),
+            upcoming: next_episode(sel, s.now), sub_gen: 7, duration: 100.0, position: 100.0 }
+        let current = sources_from_reply(r#"{"streams":[{"url":"https://a.test/first","behaviorHints":{"bingeGroup":"group"}}]}"#)?
+        current[0].origin = "a"
+        s.detail = Inspector { selection: sel, details: .Some(move info), video: "a", sources: move current }
+        preload(mut s)
+        assert s.queue.len() == 1
+        let job = s.queue.pop()?
+        assert job.key == "a" && job.request.url == "https://a.test/stream/series/b.json"
+        let reply = r#"{"streams":[{"url":"https://a.test/wrong"},{"url":"https://a.test/second","behaviorHints":{"bingeGroup":"group"}}]}"#
+        job.generation = 6
+        upcoming_result(mut s, job, .Streams(sources_from_reply(reply)?))
+        assert s.player.prepared.is_empty()
+        job.generation = 7
+        upcoming_result(mut s, job, .Streams(sources_from_reply(reply)?))
+        advance(mut s, false)
+        assert s.pending is .Some(req) && req.video == "b" && req.path == "https://a.test/second"
+        assert s.p.profiles[0].records[0].plays == 1 && next_episode(s.detail.selection, s.now).is_none()
+    }
+}
+
+test "recovery is bounded, preserves time and cannot enter a peer or browser source" {
+    provide { std.sys.Host, Media } {
+        let s = App {}
+        s.detail.details = .Some(metadata(r#"{"meta":{"type":"movie","name":"Test","id":"tt1"}}"#)?)
+        s.detail.video = "tt1"
+        s.detail.sources = [Source { url: .Some("https://a.test/1") }, Source { external: .Some("https://a.test/watch") },
+            Source { hash: .Some("abc") }, Source { url: .Some("https://b.test/1"), origin: "other" }, Source { url: .Some("https://a.test/2") }]
+        s.player = PlayerUi { active: true, source: .Some(0), video: "tt1", path: "https://a.test/1", position: 127.0 }
+        recover(mut s)
+        assert s.pending.take() is .Some(req) && req.attempts == 1 && req.start == 127 && req.index == .Some(0)
+        s.player.attempts = 1
+        recover(mut s)
+        assert s.pending.take() is .Some(req) && req.attempts == 2 && req.start == 127 && req.index == .Some(4)
+        s.player.attempts = 2
+        recover(mut s)
+        assert !s.player.active && s.pending.is_none()
+    }
+}

@@ -9,14 +9,23 @@ priv struct PlayRequest {
     path: str = "",
     label: str = "",
     start: u64 = 0,
+    index: Option<u64> = .None,
+    peer: bool = false,
+    attempts: u64 = 0,
+    counted: bool = false,
+    fullscreen: Option<bool> = .None,
 }
 
-priv fn choose_source(mut s: App, index: u64, trailer: bool) {
+priv fn choose_source(mut s: App, index: u64, trailer: bool, consent: bool = false) {
     let .Some(info) = s.detail.details else { return }
     let sources = if trailer { info.trailers } else { s.detail.sources }
     if index >= sources.len() { return }
     let item = sources[index]
-    if direct(item) is .Some(link) {
+    let peer = !trailer && item.url.is_none() && torrent_path(item, s.p.server).is_some()
+    if peer && !consent { s.detail.consent = .Some(index); return }
+    s.detail.consent = .None
+    let path = if peer { torrent_path(item, s.p.server) } else { direct(item) }
+    if path is .Some(link) {
         let name = if trailer { tr(s.p.es, "Trailer", "Tráiler") } else { info.item.name.clone() }
         let label = name.clone()
         let sel = s.detail.selection
@@ -26,11 +35,14 @@ priv fn choose_source(mut s: App, index: u64, trailer: bool) {
                 label = "${shortened(name, 90)} · ${episode_name(ep, s.p.es)}"
             }
         }
-        let start = if trailer { 0 } else { resume_position(s.p.profiles[s.p.selected], info.item, s.detail.video) }
+        let switching = s.player.active && !trailer && s.player.video == s.detail.video
+        let start = if trailer { 0 } else if switching { s.player.position.to_u64() }
+            else { resume_position(s.p.profiles[s.p.selected], info.item, s.detail.video) }
         s.pending = .Some(PlayRequest {
             source: item.clone(), card: if trailer { .None } else { .Some(info.item.clone()) },
             video: if trailer { "" } else { s.detail.video.clone() }, original: original_language(info.language, info.country),
-            path: link, start, label,
+            path: link, start, label, peer, index: if trailer { .None } else { .Some(index) },
+            counted: switching && s.player.counted,
         })
     } else if external(item) is .Some(url) {
         s.confirm = move url
@@ -54,6 +66,11 @@ priv struct Source {
     @std.Json(rename: "ytId") youtube: Option<str> = .None,
     @std.Json(raw: true) subtitles: str = "null",
     @std.Json(rename: "behaviorHints") hints: Option<Source.Hints> = .None,
+    @std.Json(rename: "infoHash") hash: Option<str> = .None,
+    @std.Json(rename: "fileIdx") file: Option<u64> = .None,
+    provider: str = "",
+    origin: str = "",
+    tags: StreamTags = StreamTags {},
 }
 
 @derive(std.Json)
@@ -61,7 +78,16 @@ priv struct Source.Hints {
     filename: Option<str> = .None,
     @std.Json(rename: "videoHash") hash: Option<str> = .None,
     @std.Json(rename: "videoSize") size: Option<u64> = .None,
-    @std.Json(raw: true, rename: "proxyHeaders") headers: str = "null",
+    @std.Json(rename: "bingeGroup") group: Option<str> = .None,
+}
+
+// Only an explicit user choice can send a hash to their configured Stremio server.
+priv fn torrent_path(item: Source, server: str) -> Option<str> {
+    let .Some(hash) = item.hash else { return .None }
+    if hash.len() != 40 || (try std.enc.hex_decode_vec(hash)).is_err() { return .None }
+    let .Some(base) = server_base(server) else { return .None }
+    let index = if item.file is .Some(n) { if n > 65535 { return .None }; "$n" } else { "-1" }
+    .Some("$base/${std.text.ascii_lower_str(hash)}/$index")
 }
 
 priv fn video_link(id: str) -> Option<str> {
@@ -75,19 +101,34 @@ priv fn video_link(id: str) -> Option<str> {
 
 /// Never forward addon headers. The host checks the full URL before opening any destination.
 priv fn source(row: std.json.Cursor) -> Source fails { std.json.Bad } {
-    let s = row.decode<Source>()?
-    if s.hints is .Some(hints) {
-        if hints.headers != "null" {
+    if row.kind()? != .Object { fail invalid() }
+    let s = Source {
+        name: row.opt_str("name") ?? .None, description: row.opt_str("description") ?? .None,
+        title: row.opt_str("title") ?? .None, url: row.opt_str("url") ?? .None,
+        external: row.opt_str("externalUrl") ?? .None, youtube: row.opt_str("ytId") ?? .None,
+        hash: row.opt_str("infoHash") ?? .None, file: row.opt_u64("fileIdx")?,
+    }
+    if row.opt_field("behaviorHints")? is .Some(hints) && hints.kind()? == .Object {
+        let size = hints.opt_u64("videoSize") ?? .None
+        if size.is_none() && (hints.opt_str("videoSize") ?? .None) is .Some(text) {
+            size = (try std.num.parse_u64(text)).ok()
+        }
+        s.hints = .Some(Source.Hints {
+            filename: hints.opt_str("filename") ?? .None, hash: hints.opt_str("videoHash") ?? .None,
+            size, group: hints.opt_str("bingeGroup") ?? .None,
+        })
+        if hints.opt_field("proxyHeaders")? is .Some(headers) && headers.kind()? != .Null {
             s.url = .None
-            s.hints = .None
+            s.hash = .None
         }
     }
     if s.youtube is .Some(id) {
         if s.external.is_none() { s.external = video_link(id) }
     }
-    s.subtitles = if s.subtitles.starts_with("[") {
-        std.json.encode(subtitle_rows(row.field("subtitles")?) ?? [])
-    } else { "null" }
+    if row.opt_field("subtitles")? is .Some(subs) && subs.kind()? == .Array {
+        s.subtitles = std.json.encode(subtitle_rows(subs) ?? [])
+    }
+    s.tags = stream_tags(s)
     move s
 }
 
@@ -110,22 +151,6 @@ priv fn sources_from_reply(data: [u8]) -> Vec<Source> fails { std.json.Bad } {
     let items = sources(root.field("streams")?)?
     if !docs.at_end() { fail invalid() }
     move items
-}
-
-/// One URL on stdin keeps media addresses out of the process list.
-priv fn playlist(data: [u8], local: bool, mut out: [u8]) -> u64 {
-    if data.is_empty() || data.len() > 16384 { return 0 }
-    let url = std.text.from_utf8_slice(data) ?? ""
-    if local {
-        if !url.starts_with("file:///") { return 0 }
-    } else if !std.text.ascii_lower_str(url).starts_with("https://") { return 0 }
-    for i in 0..url.len() {
-        if url.byte(i) < 33 || url.byte(i) == 127 { return 0 }
-    }
-    let entry = "#EXTM3U\n$url\n"
-    if entry.len() > out.len() { return 0 }
-    let _ = std.slice.copy_bytes(mut out, entry)
-    entry.len()
 }
 
 /// Relative jumps stay within the seekable range, including a sliding HLS window.
@@ -152,13 +177,20 @@ test "seek bounds and invalid ranges" {
     assert seek(std.i64.MAX, 1, 0, 90) == 90
 }
 
-test "mpv receives only one URL and addons cannot request local files" {
-    let out: [u8; 128] = [0; 128]
-    let link = "https://example.org/a.m3u8?x=1&y=2"
-    let n = playlist(link, false, mut out)
-    assert std.text.from_utf8_slice(out[0..n])? == "#EXTM3U\n$link\n"
-    assert playlist("file:///a%20b.mp4", true, mut out) > 0
-    for bad in ["file:///a.mp4", "http://example.org/a", "$link\nfile:///a.mp4", "$link\r#EXTINF:1", "--help"] {
-        assert playlist(bad, false, mut out) == 0
+test "only verified HTTPS addresses or confirmed server paths reach the player" {
+    for bad in ["file:///a.mp4", "http://example.org/a", "https://example.org/a\nfile:///a.mp4", "--help"] {
+        assert direct(Source { url: .Some(bad.clone()) }).is_none()
     }
+    let hash = "abcdef0123456789abcdef0123456789abcdef01"
+    let rows = sources_from_reply("{\"streams\":[{\"infoHash\":\"$hash\",\"fileIdx\":0,\"provider\":\"spoof\",\"sources\":[\"tracker:untrusted\"]}]}")?
+    assert rows[0].provider.is_empty() && torrent_path(rows[0], DEFAULT_SERVER) == .Some("$DEFAULT_SERVER/$hash/0")
+    assert torrent_path(Source { hash: .Some("../$hash") }, DEFAULT_SERVER).is_none()
+    assert torrent_path(Source { hash: .Some(hash.clone()), file: .Some(65536) }, DEFAULT_SERVER).is_none()
+    let s = App {}
+    s.detail.details = .Some(metadata(r#"{"meta":{"type":"movie","name":"Test","id":"tt1"}}"#)?)
+    s.detail.sources = move rows
+    choose_source(mut s, 0, false)
+    assert s.detail.consent == .Some(0) && s.pending.is_none()
+    choose_source(mut s, 0, false, true)
+    assert s.pending is .Some(req) && req.peer && req.path == "$DEFAULT_SERVER/$hash/0"
 }

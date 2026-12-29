@@ -31,7 +31,7 @@ priv fn direct(src: Source) -> Option<str> {
 }
 
 priv fn playable(src: Source) -> bool {
-    direct(src).is_some() || external(src).is_some()
+    direct(src).is_some() || external(src).is_some() || (src.url.is_none() && torrent_path(src, DEFAULT_SERVER).is_some())
 }
 
 priv fn title_actions(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
@@ -60,7 +60,7 @@ priv fn marquee(s: App, mut v: ui.View<Msg>, info: Details, width: f32) {
     let t = theme(true)
     let c = info.item
     let height = 406.0f32
-    let black = ui.Color.from_rgb(0x0d0e13, 1.0)
+    let black = ink(t.background)
     v.stack("marquee", ui.Box { h: .Fixed(height), style: panel(mut v, t.background, 0.0) }) { mut v =>
         if c.background is .Some(url) && texture(s.art, url) is .Some(image) {
             fitted(mut v, "backdrop", image, width, height, true, 0.0)
@@ -198,29 +198,7 @@ priv fn play_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Det
     if position > 0 { line(mut v, "resume", tr(es, "Resume at ${clock_text(position)}", "Continuar en ${clock_text(position)}"), t.muted, t.font_sm) }
     if d.loading > 0 { line(mut v, "loading", tr(es, "Finding streams…", "Buscando fuentes…"), t.muted, t.font_sm) }
     else if d.failures > 0 { line(mut v, "failure", tr(es, "Some providers didn’t respond.", "Algunos proveedores no respondieron."), t.muted, t.font_sm) }
-    let first = d.source_page * 6
-    let last = std.num.min(first + 6, d.sources.len())
-    for i in first..last {
-        let item = d.sources[i]
-        let web = direct(item).is_none()
-        let title = if web { tr(es, "Open", "Abrir") } else if position > 0 { tr(es, "Resume", "Continuar") } else { tr(es, "Play", "Reproducir") }
-        v.row_ix(i, ui.Box { pad: ui.Insets.all(12.0), align: .Center, gap: 8.0, style: panel(mut v, t.surface, 12.0) }) { mut v =>
-            v.col("source", ui.Box { gap: 4.0 }) { mut v =>
-                let name = item.name.clone() ?? tr(es, "Source ${i + 1}", "Fuente ${i + 1}")
-                line(mut v, "provider", shortened(name, 100), t.foreground, t.font_sm, ui.FACE_MEDIUM)
-                let description = item.description.clone() ?? item.title.clone() ?? ""
-                if !description.is_empty() { line(mut v, "description", shortened(description, 100), t.muted, t.font_xs) }
-            }
-            action(mut v, "play", title, t, true, .Play { index: i, trailer: false })
-        }
-    }
-    if d.sources.len() > 6 {
-        v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            if first > 0 { action(mut v, "prev", "‹", t, false, .Sources(d.source_page - 1)) }
-            line(mut v, "count", "${first + 1}–$last  /  ${d.sources.len()}", t.muted, t.font_sm)
-            if last < d.sources.len() { action(mut v, "next", "›", t, false, .Sources(d.source_page + 1)) }
-        }
-    }
+    source_rows(s, mut v, t, position)
     if d.loading == 0 {
         if d.searched && d.sources.is_empty() {
             paragraph(mut v, "none", tr(es, "No playable stream found. Choose another episode or add a provider.", "Sin fuentes reproducibles. Elige otro episodio o añade un proveedor."), t.muted, t.font_sm)
@@ -232,8 +210,57 @@ priv fn play_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Det
     }
 }
 
+priv fn source_rows(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, position: u64) {
+    let d = s.detail
+    let es = s.p.es
+    if d.sources.is_empty() { return }
+    let rows = filtered(d, s.player.active)
+    stream_filters(s, mut v, t)
+    if d.consent.is_some() {
+        v.col("rights", ui.Box { gap: 10.0, pad: ui.Insets.all(14.0), style: panel(mut v, t.surface_secondary, 16.0) }) { mut v =>
+            paragraph(mut v, "privacy", tr(es,
+                "Only play content you’re authorized to share. Your streaming server will receive the torrent hash. Peers may see its IP address.",
+                "Reproduce solo contenido que puedas compartir. Tu servidor recibirá el hash del torrent. Otros usuarios podrían ver su IP."), t.foreground, t.font_sm)
+            v.row("choices", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .CancelSource)
+                action(mut v, "confirm", tr(es, "Authorized · Play", "Autorizado · Ver"), t, true, .Consent)
+            }
+        }
+        return
+    }
+    if rows.is_empty() { line(mut v, "empty", tr(es, "No sources match.", "Sin coincidencias."), t.muted, t.font_sm); return }
+    let first = std.num.min(d.source_page, (rows.len() - 1) / 6) * 6
+    let last = std.num.min(first + 6, rows.len())
+    for n in first..last {
+        let i = rows[n]
+        let item = d.sources[i]
+        let web = direct(item).is_none() && external(item).is_some()
+        let peer = item.url.is_none() && item.hash.is_some()
+        let active = s.player.active && s.player.source == .Some(i)
+        let title = if peer { "P2P" } else if web { tr(es, "Open", "Abrir") } else if s.player.active { tr(es, "Switch", "Cambiar") }
+            else if position > 0 { tr(es, "Resume", "Continuar") } else { tr(es, "Play", "Reproducir") }
+        v.row_ix(i, ui.Box { pad: ui.Insets.all(12.0), align: .Center, gap: 8.0, style: panel(mut v, t.surface, 12.0) }) { mut v =>
+            v.col("source", ui.Box { gap: 4.0 }) { mut v =>
+                let name = item.name.clone() ?? tr(es, "Source ${i + 1}", "Fuente ${i + 1}")
+                line(mut v, "provider", source_label(name), t.foreground, t.font_sm, ui.FACE_MEDIUM)
+                let description = item.description.clone() ?? item.title.clone() ?? ""
+                if !description.is_empty() { line(mut v, "description", source_label(description), t.muted, t.font_xs) }
+            }
+            if active { hero.chip(mut v, "current", tr(es, "Current", "Actual"), t, hero.Chip {}) }
+            else { action(mut v, "play", title, t, true, .Play { index: i, trailer: false }) }
+        }
+    }
+    if rows.len() > 6 {
+        v.row("pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            if first > 0 { action(mut v, "prev", "‹", t, false, .Sources(d.source_page - 1)) }
+            line(mut v, "count", "${first + 1}–$last  /  ${rows.len()}", t.muted, t.font_sm)
+            if last < rows.len() { action(mut v, "next", "›", t, false, .Sources(d.source_page + 1)) }
+        }
+    }
+}
+
 priv fn title_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
-    let width = std.f32.max(640.0, v.width() - 80.0)
+    let width = std.f32.max(640.0, v.width() - rail_width(v.width(), s.section))
     let episodes_width = (width - 88.0) * 0.58
     let es = s.p.es
     v.scroll("details", ui.Box.fill()) { mut v =>

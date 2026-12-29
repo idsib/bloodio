@@ -17,8 +17,11 @@ export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CPU=generic
 "$blood" --version | grep -E '^blood 0\.0\.25( |$)'
 out="$root/.build/desktop"
 mkdir -p "$out"
+cd "$root"
+if [[ -n $exe ]]; then python scripts/runtime.py; else python3 scripts/runtime.py; fi
 for package in Artwork Core; do
   cd "$root/$package"
+  if [[ $package == Core && -n $exe ]]; then export PATH="$out:$PATH"; fi
   "$blood" pkg fetch
   if [[ ${1:-} == test ]]; then
     # Scope the generator to its source; unused BloodUI app services need no host privileges.
@@ -26,7 +29,11 @@ for package in Artwork Core; do
     if [[ $package == Artwork ]]; then scope=main.blood; fi
     "$blood" check "$scope"
     "$blood" lint "$scope"
-    "$blood" test --release
+    if [[ $package == Core && $(uname -s) == Darwin ]]; then
+      BLOOD_CC="$root/scripts/test-clang" "$blood" test --release
+    else
+      "$blood" test --release
+    fi
   fi
   if [[ $package == Artwork ]]; then
     "$blood" build --release -o "$out/artwork$exe"

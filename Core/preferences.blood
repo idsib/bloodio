@@ -70,6 +70,7 @@ priv struct PlayerPrefs {
     volume: u64 = 80,
     sub_size: u64 = 48,
     fullscreen: bool = false,
+    autoplay: bool = true,
     buffer: u64 = 6,
     bitrate: u64 = 0,
 }

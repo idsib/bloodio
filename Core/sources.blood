@@ -1,0 +1,170 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct StreamTags {
+    resolution: str = "",
+    range: str = "",
+    codec: str = "",
+    languages: Vec<str> = [],
+}
+
+priv struct StreamFilter {
+    resolution: str = "",
+    range: str = "",
+    codec: str = "",
+    language: str = "",
+    provider: str = "",
+}
+
+priv fn stream_tags(src: Source) -> StreamTags {
+    let file = if src.hints is .Some(h) { h.filename.clone() ?? "" } else { "" }
+    let raw = "${src.name ?? ""} ${src.title ?? ""} ${src.description ?? ""} $file"
+    let text = std.text.lower(shortened(raw, 2048))
+    let tags = StreamTags {}
+    if text.contains("2160") || text.contains("4k") || text.contains("uhd") { tags.resolution = "4K" }
+    else if text.contains("1080") || text.contains("full hd") { tags.resolution = "1080p" }
+    else if text.contains("720") { tags.resolution = "720p" }
+    else if text.contains("480") || text.contains("576") { tags.resolution = "SD" }
+    let words = " ${text.replace(".", " ").replace("-", " ").replace("_", " ").replace("/", " ").replace("\n", " ").replace("[", " ").replace("]", " ")} "
+    if text.contains("dolby vision") || words.contains(" dv ") || text.contains("dovi") { tags.range = "Dolby Vision" }
+    else if text.contains("hdr10+") { tags.range = "HDR10+" }
+    else if text.contains("hdr") { tags.range = "HDR" }
+    else if words.contains(" sdr ") { tags.range = "SDR" }
+    if text.contains("av1") || text.contains("av01") { tags.codec = "AV1" }
+    else if text.contains("265") || text.contains("hevc") || text.contains("hvc1") { tags.codec = "HEVC" }
+    else if text.contains("264") || text.contains("avc") { tags.codec = "H.264" }
+    else if text.contains("vp9") || text.contains("vp09") { tags.codec = "VP9" }
+    for (flag, code) in [("🇺🇸", "en"), ("🇬🇧", "en"), ("🇪🇸", "es"), ("🇲🇽", "es"), ("🇦🇷", "es"), ("🇧🇷", "pt"),
+        ("🇵🇹", "pt"), ("🇫🇷", "fr"), ("🇩🇪", "de"), ("🇮🇹", "it"), ("🇯🇵", "ja"), ("🇰🇷", "ko"), ("🇮🇳", "hi"), ("🇷🇺", "ru")] {
+        if text.contains(flag) && !tags.languages.contains(code) { tags.languages.push(code.clone()) }
+    }
+    for (id, en, es, aliases) in LANGUAGES {
+        if tags.languages.len() >= 12 { break }
+        if id.contains("-") || tags.languages.contains(id) { continue }
+        let found = words.contains(" $id ") || words.contains(" ${std.text.lower(en)} ") || words.contains(" ${std.text.lower(es)} ")
+        if !found {
+            for alias in aliases.split(" ") {
+                if alias.len() == 3 && words.contains(" $alias ") { found = true; break }
+            }
+        }
+        if found { tags.languages.push(id.clone()) }
+    }
+    move tags
+}
+
+priv fn source_key(src: Source) -> str {
+    if src.url is .Some(url) { return url.clone() }
+    if src.external is .Some(url) { return "web:$url" }
+    torrent_path(src, DEFAULT_SERVER) ?? ""
+}
+
+priv fn add_sources(mut list: Vec<Source>, move items: Vec<Source>, addon: Addon) {
+    let seen = std.BTreeSet.new<str>()
+    for item in list { let _ = seen.insert(source_key(item)) }
+    for item in move items {
+        if list.len() >= 500 { break }
+        if !playable(item) || !seen.insert(source_key(item)) { continue }
+        item.provider = addon.info.name.clone()
+        item.origin = addon.key.clone()
+        if item.name.is_none() { item.name = .Some(item.provider.clone()) }
+        list.push(move item)
+    }
+}
+
+priv fn matches(src: Source, f: StreamFilter) -> bool {
+    let t = src.tags
+    (f.resolution.is_empty() || t.resolution == f.resolution) &&
+        (f.range.is_empty() || t.range == f.range || (f.range == "HDR" && t.range == "HDR10+")) &&
+        (f.codec.is_empty() || t.codec == f.codec) &&
+        (f.language.is_empty() || t.languages.contains(f.language)) &&
+        (f.provider.is_empty() || src.provider == f.provider)
+}
+
+priv fn filtered(d: Inspector, playing: bool) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for i in 0..d.sources.len() {
+        if playing && external(d.sources[i]).is_some() && direct(d.sources[i]).is_none() { continue }
+        if matches(d.sources[i], d.filters) { rows.push(i) }
+    }
+    move rows
+}
+
+priv fn filter_value(f: StreamFilter, index: u64) -> str {
+    match index {
+        0 => f.resolution.clone()
+        1 => f.range.clone()
+        2 => f.codec.clone()
+        3 => f.language.clone()
+        _ => f.provider.clone()
+    }
+}
+
+priv fn filter_options(items: Vec<Source>, index: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for item in items {
+        if index == 3 {
+            for lang in item.tags.languages { if !names.contains(lang) { names.push(lang.clone()) } }
+        } else {
+            let value = match index {
+                0 => item.tags.resolution
+                1 => item.tags.range
+                2 => item.tags.codec
+                _ => item.provider
+            }
+            if !value.is_empty() && !names.contains(value) { names.push(value.clone()) }
+        }
+    }
+    names.sort()
+    move names
+}
+
+priv fn source_label(text: str) -> str {
+    if text.contains("://") { return "—" }
+    shortened(text, 128).replace("\r", " ").replace("\n", " · ")
+}
+
+priv fn stream_filters(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let labels = [tr(es, "Quality", "Calidad"), "HDR", tr(es, "Codec", "Códec"), tr(es, "Language", "Idioma"), tr(es, "Provider", "Proveedor")]
+    let expanded = s.menu.starts_with("filter")
+    let active = false
+    for i in 0..5 { if !filter_value(s.detail.filters, i).is_empty() { active = true } }
+    v.row("bar", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        action(mut v, "filter", tr(es, "Filters", "Filtros"), t, expanded || active, .Menu(if expanded { "" } else { "filters" }))
+        if active { action(mut v, "clear", tr(es, "Reset", "Borrar"), t, false, .Filter { index: 5, value: "" }) }
+    }
+    if !expanded { return }
+    for i in 0..5 {
+        let selected = filter_value(s.detail.filters, i)
+        let open = s.menu == "filter$i"
+        let label = if selected.is_empty() { tr(es, "Any", "Todos") } else if i == 3 { language_label(es, selected) } else { source_label(selected) }
+        let style = v.style(ui.Style { bg: .Some(ink(t.surface_secondary)), radius: 11.0, color: .Some(ink(t.foreground)), font: font(14.0, ui.FACE_MEDIUM), text_align: .Some(.Left), pad: ui.Insets.xy(12.0, 8.0) })
+        v.button_box("filter$i", "${labels[i]}  ·  $label", .Fill, .Fixed(36.0), style, .Menu(if open { "filters" } else { "filter$i" }))
+        if open {
+            let values = filter_options(s.detail.sources, i)
+            action(mut v, "all", tr(es, "Any", "Todos"), t, selected.is_empty(), .Filter { index: i, value: "" })
+            for j in 0..values.len() {
+                let value = values[j]
+                let text = if i == 3 { language_label(es, value) } else { source_label(value) }
+                v.button_box("option$j", text, .Fill, .Fixed(36.0), style, .Filter { index: i, value: value.clone() })
+            }
+        }
+    }
+}
+
+test "Torrentio-shaped streams keep configured paths, filter by five attributes and deduplicate" {
+    let manifest = r#"{"id":"demo","version":"1","name":"Provider","types":["movie","series"],"resources":[{"name":"stream","types":[],"idPrefixes":[]}]}"#
+    let url = manifest_url("stremio://addon.example/config/manifest.json") ?? ""
+    let query = r#"{"resource":"stream","type":"series","id":"tt1:2:4"}"#
+    assert endpoint(url, manifest, query) == .Some("https://addon.example/config/stream/series/tt1%3A2%3A4.json")
+    let addon = Addon { url, data: manifest.clone(), key: "key", info: manifest_info(manifest)? }
+    let data = r#"{"streams":[{"name":"Torrentio\n4K","title":"Show.HDR10+.x265 🇪🇸 🇬🇧","url":"https://media.example/show","behaviorHints":{"videoSize":"4500000"}},{"url":"https://media.example/show"},{"infoHash":"bad"},{"title":"720p.av1","url":"https://media.example/second"}]}"#
+    let list: Vec<Source> = []
+    add_sources(mut list, sources_from_reply(data)?, addon)
+    assert list.len() == 2 && list[0].hints is .Some(h) && h.size == .Some(4500000)
+    let f = StreamFilter { resolution: "4K", range: "HDR", codec: "HEVC", language: "es", provider: "Provider" }
+    assert matches(list[0], f) && !matches(list[1], f)
+    assert filter_options(list, 3).contains("en") && filter_options(list, 0).len() == 2
+    f.language = "ja"
+    assert !matches(list[0], f)
+}
