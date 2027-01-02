@@ -1,0 +1,89 @@
+namespace bloodio
+
+priv const DEBRID_PROVIDERS: [str; 3] = ["realdebrid", "torbox", "premiumize"]
+
+priv fn debrid_name(service: str) -> str {
+    match service {
+        "realdebrid" => "Real-Debrid"
+        "torbox" => "TorBox"
+        "premiumize" => "Premiumize"
+        _ => ""
+    }
+}
+
+priv fn debrid_store(service: str) -> str {
+    "io.github.idsib.bloodio.debrid.$service"
+}
+
+priv fn debrid_valid(p: Profile) -> bool {
+    if p.debrid.is_empty() { return p.debrid_key.is_empty() }
+    !debrid_name(p.debrid).is_empty() && (try std.Uuid.parse(p.debrid_key)).is_ok()
+}
+
+priv fn debrid_action(mut s: App, service: str, token: str)
+    needs { Vault, std.sys.Process, std.sys.Random } {
+    let es = s.p.es
+    let i = s.p.selected
+    let profile = s.p.profiles[i]
+    if s.readonly || s.section != 4 || s.settings.page != 6 || !debrid_valid(profile) { return }
+    s.redraw = true
+    s.notice = tr(es, "Unlock the credential store and try again.", "Desbloquea el almacén de credenciales e inténtalo de nuevo.")
+    if service.is_empty() {
+        if profile.debrid.is_empty() || secret(.Erase, debrid_store(profile.debrid), profile.debrid_key).is_none() { return }
+        s.p.profiles[i].debrid = ""
+        s.p.profiles[i].debrid_key = ""
+        s.notice = tr(es, "Key removed.", "Clave eliminada.")
+    } else {
+        if !profile.debrid.is_empty() || debrid_name(service).is_empty() { return }
+        let value = token.trim()
+        if !token_chars(value) || value.len() < 8 || value.len() > 1024 {
+            s.notice = tr(es, "Copy a valid API key first.", "Primero copia una clave de API válida.")
+            return
+        }
+        let .Ok(uuid) = try std.Uuid.v4() else { return }
+        let key = uuid.text()
+        if secret(.Write, debrid_store(service), key, value).is_none() { return }
+        s.p.profiles[i].debrid = service.clone()
+        s.p.profiles[i].debrid_key = move key
+        s.notice = tr(es, "Key saved for this profile. It will be checked on playback.", "Clave guardada para este perfil. Se comprobará al reproducir.")
+    }
+    s.dirty = true
+}
+
+priv fn debrid_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let profile = s.p.profiles[s.p.selected]
+    settings_group(mut v, "debrid", t) { mut v =>
+        heading(mut v, "title", "Debrid", t, t.font_lg)
+        if profile.debrid.is_empty() {
+            paragraph(mut v, "info", tr(es,
+                "Optional. Configured addons work without a second key. To resolve torrents through your own account, copy its API key and choose a service. The key stays in your system credential store.",
+                "Opcional. Los complementos configurados no necesitan otra clave. Para usar tu cuenta con torrents, copia la clave de API y elige un servicio. La clave se guarda en el almacén de credenciales del sistema."), t.muted, t.font_sm)
+            for service in DEBRID_PROVIDERS {
+                v.row(service, ui.Box { align: .Center }) { mut v =>
+                    line(mut v, "name", debrid_name(service), t.foreground, t.font_md, ui.FACE_MEDIUM)
+                    action(mut v, "link", tr(es, "Paste & save key", "Pegar y guardar clave"), t, false, .Debrid(service.clone()))
+                }
+            }
+        } else {
+            v.row("service", ui.Box { align: .Center }) { mut v =>
+                line(mut v, "name", debrid_name(profile.debrid), t.foreground, t.font_md, ui.FACE_MEDIUM)
+                action(mut v, "unlink", tr(es, "Remove key", "Eliminar clave"), t, false, .Debrid(""))
+            }
+        }
+    }
+}
+
+test "debrid keys stay scoped to the selected profile and never migrate from legacy preferences" {
+    let p = Preferences {}
+    p.profiles[0].debrid = "realdebrid"
+    assert !prefs_valid(p)
+    p.profiles[0].debrid_key = "2773fa71-5ea9-4ebe-852b-7f07eeae83a8"
+    assert prefs_valid(p)
+    assert edit_profile(mut p, "Two", true, 1)
+    assert p.profiles[1].debrid.is_empty() && p.profiles[1].debrid_key.is_empty()
+    let previous = import_profiles(std.json.encode(p)) ?? Preferences {}
+    assert previous.profiles.len() == 2 && previous.profiles[0].debrid_key.is_empty() && previous.profiles[0].debrid.is_empty()
+    p.profiles[0].debrid = "other"
+    assert !prefs_valid(p)
+}

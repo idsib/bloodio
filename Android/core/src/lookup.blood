@@ -1,0 +1,68 @@
+namespace app
+
+priv struct SearchHints {
+    names: Vec<str> = []
+    keys: Vec<str> = []
+    term: str = ""
+}
+
+priv struct Lookup {
+    open: bool = false
+    text: str = ""
+    hints: SearchHints = SearchHints {}
+    pending: bool = false
+    submitted: bool = false
+    movies_done: bool = false
+    series_done: bool = false
+    hits: Vec<Card> = []
+}
+
+priv fn edit_query(mut s: State, move text: str, mut cmds: native.Cmds<Msg>) {
+    let q = text.trim()
+    let hints = SearchHints { term: std.text.lower(q) }
+    let person = s.library.people[s.library.active]
+    if q.is_empty() || title_query(q) {
+        if person.remember {
+            for i in 0..person.searches.len() { add_hint(mut hints, person.searches[person.searches.len()-i-1], true) }
+        }
+        if !q.is_empty() {
+            for item in person.saved { add_hint(mut hints, item.name, true); if hints.names.len() == 6 { break } }
+            for item in s.movie { add_hint(mut hints, item.name, true); if hints.names.len() == 6 { break } }
+            for item in s.series { add_hint(mut hints, item.name, true); if hints.names.len() == 6 { break } }
+            for item in s.anime { add_hint(mut hints, item.name, true); if hints.names.len() == 6 { break } }
+            if q.len() >= 3 && hints.names.len() < 6 { cmds.after(240.0, .Suggest(text.clone())) }
+        }
+    }
+    s.lookup = Lookup { open: true, text: move text, hints: move hints }
+}
+
+priv fn search(mut s: State, raw: str, mut cmds: native.Cmds<Msg>) {
+    let q = raw.trim()
+    if !title_query(q) { return }
+    let key = std.text.lower(q)
+    let i = s.library.active
+    if s.library.people[i].remember {
+        s.library.people[i].searches.retain { name => std.text.lower(name) != key }
+        if s.library.people[i].searches.len() >= 12 { s.library.people[i].searches.drop_front(1) }
+        s.library.people[i].searches.push(q.clone())
+        save(s, mut cmds)
+    }
+    s.lookup = Lookup { open: true, text: move q, submitted: true, pending: true }
+    for item in s.anime {
+        if std.text.lower(item.name).contains(key) { s.lookup.hits.push(item.clone()) }
+    }
+    cmds.blur()
+}
+
+priv fn matches(mut s: State, series: bool, body: str) {
+    if series { s.lookup.series_done = true } else { s.lookup.movies_done = true }
+    let .Ok(p) = try page(std.bytes.of_str(body), 0) else { return }
+    if s.lookup.submitted {
+        let _ = merge_cards(mut s.lookup.hits, move p.items, if series { "series" } else { "movie" }, 0)
+    } else {
+        for item in p.items {
+            add_hint(mut s.lookup.hints, item.name, false)
+            if s.lookup.hints.names.len() == 6 { break }
+        }
+    }
+}

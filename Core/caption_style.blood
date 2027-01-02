@@ -1,0 +1,274 @@
+namespace bloodio
+
+priv const CAPTION_FONTS: [str; 6] = ["Helvetica Neue", "Arial", "Inter", "Open Sans", "Roboto", "Tahoma"]
+priv const CAPTION_COLORS: [(u32, str, str); 7] = [
+    (0xffffff, "White", "Blanco"), (0xffff00, "Yellow", "Amarillo"), (0xffcca2, "Peach", "Melocotón"),
+    (0xff8bab, "Pink", "Rosa"), (0x86eeab, "Green", "Verde"), (0x81d8ff, "Sky blue", "Celeste"), (0, "Black", "Negro"),
+]
+
+@derive(Copy, Eq, std.Json)
+priv struct CaptionStyle {
+    font: u64 = 0,
+    bold: bool = false,
+    shadow: bool = true,
+    shadow_intensity: u64 = 75,
+    shadow_blur: u64 = 24,
+    color: u32 = 0xffffff,
+    opacity: u64 = 100,
+    background: u32 = 0,
+    background_opacity: u64 = 0,
+    position: u64 = 100,
+}
+
+priv fn caption_valid(c: CaptionStyle) -> bool {
+    c.font < CAPTION_FONTS.len() && c.color <= 0xffffff && c.background <= 0xffffff &&
+        c.shadow_intensity <= 100 && c.shadow_blur <= 100 && c.opacity <= 100 && c.background_opacity <= 100 && c.position <= 100
+}
+
+// Older preferences allowed a position override in the advanced mpv field.
+priv fn import_caption_position(mut p: PlayerPrefs) {
+    if !p.config.contains("sub-pos") { return }
+    let .Some(options) = mpv_options(p.config) else { return }
+    let keep: Vec<str> = []
+    for opt in options {
+        if opt.starts_with("--sub-pos=") {
+            p.sub_style.position = std.num.parse_u64(opt[10..opt.len()]) ?? 100
+        } else { keep.push(opt[2..opt.len()].clone()) }
+    }
+    p.config = std.text.join(keep, "; ")
+}
+
+priv fn mpv_color(rgb: u32, opacity: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("#")
+    if opacity < 100 { out.push_hex((opacity * 255 + 50) / 100, 2, .Upper) }
+    out.push_hex(rgb.to_u64(), 6, .Upper)
+    out.to_str() ?? "#FFFFFF"
+}
+
+// Older system libmpv builds use back-color for a box; current ones alias it to shadow-color.
+priv fn caption_options(c: CaptionStyle, size: u64, legacy: bool) -> [(str, str); 11] {
+    let shadow = c.shadow && c.shadow_intensity > 0
+    let blur = c.shadow_blur * 5
+    let box = c.background_opacity > 0
+    let bg = mpv_color(c.background, c.background_opacity)
+    [
+        ("sub-font", CAPTION_FONTS[c.font].clone()),
+        ("sub-font-size", "$size"),
+        ("sub-bold", if c.bold { "yes" } else { "no" }),
+        ("sub-color", mpv_color(c.color, c.opacity)),
+        ("sub-pos", "${c.position}"),
+        ("sub-shadow-color", mpv_color(0, c.shadow_intensity)),
+        ("sub-shadow-offset", if shadow { "2" } else { "0" }),
+        ("sub-blur", if shadow && !box && blur > 0 { "${blur / 100}.${blur / 10 % 10}${blur % 10}" } else { "0" }),
+        // A transparent outline keeps libass blur on the shadow and off the glyphs.
+        ("sub-border-size", if box && !legacy { "3" } else { "0.1" }),
+        ("sub-border-color", if box && !legacy { bg.clone() } else { "#00000000" }),
+        if legacy { ("sub-back-color", move bg) }
+        else { ("sub-border-style", if box { "opaque-box" } else { "outline-and-shadow" }) },
+    ]
+}
+
+@derive(Copy)
+priv enum CaptionChange {
+    Font(u64)
+    Size(u64)
+    Bold
+    Shadow
+    ShadowIntensity(u64)
+    ShadowBlur(u64)
+    Color(u32)
+    Opacity(u64)
+    Background(u32)
+    BackgroundOpacity(u64)
+    Position(u64)
+    Reset
+}
+
+priv fn change_caption(mut s: App, move change: CaptionChange) {
+    let old = s.p.player.sub_style
+    let size = s.p.player.sub_size
+    let c = old
+    match move change {
+        .Font(n) => c.font = n
+        .Size(n) => s.p.player.sub_size = std.num.clamp(n, 12, 96)
+        .Bold => c.bold = !c.bold
+        .Shadow => c.shadow = !c.shadow
+        .ShadowIntensity(n) => c.shadow_intensity = n
+        .ShadowBlur(n) => c.shadow_blur = n
+        .Color(rgb) => c.color = rgb
+        .Opacity(n) => c.opacity = n
+        .Background(rgb) => {
+            c.background = rgb
+            if c.background_opacity == 0 { c.background_opacity = 65 }
+        }
+        .BackgroundOpacity(n) => c.background_opacity = n
+        .Position(n) => c.position = n
+        .Reset => { c = CaptionStyle {}; s.p.player.sub_size = PlayerPrefs {}.sub_size }
+    }
+    if !caption_valid(c) || (c == old && size == s.p.player.sub_size) { return }
+    s.p.player.sub_style = c
+    s.dirty = true
+    s.redraw = true
+    if !s.player.active { return }
+    let legacy = s.player.mpv.legacy_box
+    let before = caption_options(old, size, legacy)
+    let after = caption_options(c, s.p.player.sub_size, legacy)
+    for i in 0..after.len() {
+        if before[i].1 != after[i].1 { enqueue(mut s, mpv_property(after[i].0, after[i].1)) }
+    }
+}
+
+priv fn caption_face(index: u64, bold: bool) -> u8 {
+    ui.FACE_USER + 4 + index.to_u8() * 2 + if bold { 1 } else { 0 }
+}
+
+priv fn caption_font(dir: str, index: u64, bold: bool) -> str {
+    let name = CAPTION_FONTS[index]
+    if name != "Inter" && name != "Open Sans" && name != "Roboto" { return name.clone() }
+    let weight = if bold { "Bold" } else { "Regular" }
+    std.path.join_in(std.path.host_flavor(), dir, "${name.replace(" ", "")}-$weight.ttf")
+}
+
+priv fn caption_preview(mut v: ui.View<Msg>, es: bool, p: PlayerPrefs) {
+    let c = p.sub_style
+    let face = caption_face(c.font, c.bold)
+    let sample = tr(es, "Subtitle preview", "Vista previa")
+    let size = 5.0 + p.sub_size.to_f32() * 0.34
+    let top = 8.0 + (100.0 - size * 1.35) * c.position.to_f32() / 100.0
+    let style = v.style(ui.Style { radius: 14.0, clip_children: true, bg: .Some(ui.Color.from_rgb(0x30394f, 1.0)) })
+    v.col("preview", ui.Box { align: .Center, h: .Fixed(116.0), pad: ui.Insets { top }, style }) { mut v =>
+        let bg = ui.Color.from_rgb(c.background, c.background_opacity.to_f32() / 100.0)
+        let text = ui.Color.from_rgb(c.color, c.opacity.to_f32() / 100.0)
+        v.stack("caption", ui.Box { w: .Hug, h: .Fixed(size * 1.35), pad: ui.Insets.xy(4.0, 0.0),
+            style: v.style(ui.Style { bg: .Some(bg) }) }) { mut v =>
+            if c.shadow && c.shadow_intensity > 0 {
+                // Approximate the soft edge with glyph copies only in this small editor preview.
+                let radius = if c.background_opacity > 0 { 0.0 } else { c.shadow_blur.to_f32() * 0.015 }
+                let taps = if radius > 0.0 { 5u64 } else { 1u64 }
+                let alpha = c.shadow_intensity.to_f32() / 100.0
+                let offsets = [(0.0f32, 0.0f32), (radius, 0.0), (-radius, 0.0), (0.0, radius), (0.0, -radius)]
+                for i in 0..taps {
+                    let (x, y) = offsets[i]
+                    let weight = if taps == 1 { 1.0 } else if i == 0 { 0.5 } else { 0.25 }
+                    v.row_ix(i, ui.Box { w: .Hug, pad: ui.Insets { top: 1.5 + y, left: 1.5 + x } }) { mut v =>
+                        v.text("copy", sample, v.style(ui.Style { color: .Some(ui.Color.from_rgb(0, alpha * weight)), font: font(size, face) }))
+                    }
+                    v.decorative()
+                }
+            }
+            v.text("text", sample, v.style(ui.Style { color: .Some(text), font: font(size, face) }))
+        }
+    }
+}
+
+priv fn caption_colors(mut v: ui.View<Msg>, es: bool, t: hero.theme.Theme, background: bool, selected: u32) {
+    let label = if background { tr(es, "Background", "Fondo") } else { tr(es, "Text color", "Color del texto") }
+    v.row(if background { "background" } else { "color" }, ui.Box { gap: 9.0, align: .Center }) { mut v =>
+        line(mut v, "name", label, t.foreground, t.font_sm, ui.FACE_MEDIUM)
+        for (rgb, en, name) in CAPTION_COLORS {
+            let active = selected == rgb
+            let style = v.style(ui.Style { radius: 15.0, border_w: if active { 2.0 } else { 1.0 },
+                border: .Some(ink(if active { t.accent } else { t.border })),
+                hover_border: .Some(ink(t.foreground)), pressed_border: .Some(ink(t.accent)),
+            })
+            v.col("swatch$rgb", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style }) { mut v =>
+                v.rect("fill", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: v.style(ui.Style { radius: 11.0, bg: .Some(ui.Color.from_rgb(rgb, 1.0)) }) })
+            }
+            v.on_click(.Set(.Caption(if background { .Background(rgb) } else { .Color(rgb) })))
+            v.describe_click_label("$label: ${tr(es, en, name)}")
+            v.describe_radio(active)
+        }
+    }
+}
+
+priv fn caption_editor(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let p = s.p.player
+    let c = p.sub_style
+    let width = if s.player.active { 272.0f32 } else { (settings_inner_width(v.width()) - 24.0) / 2.0 }
+    caption_preview(mut v, es, p)
+    let columns = if !s.player.active && v.width() < 980.0 { 3u64 } else { 6u64 }
+    for row in 0..CAPTION_FONTS.len() / columns {
+        v.row("fonts$row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for i in row * columns..(row + 1) * columns {
+                hero.button(mut v, "font$i", CAPTION_FONTS[i], t, hero.Button {
+                    size: .Sm, variant: if c.font == i { .Primary } else { .Tertiary }, radius: .Md,
+                }, .Set(.Caption(.Font(i))))
+            }
+        }
+    }
+    v.row("weight", ui.Box { gap: 24.0, align: .Center }) { mut v =>
+        toggle_row(mut v, "bold", tr(es, "Bold", "Negrita"), c.bold, t, .Caption(.Bold))
+        toggle_row(mut v, "shadow", tr(es, "Shadow", "Sombra"), c.shadow, t, .Caption(.Shadow))
+    }
+    if c.shadow {
+        v.row("shadow-options", ui.Box { gap: 24.0 }) { mut v =>
+            hero.slider(mut v, "intensity", tr(es, "Shadow intensity (%)", "Intensidad de sombra (%)"), c.shadow_intensity.to_f32(), t,
+                hero.Slider { width }) { n => .Set(.Caption(.ShadowIntensity(n.to_u64()))) }
+            if c.background_opacity == 0 {
+                hero.slider(mut v, "blur", tr(es, "Shadow blur (%)", "Desenfoque (%)"), c.shadow_blur.to_f32(), t,
+                    hero.Slider { width }) { n => .Set(.Caption(.ShadowBlur(n.to_u64()))) }
+            } else {
+                paragraph(mut v, "hint", tr(es, "Set background opacity to 0% for glyph blur.", "Usa un fondo transparente para desenfocar la sombra."), t.muted, t.font_sm)
+            }
+        }
+    }
+    v.row("placement", ui.Box { gap: 24.0 }) { mut v =>
+        hero.slider(mut v, "size", tr(es, "Size", "Tamaño"), p.sub_size.to_f32(), t,
+            hero.Slider { min: 12.0, max: 96.0, width }) { n => .Set(.Caption(.Size(n.to_u64()))) }
+        hero.slider(mut v, "position", tr(es, "Vertical position (%)", "Posición vertical (%)"), c.position.to_f32(), t,
+            hero.Slider { width }) { n => .Set(.Caption(.Position(n.to_u64()))) }
+    }
+    caption_colors(mut v, es, t, false, c.color)
+    caption_colors(mut v, es, t, true, c.background)
+    v.row("opacity", ui.Box { gap: 24.0 }) { mut v =>
+        hero.slider(mut v, "text", tr(es, "Text opacity (%)", "Opacidad del texto (%)"), c.opacity.to_f32(), t,
+            hero.Slider { width }) { n => .Set(.Caption(.Opacity(n.to_u64()))) }
+        hero.slider(mut v, "box", tr(es, "Background opacity (%)", "Opacidad del fondo (%)"), c.background_opacity.to_f32(), t,
+            hero.Slider { width }) { n => .Set(.Caption(.BackgroundOpacity(n.to_u64()))) }
+    }
+    v.row("footer", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        line(mut v, "hint", tr(es, "Text subtitles only", "Solo subtítulos de texto"), t.muted, t.font_sm)
+        action(mut v, "reset", tr(es, "Reset style", "Restablecer estilo"), t, false, .Set(.Caption(.Reset)))
+    }
+}
+
+test "subtitle appearance persists, migrates advanced position and resets independently of playback" {
+    let s = App {}
+    s.p.player = std.json.decode<PlayerPrefs>(r#"{"sub_size":55,"config":"deband=yes; sub-pos=75; scale=lanczos; sub-pos=85"}"#)?
+    import_caption_position(mut s.p.player)
+    assert s.p.player.config == "deband=yes; scale=lanczos" && s.p.player.sub_style.position == 85
+    assert s.p.player.sub_size == 55 && s.p.player.sub_style.shadow
+    change_caption(mut s, .ShadowIntensity(60))
+    change_caption(mut s, .ShadowBlur(45))
+    let custom = media_options(s.p.player, false)
+    assert custom.contains("sub-shadow-color=#99000000") && custom.contains("sub-blur=2.25")
+    change_caption(mut s, .Font(1))
+    change_caption(mut s, .Bold)
+    change_caption(mut s, .Shadow)
+    change_caption(mut s, .Color(0xffcc00))
+    change_caption(mut s, .Opacity(80))
+    change_caption(mut s, .Background(0x102030))
+    change_caption(mut s, .BackgroundOpacity(50))
+    assert s.dirty && s.player.cmds.is_empty()
+    let saved = std.json.decode<Preferences>(std.json.encode(s.p))?
+    assert saved.player.sub_style.shadow_intensity == 60 && saved.player.sub_style.shadow_blur == 45
+    assert prefs_valid(saved) && saved.player.sub_style == s.p.player.sub_style
+    let opts = media_options(saved.player, false)
+    assert opts.contains("sub-blur=0")
+    assert opts.contains("sub-bold=yes") && opts.contains("sub-font=Arial") && opts.contains("sub-pos=85")
+    assert opts.contains("sub-color=#CCFFCC00") && opts.contains("sub-shadow-offset=0")
+    assert opts.contains("sub-border-style=opaque-box") && opts.contains("sub-border-color=#80102030")
+    assert media_options(saved.player, false, "", true).contains("sub-back-color=#80102030")
+    s.player.active = true
+    change_caption(mut s, .Position(62))
+    assert s.player.cmds.len() == 1 && s.player.cmds[0].first == "sub-pos" && s.player.cmds[0].second == "62"
+    change_caption(mut s, .Reset)
+    assert s.p.player.sub_style == CaptionStyle {} && s.p.player.sub_size == 48
+    assert s.p.player.config == "deband=yes; scale=lanczos"
+    for bad in [CaptionStyle { shadow_blur: 101 }, CaptionStyle { shadow_intensity: 101 }, CaptionStyle { font: 6 }, CaptionStyle { background: 0x1000000 }, CaptionStyle { position: 101 },
+        CaptionStyle { opacity: 255 }, CaptionStyle { background_opacity: 101 }] {
+        assert !caption_valid(bad)
+    }
+}

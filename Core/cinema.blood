@@ -1,54 +1,104 @@
 namespace bloodio
 
-priv fn control(s: App, mut v: ui.View<Msg>, key: str, icon: u64, label: str, move msg: PlayerMsg, side: f32 = 44.0) {
-    let id = v.scope_id().child(key)
-    let hover = v.hover_within(id)
-    let lift = v.spring("$key-lift", if hover { 1.0 } else { 0.0 }, motion.SNAP)
+priv fn control(s: App, mut v: ui.View<Msg>, key: str, glyph: u64, label: str, move msg: PlayerMsg, size_hint: f32 = 44.0) {
+    let side = if size_hint == 44.0 && v.width() < 920.0 { 32.0 } else { size_hint }
     let primary = side > 64.0
+    let seek = glyph == 12 || glyph == 13
+    let hot = v.is_hovered(v.scope_id().child(key))
     let style = v.style(ui.Style {
-        bg: .Some(if primary { ui.Color.from_rgb(0xdc1f3a, 1.0) } else { ui.Color.from_rgb(0xffffff, 0.08 + lift * 0.14) }),
-        radius: side * 0.5, scale: 1.0 + lift * 0.08, pressed_opacity: .Some(0.7),
+        bg: .Some(if primary { ui.Color.from_rgb(0xdc1f3a, 0.94) } else { ui.Color.from_rgb(0x101014, if seek { 0.52 } else { 0.04 }) }),
+        border: .Some(ui.Color.from_rgb(0xffffff, if primary || seek { 0.16 } else { 0.0 })), border_w: 1.0,
+        hover_bg: .Some(if primary { ui.Color.from_rgb(0xf32a48, 1.0) } else { ui.Color.from_rgb(0x38383e, 0.92) }),
+        pressed_bg: .Some(ui.Color.from_rgb(0x941128, 0.96)), radius: side * 0.5,
+        scale: if hot { 1.06 } else { 1.0 }, transition: .Curve(motion.SNAP.enter),
     })
     v.col(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style }) { mut v =>
-        picture(mut v, "glyph", s.art.icons[icon], side * 0.48, side * 0.48)
+        let size = if seek { 42.0 } else { side * 0.49 }
+        picture(mut v, "glyph", s.art.icons[32 + glyph], size, size)
         v.decorative()
     }
     v.on_click(.Player(move msg))
     v.describe_click_label(label)
 }
 
+priv fn panel_close(s: App, mut v: ui.View<Msg>) {
+    control(s, mut v, "close", 17, tr(s.p.es, "Close panel", "Cerrar panel"), .Panel(0), 30.0)
+}
+
+priv fn display_time(p: PlayerUi) -> f64 {
+    p.preview ?? (p.seek_target ?? p.position)
+}
+
 priv fn timeline(p: PlayerUi, mut v: ui.View<Msg>, t: hero.theme.Theme, es: bool) {
-    let time = p.preview ?? p.position
+    let enabled = p.seekable && p.duration > 0.0
+    let time = display_time(p)
     let ratio = if p.duration > 0.0 { std.f32.clamp((time / p.duration).to_f32(), 0.0, 1.0) } else { 0.0f32 }
     let buffered = if p.duration > 0.0 { std.f32.clamp(((p.position + p.buffered) / p.duration).to_f32(), 0.0, 1.0) } else { 0.0f32 }
     let width = std.f32.max(1.0, v.width() - 72.0)
-    v.stack("seek", ui.Box { w: .Fixed(width), h: .Fixed(30.0), align: .Center, justify: .Center }) { mut v =>
+    let hot = enabled && (p.preview.is_some() || v.is_hovered(v.scope_id().child("seek")))
+    let focus = std.num.clamp(v.spring("scrubber", if hot { 1.0 } else { 0.0 }, motion.SNAP), 0.0, 1.0)
+    let thickness = 3.0 + 3.0 * focus
+    v.stack("seek", ui.Box { w: .Fixed(width), h: .Fixed(34.0), align: .Center, justify: .Center }) { mut v =>
         for i in 0..3 {
             let extent = if i == 0 { 1.0f32 } else if i == 1 { buffered } else { ratio }
-            let color = if i == 2 { ink(t.accent) } else { ui.Color.from_rgb(0xffffff, if i == 0 { 0.23 } else { 0.42 }) }
+            if extent <= 0.0 || (i == 1 && buffered <= ratio) { continue }
+            let color = if i == 2 { ink(t.accent) } else { ui.Color.from_rgb(0xffffff, if i == 0 { 0.20 } else { 0.32 }) }
             let style = v.style(ui.Style { bg: .Some(color), radius: 3.0 })
             v.row_ix(i, ui.Box { h: .Fill, align: .Center }) { mut v =>
-                v.rect("line", ui.Box { w: .Fixed(width * extent), h: .Fixed(5.0), style })
+                v.rect("line", ui.Box { w: .Fixed(width * extent), h: .Fixed(thickness), style })
             }
         }
-        if p.seekable {
+        if enabled {
             v.row("cursor", ui.Box { h: .Fill, align: .Center }) { mut v =>
-                v.spacer("lead", .Fixed((width - 14.0) * ratio), .Fixed(1.0))
-                v.rect("thumb", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: panel(mut v, t.accent, 7.0) })
+                let size = 9.0 + 6.0 * focus
+                v.spacer("lead", .Fixed(std.f32.clamp(width * ratio - size * 0.5, 0.0, std.f32.max(0.0, width - size))), .Fixed(1.0))
+                v.rect("thumb", ui.Box { w: .Fixed(size), h: .Fixed(size), style: panel(mut v, t.foreground, size * 0.5) })
             }
         }
     }
-    if p.seekable {
+    if enabled {
         v.on_drag() { ev =>
             let value = if ev.kind is .Cancel { -1.0f32 } else { ev.ratio_x() }
             .Some(.Player(.Scrub { ratio: value, commit: ev.kind is .End }))
         }
-        v.describe_range(ratio, 0.0, 1.0, true, true)
+        v.describe_range(time.to_f32(), 0.0, p.duration.to_f32(), true, true)
         v.describe_click_label(tr(es, "Seek", "Posición"))
     }
 }
 
-priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn next_overlay(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
+    let p = s.player
+    let es = s.p.es
+    let .Some(next) = p.upcoming else { return }
+    let sel = s.detail.selection
+    if next.season >= sel.seasons.len() || next.episode >= sel.seasons[next.season].episodes.len() { return }
+    let ep = sel.seasons[next.season].episodes[next.episode]
+    let remaining = std.f64.max(0.0, p.duration - p.position)
+    let w = std.f32.min(width - 72.0, 396.0)
+    let style = v.style(ui.Style { bg: .Some(fade_rgb(t.surface, 0.96)), radius: 16.0,
+        border: .Some(fade_rgb(t.border, 0.8)), border_w: 1.0, fade_enter: true, enter_dy: 8.0, transition: .Curve(motion.SNAP.enter) })
+    v.col("nextCard", ui.Box { w: .Fixed(w), style, pad: ui.Insets.all(14.0), gap: 12.0 }) { mut v =>
+        v.row("episode", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+            let links = s.detail.lookup.chosen
+            episode_preview(s, mut v, t, ep, next.episode, if w < 360.0 { 96.0 } else { 124.0 }, feature_texture(s.art, links.backdrop, links.poster))
+            v.col("details", ui.Box { gap: 8.0 }) { mut v =>
+                let label = tr(es, "Next episode", "Siguiente episodio")
+                line(mut v, "countdown", "$label  ·  ${std.f64.ceil(remaining).to_u64()} s", t.muted, 14.0, ui.FACE_MEDIUM)
+                line(mut v, "title", episode_name(ep, es), t.foreground, 18.0, ui.FACE_SEMIBOLD)
+            }
+        }
+        v.stack("progress", ui.Box { h: .Fixed(4.0) }) { mut v =>
+            v.rect("track", ui.Box { h: .Fill, style: panel(mut v, t.surface_tertiary, 2.0) })
+            v.rect("elapsed", ui.Box { w: .Fixed((w - 28.0) * (1.0 - remaining / COUNTDOWN).to_f32()), h: .Fill, style: panel(mut v, t.accent, 2.0) })
+        }
+        v.row("buttons", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
+            action(mut v, "stay", tr(es, "Cancel autoplay", "Cancelar autoplay"), t, false, .Player(.CancelNext))
+            action(mut v, "advance", tr(es, "Play now", "Ver ahora"), t, true, .Player(.Next))
+        }
+    }
+}
+
+priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, skip: Option<SkipPoint>) {
     let p = s.player
     let es = s.p.es
     let black = ui.Color.from_rgb(0x000000, 1.0)
@@ -65,84 +115,136 @@ priv fn player_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         v.rect("surface", ui.Box.fill())
         v.on_click(.Player(if p.panel > 0 { .Panel(0) } else { .Toggle }))
-        v.describe_click_label(tr(es, "Play or pause", "Reproducir o pausar"))
-        let alpha = v.spring("controls", if p.controls && p.panel == 0 { 1.0 } else { 0.0 }, motion.SETTLE)
+        v.describe_click_label(if p.panel > 0 { tr(es, "Close panel", "Cerrar panel") } else { tr(es, "Play or pause", "Reproducir o pausar") })
+        let alpha = v.spring("controls", if p.controls && p.panel == 0 { 1.0 } else { 0.0 }, motion.SNAP)
         if alpha > 0.01 {
             let style = v.style(ui.Style { opacity: alpha })
             v.col("hud", ui.Box { h: .Fill, style }) { mut v =>
-                let top = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black.with_alpha(0.85), to: black.with_alpha(0.0), vertical: true }) })
-                v.row("header", ui.Box { h: .Fixed(106.0), gap: 18.0, align: .Center, pad: ui.Insets.xy(32.0, 18.0), style: top }) { mut v =>
-                    control(s, mut v, "exit", 12, tr(es, "Back", "Volver"), .Stop)
+                let top = gradient_style(mut v, ui.Color.from_rgb(0x000000, 0.86), ui.Color.clear(), true)
+                v.row("header", ui.Box { h: .Fixed(124.0), gap: 16.0, align: .Center, pad: ui.Insets { left: 32.0, right: 36.0, bottom: 28.0 }, style: top }) { mut v =>
+                    control(s, mut v, "exit", 2, tr(es, "Back", "Volver"), .Stop)
                     line(mut v, "title", shortened(p.label, 95), t.foreground, 21.0, ui.FACE_SEMIBOLD)
-                    picture(mut v, "brand", s.art.mark, 36.0, 36.0)
-                    v.decorative()
                 }
                 v.spacer("above", .Fill, .Fill)
                 if !p.ready || p.cache || !p.error.is_empty() {
                     let status = if !p.error.is_empty() { p.error.clone() }
+                        else if p.builtin && p.path.is_empty() && !p.peer { tr(es, "Resolving video…", "Obteniendo vídeo…") }
+                        else if p.builtin && p.path.is_empty() { tr(es, "Connecting to peers · ${p.peers}", "Conectando con pares · ${p.peers}") }
+                        else if p.cache && p.cache_percent > 0 { tr(es, "Buffering · ${p.cache_percent}%", "Cargando · ${p.cache_percent}%") }
                         else if p.cache { tr(es, "Buffering…", "Cargando…") } else { tr(es, "Opening media…", "Abriendo contenido…") }
-                    v.row("loading", ui.Box { justify: .Center }) { mut v => heading(mut v, "status", status, t, t.font_lg) }
+                    v.row("loading", ui.Box { justify: .Center }) { mut v =>
+                        v.row("badge", ui.Box { w: .Hug, pad: ui.Insets.xy(20.0, 12.0),
+                            style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x18181c, 1.0)), radius: 24.0 }) }) { mut v =>
+                            heading(mut v, "status", status, t, t.font_lg)
+                            if p.interrupted { action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, true, .Player(.RetryPeer)) }
+                        }
+                    }
                 } else {
-                    let step = s.p.player.seek_seconds.to_i64()
-                    v.row("center", ui.Box { align: .Center, justify: .Center, gap: 30.0 }) { mut v =>
-                        control(s, mut v, "back", 21, tr(es, "Back $step seconds", "Retroceder $step segundos"), .SeekRel(-step), 54.0)
-                        control(s, mut v, "play", if p.paused { 10 } else { 11 },
+                    v.row("center", ui.Box { align: .Center, justify: .Center, gap: 24.0 }) { mut v =>
+                        if p.seekable { control(s, mut v, "back", 12, tr(es, "Back 10 seconds", "Retroceder 10 segundos"), .SeekRel(-10), 56.0) }
+                        control(s, mut v, "play", if p.paused { 0 } else { 1 },
                             if p.paused { tr(es, "Play", "Reproducir") } else { tr(es, "Pause", "Pausa") }, .Toggle, 78.0)
-                        control(s, mut v, "forward", 20, tr(es, "Forward $step seconds", "Avanzar $step segundos"), .SeekRel(step), 54.0)
+                        if p.seekable { control(s, mut v, "forward", 13, tr(es, "Forward 10 seconds", "Avanzar 10 segundos"), .SeekRel(10), 56.0) }
                     }
                 }
                 v.spacer("below", .Fill, .Fill)
-                let bottom = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black.with_alpha(0.0), to: black.with_alpha(0.96), vertical: true }) })
-                v.col("footer", ui.Box { gap: 6.0, pad: ui.Insets { left: 36.0, right: 36.0, top: 28.0, bottom: 26.0 }, style: bottom }) { mut v =>
+                let bottom = gradient_style(mut v, ui.Color.clear(), ui.Color.from_rgb(0x000000, 0.95), true)
+                v.col("footer", ui.Box { gap: 6.0, pad: ui.Insets { left: 36.0, right: 36.0, top: 60.0, bottom: 24.0 }, style: bottom }) { mut v =>
                     if !s.notice.is_empty() { line(mut v, "notice", s.notice, t.foreground, 14.0) }
                     timeline(p, mut v, t, es)
-                    v.row("options", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                        control(s, mut v, "mute", if p.muted || p.volume == 0.0 { 14 } else { 13 }, tr(es, "Mute or unmute", "Activar o silenciar audio"), .Mute)
-                        action(mut v, "lower", "−", t, false, .Player(.Volume(-5)))
-                        heading(mut v, "level", "${p.volume.to_u64()}%", t, 14.0)
-                        action(mut v, "higher", "+", t, false, .Player(.Volume(5)))
-                        v.spacer("space", .Fill, .Fixed(1.0))
-                        let time = clock_text((p.preview ?? p.position).to_u64())
-                        heading(mut v, "time", "$time   /   ${clock_text(p.duration.to_u64())}", t, 15.0)
-                        if p.upcoming.is_some() { control(s, mut v, "next", 19, tr(es, "Next episode", "Siguiente episodio"), .Next) }
-                        if p.source.is_some() { control(s, mut v, "sources", 18, tr(es, "Switch source", "Cambiar fuente"), .Panel(2)) }
-                        control(s, mut v, "tracks", 15, tr(es, "Audio & subtitles", "Audio y subtítulos"), .Panel(1))
-                        control(s, mut v, "full", if p.fullscreen { 17 } else { 16 }, tr(es, "Fullscreen", "Pantalla completa"), .Fullscreen)
+                    let tray = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0x18181e, 0.78)), radius: 28.0,
+                        border: .Some(ui.Color.from_rgb(0xffffff, 0.10)), border_w: 1.0,
+                    })
+                    // Equal flexible wings keep the clock centered as tracks and sources change.
+                    let gap = if width < 920.0 { 2.0f32 } else { 8.0f32 }
+                    v.row("options", ui.Box { align: .Center, pad: ui.Insets.xy(8.0, 6.0), style: tray }) { mut v =>
+                        v.row("left", ui.Box { w: .Fill, gap, align: .Center }) { mut v =>
+                            if p.previous.is_some() { control(s, mut v, "previous", 10, tr(es, "Previous episode", "Episodio anterior"), .Previous) }
+                            if p.upcoming.is_some() { control(s, mut v, "next", 9, tr(es, "Next episode", "Siguiente episodio"), .Next) }
+                            v.row("volume-group", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                                control(s, mut v, "mute", if p.muted || p.volume == 0.0 { 4 } else { 3 }, tr(es, "Mute or unmute", "Activar o silenciar audio"), .Mute)
+                                let slider_w = if width < 900.0 { 76.0f32 } else { 118.0f32 }
+                                hero.slider(mut v, "volume", tr(es, "Volume", "Volumen"), p.volume.to_f32(), t,
+                                    hero.Slider { width: slider_w, show_label: false }) { n => .Player(.Level(n)) }
+                            }
+                        }
+                        let time = clock_text(display_time(p).to_u64())
+                        let stamp = if p.duration > 0.0 { "$time  /  ${clock_text(p.duration.to_u64())}" } else { time }
+                        v.text("time", stamp, v.style(ui.Style { color: .Some(ink(t.foreground)), font: ui.Font { tabular_digits: true, ..font(if width < 920.0 { 13.0 } else { 15.0 }, ui.FACE_REGULAR) } }))
+                        v.row("right", ui.Box { w: .Fill, gap, align: .Center, justify: .End }) { mut v =>
+                            if !p.transfer.hash.is_empty() {
+                                control(s, mut v, "statistics", 15, tr(es, "Torrent statistics", "Estadísticas del torrent"), .Panel(STATS_PANEL))
+                            }
+                            control(s, mut v, "information", 16, tr(es, "Now playing", "Reproduciendo"), .Panel(INFO_PANEL))
+                            control(s, mut v, "speed", 14, tr(es, "Playback speed", "Velocidad"), .Panel(SPEED_PANEL))
+                            if p.source.is_some() || p.changing { control(s, mut v, "sources", 8, tr(es, "Switch source", "Cambiar fuente"), .Panel(2)) }
+                            if !p.audio.is_empty() { control(s, mut v, "audio", 11, tr(es, "Audio track", "Pista de audio"), .Panel(4)) }
+                            control(s, mut v, "subtitles", 5, tr(es, "Subtitles", "Subtítulos"), .Panel(1))
+                            control(s, mut v, "full", if p.fullscreen { 7 } else { 6 }, if p.fullscreen { tr(es, "Exit fullscreen", "Salir de pantalla completa") } else { tr(es, "Fullscreen", "Pantalla completa") }, .Fullscreen)
+                        }
                     }
                 }
             }
         }
-        let skip = skip_point(p)
-        let remaining = std.f64.max(0.0, p.duration - p.position)
-        let next = p.auto && p.upcoming.is_some() && p.duration > 0.0 && remaining <= 15.0
+        let next = nearing_end(p, p.position)
         if p.ready && p.panel == 0 && (skip.is_some() || next) {
-            v.col("prompt", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 36.0, bottom: 154.0 } }) { mut v =>
-                v.row("buttons", ui.Box { w: .Hug, gap: 10.0, align: .Center, pad: ui.Insets.all(8.0),
-                    style: v.style(ui.Style { bg: .Some(black.with_alpha(0.75)), radius: 26.0 }) }) { mut v =>
-                    if next {
-                        let label = tr(es, "Next episode", "Siguiente episodio")
-                        action(mut v, "stay", tr(es, "Cancel autoplay", "Cancelar reproducción automática"), t, false, .Player(.CancelNext))
-                        action(mut v, "advance", "$label  ·  ${std.f64.ceil(remaining).to_u64()} s", t, true, .Player(.Next))
-                    } else if skip is .Some(mark) {
-                        let title = if mark.credits { tr(es, "Skip credits", "Saltar créditos") } else { tr(es, "Skip intro", "Saltar intro") }
-                        action(mut v, "skip", title, t, true, .Player(.Skip))
-                    }
+            v.col("prompt", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: 36.0, bottom: 160.0 } }) { mut v =>
+                if next { next_overlay(s, mut v, t, width) }
+                else if skip is .Some(mark) {
+                    let title = if mark.credits { tr(es, "Skip credits", "Saltar créditos") } else { tr(es, "Skip intro", "Saltar intro") }
+                    action(mut v, "skip", title, t, true, .Player(.Skip))
                 }
             }
         }
         if p.panel > 0 {
-            let style = v.style(ui.Style { bg: .Some(ink(t.surface).with_alpha(0.97)), radius: 24.0, clip_children: true })
-            v.row("drawer", ui.Box { h: .Fill, justify: .End, pad: ui.Insets.all(22.0) }) { mut v =>
-                v.col("panel", ui.Box { w: .Fixed(std.f32.min(width - 44.0, 626.0)), h: .Fill, style }) { mut v =>
-                    if p.panel == 1 { track_panel(s, mut v, t) }
-                    else {
-                        v.scroll("streams", ui.Box.fill()) { mut v =>
-                            v.col("choices", ui.Box { pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
-                                v.row("head", ui.Box { align: .Center }) { mut v =>
-                                    line(mut v, "name", tr(es, "Switch source", "Cambiar fuente"), t.foreground, 22.0, ui.FACE_BOLD)
-                                    action(mut v, "done", tr(es, "Done", "Listo"), t, false, .Player(.Panel(0)))
+            let tracks = p.panel == 1 || p.panel == 4
+            let preferred = match p.panel {
+                1 => 480.0f32
+                4 => 354.0
+                SPEED_PANEL => 352.0
+                STATS_PANEL => 376.0
+                INFO_PANEL => 410.0
+                _ => 616.0
+            }
+            let w = std.f32.min(width - 36.0, preferred)
+            let narrow = p.panel == 1 && w < 420.0
+            let page = if tracks { track_page(s, w) } else { TrackPage {} }
+            let message = !s.notice.is_empty() || (p.panel == 1 && (p.sub_loading > 0 || !p.sub_message.is_empty()))
+            let h = if tracks { track_height(page, height, message, narrow) }
+                else if p.panel == SPEED_PANEL { 134.0 } else if p.panel == STATS_PANEL { 212.0 }
+                else if p.panel == INFO_PANEL { if p.card.is_some() { 316.0 } else { 124.0 } }
+                else if p.panel == 3 { 568.0 } else { 460.0 }
+            let style = v.style(ui.Style { radius: 14.0, clip_children: true,
+                bg: .Some(ui.Color.from_rgb(0x17171b, 0.98)), border: .Some(ui.Color.from_rgb(0xffffff, 0.11)), border_w: 1.0,
+                fade_enter: true, enter_dy: 5.0, transition: .Curve(motion.SNAP.enter) })
+            v.row("drawer", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(18.0) }) { mut v =>
+                v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(std.f32.min(height - 36.0, h)), style }) { mut v =>
+                    if tracks { track_panel(s, mut v, t, page, narrow) }
+                    else if p.panel >= SPEED_PANEL { playback_panel(s, mut v, t) }
+                    else if p.panel == 3 {
+                        v.scroll("style", ui.Box.fill()) { mut v =>
+                            v.col("page", ui.Box { gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                    action(mut v, "back", tr(es, "Back", "Volver"), t, false, .Player(.Panel(1)))
+                                    line(mut v, "title", tr(es, "Subtitle style", "Estilo de subtítulos"), t.foreground, 17.0, ui.FACE_SEMIBOLD)
+                                    panel_close(s, mut v)
                                 }
-                                source_rows(s, mut v, t, p.position.to_u64())
+                                caption_editor(s, mut v, t)
+                            }
+                        }
+                    } else {
+                        v.scroll("streams", ui.Box.fill()) { mut v =>
+                            v.col("choices", ui.Box { pad: ui.Insets.all(14.0), gap: 8.0 }) { mut v =>
+                                v.row("head", ui.Box { align: .Center }) { mut v =>
+                                    line(mut v, "name", tr(es, "Switch source", "Cambiar fuente"), t.foreground, 17.0, ui.FACE_SEMIBOLD)
+                                    panel_close(s, mut v)
+                                }
+                                if p.changing {
+                                    if s.detail.loading > 0 { line(mut v, "finding", tr(es, "Finding streams…", "Buscando fuentes…"), t.muted, t.font_sm) }
+                                    else { action(mut v, "find", tr(es, "Find streams", "Buscar fuentes"), t, false, .Find) }
+                                }
+                                source_rows(s, mut v, t)
                             }
                         }
                     }

@@ -1,0 +1,114 @@
+namespace bloodio
+
+// Optional local inference. One bounded audio window and one subprocess per session.
+priv struct Speech {
+    stage: u64 = 0,
+    poll: u64 = 0,
+    deadline: u64 = 0,
+    start: u64 = 0,
+    until: u64 = 0,
+    last: str = "",
+    count: u64 = 0,
+}
+
+priv fn speech_tool(name: str) -> str needs { std.sys.Fs } {
+    let path = "/opt/homebrew/bin/$name"
+    if std.sys.Fs.exists(path) ?? false { path } else { "/usr/local/bin/$name" }
+}
+
+priv fn speech_start(p: PlayerUi, model: str) -> Option<std.sys.IoChild> needs { std.sys.Process, std.sys.Fs } {
+    let extract = p.speech.stage == 1
+    let cmd = std.sys.command(speech_tool(if extract { "ffmpeg" } else { "whisper-cli" }))
+    std.sys.in_dir(mut cmd, p.mpv.dir)
+    if extract {
+        // No network protocols, playlists, external references or video decoding.
+        cmd.args = ["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file",
+            "-format_whitelist", "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpegts,mpeg,flv,ogg",
+            "-threads", "1", "-ss", "${p.speech.start}", "-i", p.path.clone(), "-t", "60", "-vn",
+            "-sn", "-dn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "speech.wav"]
+    } else {
+        cmd.args = ["-m", model.clone(), "-l", "auto", "-t", "2", "-f", "speech.wav", "-osrt", "-of", "speech"]
+    }
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .Null
+    opts.stdout = .Null
+    let .Ok(child) = try std.sys.spawn_io(cmd, opts) else { return .None }
+    child.close_stdin()
+    .Some(move child)
+}
+
+priv fn speech_text(raw: str, start: u64) -> str {
+    let list = cues(raw)
+    list.retain { c => c.start < c.end && c.end <= 61000 }
+    for c in mut list {
+        c.start += start * 1000
+        c.end += start * 1000
+    }
+    srt(list)
+}
+
+priv fn speech_failed(mut s: App) {
+    s.player.speech.stage = 3
+    s.player.sub_message = tr(s.p.es, "Local transcription unavailable. Check Whisper, FFmpeg and the model.", "Transcripción no disponible. Comprueba Whisper, FFmpeg y el modelo.")
+    s.redraw = true
+}
+
+priv fn speech_step(mut s: App, mut task: Option<std.sys.IoChild>, dir: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !s.player.active || !s.player.local || !s.player.ready || !s.p.player.whisper || s.player.sub_manual || s.player.mpv.dir.is_empty() ||
+        s.player.speech.stage == 3 || (s.player.speech.stage == 0 && task.is_some()) {
+        if task.take() is .Some(child) { child.abort() }
+        return
+    }
+    let now = std.sys.Clock.now()
+    if now < s.player.speech.poll { return }
+    s.player.speech.poll = now + 250000000
+    if task.take() is .Some(child) {
+        if now >= s.player.speech.deadline { child.abort(); speech_failed(mut s); return }
+        if (child.wait_within(1) ?? .None).is_none() {
+            if std.mem.replace(mut task, .Some(move child)) is .Some(old) { old.abort() }
+            return
+        }
+        if (child.close_exit() ?? .Unknown) != .Code(0) { speech_failed(mut s); return }
+        if s.player.speech.stage == 2 {
+            let path = "${s.player.mpv.dir}/speech.srt"
+            let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 131072) else { speech_failed(mut s); return }
+            let text = speech_text(std.text.from_utf8_lossy(data.view_of()), s.player.speech.start)
+            let combined = if s.player.speech.until == s.player.speech.start { "${s.player.speech.last}$text" } else { text.clone() }
+            s.player.speech.last = move text
+            s.player.speech.until = s.player.speech.start + 60
+            s.player.speech.stage = 0
+            s.player.sub_message = tr(s.p.es, "Whisper · Local subtitles", "Whisper · Subtítulos locales")
+            if !combined.is_empty() && s.player.position < (s.player.speech.start + 60).to_f64() && s.player.position + 60.0 >= s.player.speech.start.to_f64() {
+                let target = "${s.player.mpv.dir}/generated-${s.player.speech.count % 2}.srt"
+                if (try private_write(target, combined)).is_err() { speech_failed(mut s); return }
+                s.player.speech.count += 1
+                enqueue(mut s, Command { name: "sub-add", first: target, second: "select" })
+            }
+            s.redraw = true
+            return
+        }
+        s.player.speech.stage = 2
+    } else {
+        if s.player.paused || s.player.duration <= 0.0 || s.player.audio.is_empty() || s.player.seek_target.is_some() || s.player.minimized { return }
+        if (s.player.subs.find_index { item => !item.external }).is_some() { s.player.speech.stage = 3; return }
+        let block = s.player.position.to_u64() / 60 * 60
+        let next = if s.player.speech.until == block + 60 { s.player.speech.until } else { block }
+        if next.to_f64() >= s.player.duration || next.to_f64() > s.player.position + 35.0 ||
+            (s.player.speech.until == block + 120 && s.player.speech.start == block + 60) { return }
+        if dir.is_empty() || !std.path.is_abs_in(.Posix, s.player.path) ||
+            !(std.sys.Fs.exists("$dir/ggml-base.bin") ?? false) { speech_failed(mut s); return }
+        s.player.speech.start = next
+        s.player.speech.stage = 1
+        s.player.sub_message = tr(s.p.es, "Whisper · Transcribing…", "Whisper · Transcribiendo…")
+        s.redraw = true
+    }
+    s.player.speech.deadline = now + 180000000000
+    if std.mem.replace(mut task, speech_start(s.player, "$dir/ggml-base.bin")) is .Some(old) { old.abort() }
+    if task.is_none() { speech_failed(mut s) }
+}
+
+test "Whisper captions stay within their local audio window" {
+    let text = speech_text("1\n00:00:02,000 --> 00:00:03,000\nHello\n\n2\n00:02:00,000 --> 00:03:00,000\nOutside\n", 120)
+    assert text.contains("00:02:02,000") && text.contains("Hello") && !text.contains("Outside")
+}

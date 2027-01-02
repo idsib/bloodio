@@ -12,7 +12,7 @@ priv fn details_line(c: Card) -> str {
     let fields: Vec<str> = []
     if c.release is .Some(release) && !release.is_empty() { fields.push(shortened(release, 32)) }
     if c.runtime is .Some(runtime) && !runtime.is_empty() { fields.push(shortened(runtime, 24)) }
-    let rating = std.json.decode<str>(c.rating) ?? ""
+    let rating = display_rating(c)
     if !rating.is_empty() { fields.push("★  ${shortened(rating, 6)}  IMDb") }
     if c.genres is .Some(tags) {
         for i in 0..std.num.min(tags.len(), 3u64) { fields.push(shortened(tags[i], 32)) }
@@ -31,7 +31,7 @@ priv fn direct(src: Source) -> Option<str> {
 }
 
 priv fn playable(src: Source) -> bool {
-    direct(src).is_some() || external(src).is_some() || (src.url.is_none() && torrent_path(src, DEFAULT_SERVER).is_some())
+    direct(src).is_some() || external(src).is_some() || peer_source(src) || !src.service.is_empty()
 }
 
 priv fn title_actions(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
@@ -47,7 +47,7 @@ priv fn title_actions(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: De
         action(mut v, "save", if saved { tr(es, "✓ Saved", "✓ Guardado") } else { tr(es, "+ Library", "+ Biblioteca") }, t, saved, .Save)
         action(mut v, "watched", if watched { tr(es, "✓ Watched", "✓ Visto") } else { tr(es, "Mark watched", "Marcar visto") }, t, false, .Watched)
         for i in 0..info.trailers.len() {
-            if playable(info.trailers[i]) {
+            if direct(info.trailers[i]).is_some() || external(info.trailers[i]).is_some() {
                 action(mut v, "trailer", tr(es, "Trailer", "Tráiler"), t, false, .Play { index: i, trailer: true })
                 break
             }
@@ -55,26 +55,17 @@ priv fn title_actions(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: De
     }
 }
 
-priv fn marquee(s: App, mut v: ui.View<Msg>, info: Details, width: f32) {
+priv fn marquee(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details, width: f32, height: f32) {
     let es = s.p.es
-    let t = theme(true)
     let c = info.item
-    let height = 406.0f32
-    let black = ink(t.background)
-    v.stack("marquee", ui.Box { h: .Fixed(height), style: panel(mut v, t.background, 0.0) }) { mut v =>
-        if c.background is .Some(url) && texture(s.art, url) is .Some(image) {
-            fitted(mut v, "backdrop", image, width, height, true, 0.0)
-            v.decorative()
-        } else if c.poster is .Some(url) && texture(s.art, url) is .Some(image) {
-            v.row("poster", ui.Box { h: .Fill, justify: .End }) { mut v =>
-                fitted(mut v, "artwork", image, height * 0.67, height, true, 0.0)
-            }
-        }
-        let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black, to: black.with_alpha(0.06) }) })
-        let shadow = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black.with_alpha(0.0), to: black.with_alpha(0.86), vertical: true }) })
-        v.rect("shade", ui.Box { h: .Fill, style: fade })
-        v.rect("shadow", ui.Box { h: .Fill, style: shadow })
-        v.col("about", ui.Box { w: .Fixed(std.f32.min(width - 48.0, 660.0)), h: .Fill, gap: 12.0, pad: ui.Insets.xy(32.0, 22.0) }) { mut v =>
+    let copy_w = std.f32.min(std.f32.max(360.0, width * 0.58), 720.0)
+    let frame = v.style(ui.Style { clip_children: true })
+    v.stack("marquee", ui.Box { w: .Fill, h: .Fixed(height), style: frame }) { mut v =>
+        let image = feature_texture(s.art, s.detail.lookup.chosen.backdrop, s.detail.lookup.chosen.poster)
+        backdrop(mut v, t, width, height, image, .None, 1.0)
+        feature_edge(mut v, t)
+        v.col("about", ui.Box { w: .Fixed(copy_w), h: .Fill, gap: 12.0,
+            pad: ui.Insets { left: 40.0, right: 28.0, top: 22.0, bottom: 28.0 } }) { mut v =>
             v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 action(mut v, "back", tr(es, "‹  Back", "‹  Volver"), t, false, .Back)
                 if s.detail.metadata {
@@ -84,19 +75,18 @@ priv fn marquee(s: App, mut v: ui.View<Msg>, info: Details, width: f32) {
                 }
             }
             v.spacer("air", .Fill, .Fill)
-            if c.logo is .Some(url) && texture(s.art, url) is .Some(logo) {
-                let fit = std.f32.min(350.0 / logo.width, 94.0 / logo.height)
+            if s.detail.lookup.chosen.logo is .Some(url) && texture(s.art, url) is .Some(logo) {
+                let fit = std.f32.min(std.f32.min(copy_w - 68.0, 380.0) / logo.width, 104.0 / logo.height)
                 picture(mut v, "title", logo.id, logo.width * fit, logo.height * fit)
                 v.describe_image(c.name)
             } else {
-                line(mut v, "title", c.name, t.foreground, 34.0, ui.FACE_BOLD)
+                line(mut v, "title", c.name, t.foreground, 38.0, ui.FACE_BOLD)
                 v.describe_heading()
             }
             let facts = details_line(c)
             if !facts.is_empty() { line(mut v, "facts", facts, t.foreground, t.font_sm, ui.FACE_MEDIUM) }
             if c.description is .Some(plot) && !plot.is_empty() {
-                let style = v.style(ui.Style { font: font(15.0, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(0xe4e5ee, 1.0)) })
-                v.text_box("description", shortened(plot, 280), .Fill, .Fixed(78.0), style)
+                paragraph(mut v, "description", shortened(plot, if width < 950.0 { 170 } else { 280 }), t.foreground, 15.0)
             }
             title_actions(s, mut v, t, info)
         }
@@ -116,6 +106,18 @@ priv fn episode_date(video: Video, es: bool, now: i64) -> str {
     let date = std.time.format_rfc3339(std.time.Timestamp { ns: release * 1000000000 })
     let day = date[0..10].clone()
     if release > now { tr(es, "Upcoming  ·  $day", "Próximamente  ·  $day") } else { move day }
+}
+
+priv fn episode_preview(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, video: Video, i: u64, w: f32, fallback: Option<Texture> = .None) {
+    let image: Option<Texture> = if video.thumbnail is .Some(link) { texture(s.art, link) } else { .None }
+    if image.is_none() { image = fallback }
+    if image is .Some(pic) {
+        fitted(mut v, "thumbnail", pic, w, w * 0.5625, true, 8.0)
+    } else {
+        v.col("number", ui.Box { w: .Fixed(w), h: .Fixed(w * 0.5625), align: .Center, justify: .Center, style: panel(mut v, t.background, 8.0) }) { mut v =>
+            heading(mut v, "episode", "E${video.episode ?? i + 1}", t, t.font_lg)
+        }
+    }
 }
 
 priv fn episodes(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
@@ -142,27 +144,22 @@ priv fn episodes(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32) {
         let video = season.episodes[i]
         let active = sel.episode == i
         let style = v.style(ui.Style {
-            bg: .Some(ink(if active { t.surface_secondary } else { t.surface })), radius: 14.0,
-            hover_bg: .Some(ink(t.surface_secondary)), border_w: 1.5,
-            border: .Some(if active { ink(t.accent) } else { ui.Color.clear() }),
+            radius: 14.0, border_w: 1.0,
+            bg: .Some(ink(if active { t.surface_secondary } else { t.surface })),
+            hover_bg: .Some(ink(t.surface_secondary)),
+            border: .Some(ink(if active { t.accent } else { t.border })),
         })
         let title = episode_name(video, es)
         v.row_ix(i, ui.Box { h: .Fixed(108.0), gap: 14.0, pad: ui.Insets.all(10.0), align: .Center, style }) { mut v =>
             let w = if width >= 480.0 { 155.0f32 } else { 124.0f32 }
-            if video.thumbnail is .Some(link) && texture(s.art, link) is .Some(image) {
-                fitted(mut v, "thumbnail", image, w, w * 0.5625, true, 8.0)
-            } else {
-                v.col("number", ui.Box { w: .Fixed(w), h: .Fixed(w * 0.5625), align: .Center, justify: .Center, style: panel(mut v, t.background, 8.0) }) { mut v =>
-                    heading(mut v, "episode", "E${video.episode ?? i + 1}", t, t.font_lg)
-                }
-            }
+            episode_preview(s, mut v, t, video, i, w)
             v.col("summary", ui.Box { gap: 4.0 }) { mut v =>
                 line(mut v, "title", title, t.foreground, t.font_sm, ui.FACE_BOLD)
                 let day = episode_date(video, es, s.now)
                 if !day.is_empty() { line(mut v, "released", day, t.muted, t.font_xs) }
                 if video.overview is .Some(plot) {
                     let st = v.style(ui.Style { font: font(13.0, ui.FACE_REGULAR), color: .Some(ink(t.muted)) })
-                    v.text_box("overview", shortened(plot, 180), .Fill, .Fixed(36.0), st)
+                    v.text_box("overview", shortened(plot, 120), .Fill, .Hug, st)
                 }
             }
         }
@@ -198,7 +195,7 @@ priv fn play_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Det
     if position > 0 { line(mut v, "resume", tr(es, "Resume at ${clock_text(position)}", "Continuar en ${clock_text(position)}"), t.muted, t.font_sm) }
     if d.loading > 0 { line(mut v, "loading", tr(es, "Finding streams…", "Buscando fuentes…"), t.muted, t.font_sm) }
     else if d.failures > 0 { line(mut v, "failure", tr(es, "Some providers didn’t respond.", "Algunos proveedores no respondieron."), t.muted, t.font_sm) }
-    source_rows(s, mut v, t, position)
+    source_rows(s, mut v, t)
     if d.loading == 0 {
         if d.searched && d.sources.is_empty() {
             paragraph(mut v, "none", tr(es, "No playable stream found. Choose another episode or add a provider.", "Sin fuentes reproducibles. Elige otro episodio o añade un proveedor."), t.muted, t.font_sm)
@@ -210,44 +207,47 @@ priv fn play_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Det
     }
 }
 
-priv fn source_rows(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, position: u64) {
+priv fn source_rows(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let d = s.detail
     let es = s.p.es
     if d.sources.is_empty() { return }
     let rows = filtered(d, s.player.active)
     stream_filters(s, mut v, t)
-    if d.consent.is_some() {
-        v.col("rights", ui.Box { gap: 10.0, pad: ui.Insets.all(14.0), style: panel(mut v, t.surface_secondary, 16.0) }) { mut v =>
-            paragraph(mut v, "privacy", tr(es,
-                "Only play content you’re authorized to share. Your streaming server will receive the torrent hash. Peers may see its IP address.",
-                "Reproduce solo contenido que puedas compartir. Tu servidor recibirá el hash del torrent. Otros usuarios podrían ver su IP."), t.foreground, t.font_sm)
-            v.row("choices", ui.Box { gap: 8.0 }) { mut v =>
-                action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .CancelSource)
-                action(mut v, "confirm", tr(es, "Authorized · Play", "Autorizado · Ver"), t, true, .Consent)
-            }
-        }
-        return
-    }
     if rows.is_empty() { line(mut v, "empty", tr(es, "No sources match.", "Sin coincidencias."), t.muted, t.font_sm); return }
     let first = std.num.min(d.source_page, (rows.len() - 1) / 6) * 6
     let last = std.num.min(first + 6, rows.len())
     for n in first..last {
         let i = rows[n]
         let item = d.sources[i]
-        let web = direct(item).is_none() && external(item).is_some()
-        let peer = item.url.is_none() && item.hash.is_some()
+        let web = item.hash.is_none() && direct(item).is_none() && external(item).is_some()
         let active = s.player.active && s.player.source == .Some(i)
-        let title = if peer { "P2P" } else if web { tr(es, "Open", "Abrir") } else if s.player.active { tr(es, "Switch", "Cambiar") }
-            else if position > 0 { tr(es, "Resume", "Continuar") } else { tr(es, "Play", "Reproducir") }
-        v.row_ix(i, ui.Box { pad: ui.Insets.all(12.0), align: .Center, gap: 8.0, style: panel(mut v, t.surface, 12.0) }) { mut v =>
+        let peer = !active && peer_source(item)
+        let title = if web { tr(es, "Open", "Abrir") } else if s.player.active { tr(es, "Switch", "Cambiar") }
+            else { tr(es, "Play", "Reproducir") }
+        v.row_ix(i, ui.Box { pad: ui.Insets.all(12.0), align: .Center, gap: 8.0, style: panel(mut v, t.surface, 14.0) }) { mut v =>
             v.col("source", ui.Box { gap: 4.0 }) { mut v =>
                 let name = item.name.clone() ?? tr(es, "Source ${i + 1}", "Fuente ${i + 1}")
                 line(mut v, "provider", source_label(name), t.foreground, t.font_sm, ui.FACE_MEDIUM)
                 let description = item.description.clone() ?? item.title.clone() ?? ""
-                if !description.is_empty() { line(mut v, "description", source_label(description), t.muted, t.font_xs) }
+                if !description.is_empty() { paragraph(mut v, "description", source_label(description), t.muted, t.font_sm) }
+                if item.hash.is_some() {
+                    let meta = torrent_details(item, es)
+                    if !meta.is_empty() { paragraph(mut v, "metadata", meta, t.muted, t.font_xs) }
+                }
             }
-            if active { hero.chip(mut v, "current", tr(es, "Current", "Actual"), t, hero.Chip {}) }
-            else { action(mut v, "play", title, t, true, .Play { index: i, trailer: false }) }
+            if peer {
+                v.on_click(.Play { index: i, trailer: false })
+                v.describe_click_label(tr(es, "Play torrent", "Reproducir torrent"))
+            }
+            if active { hero.chip(mut v, "current", tr(es, "Current", "Actual"), t, hero.Chip { variant: .Secondary }) }
+            else {
+                if peer {
+                    let service = s.p.profiles[s.p.selected].debrid
+                    if !service.is_empty() { action(mut v, "cloud", debrid_name(service), t, false, .Deliver { index: i, delivery: .Debrid }) }
+                    if s.player.active { action(mut v, "server", tr(es, "Server", "Servidor"), t, false, .Deliver { index: i, delivery: .Server }) }
+                }
+                action(mut v, "play", title, t, true, .Play { index: i, trailer: false })
+            }
         }
     }
     if rows.len() > 6 {
@@ -259,13 +259,38 @@ priv fn source_rows(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, position: 
     }
 }
 
+priv fn title_info(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details, width: f32, episodes_width: f32) {
+    let es = s.p.es
+    v.col("left", ui.Box { w: .Fixed(episodes_width), gap: 12.0 }) { mut v =>
+        if !s.detail.lookup.scores.is_empty() {
+            paragraph(mut v, "ratings", std.text.join(s.detail.lookup.scores, "   ·   "), t.foreground, t.font_sm)
+        }
+        if !s.detail.selection.seasons.is_empty() {
+            episodes(s, mut v, t, episodes_width)
+        } else {
+            heading(mut v, "title", shortened(info.item.name, 150), t, t.font_lg)
+            if info.item.description is .Some(plot) && plot.len() > (if width < 950.0 { 170 } else { 280 }) { paragraph(mut v, "plot", shortened(plot, 4096), t.muted, t.font_md) }
+        }
+        if !info.directors.is_empty() {
+            let directors = shortened(std.text.join(info.directors, ", "), 280)
+            paragraph(mut v, "director", tr(es, "Directed by  ·  $directors", "Dirección  ·  $directors"), t.muted, t.font_sm)
+        }
+        if !info.cast.is_empty() {
+            let cast = shortened(std.text.join(info.cast, ", "), 370)
+            paragraph(mut v, "cast", tr(es, "Cast  ·  $cast", "Reparto  ·  $cast"), t.muted, t.font_sm)
+        }
+    }
+}
+
 priv fn title_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Details) {
-    let width = std.f32.max(640.0, v.width() - rail_width(v.width(), s.section))
+    let width = std.f32.max(640.0, v.width() - RAIL_WIDTH)
+    let height = std.f32.max(452.0, v.height() * 0.68)
+    let remaining = std.f32.max(0.0, v.height() - height - title_inset())
     let episodes_width = (width - 88.0) * 0.58
     let es = s.p.es
     v.scroll("details", ui.Box.fill()) { mut v =>
-        marquee(s, mut v, info, width)
-        v.col("lower", ui.Box { gap: 14.0, pad: ui.Insets.xy(32.0, 22.0) }) { mut v =>
+        marquee(s, mut v, t, info, width, height)
+        v.col("lower", ui.Box { min_h: remaining, gap: 14.0, pad: ui.Insets.xy(32.0, 22.0) }) { mut v =>
             if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
             if address(s.confirm) is .Some(link) {
                 v.row("confirm", ui.Box { gap: 10.0, align: .Center }) { mut v =>
@@ -274,24 +299,14 @@ priv fn title_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, info: Detai
                     action(mut v, "open", tr(es, "Open", "Abrir"), t, true, .OpenBrowser)
                 }
             }
-            v.row("content", ui.Box { gap: 24.0 }) { mut v =>
-                v.col("left", ui.Box { w: .Fixed(episodes_width), gap: 12.0 }) { mut v =>
-                    if !s.detail.selection.seasons.is_empty() {
-                        episodes(s, mut v, t, episodes_width)
-                    } else {
-                        heading(mut v, "title", shortened(info.item.name, 150), t, t.font_lg)
-                        if info.item.description is .Some(plot) && plot.len() > 280 { paragraph(mut v, "plot", shortened(plot, 4096), t.muted, t.font_md) }
-                    }
-                    if !info.directors.is_empty() {
-                        let directors = shortened(std.text.join(info.directors, ", "), 280)
-                        paragraph(mut v, "director", tr(es, "Directed by  ·  $directors", "Dirección  ·  $directors"), t.muted, t.font_sm)
-                    }
-                    if !info.cast.is_empty() {
-                        let cast = shortened(std.text.join(info.cast, ", "), 370)
-                        paragraph(mut v, "cast", tr(es, "Cast  ·  $cast", "Reparto  ·  $cast"), t.muted, t.font_sm)
-                    }
+            if width < 890.0 {
+                title_info(s, mut v, t, info, width, width - 64.0)
+                play_options(s, mut v, t, info)
+            } else {
+                v.row("content", ui.Box { gap: 24.0 }) { mut v =>
+                    title_info(s, mut v, t, info, width, episodes_width)
+                    v.col("right", ui.Box { gap: 12.0, pad: ui.Insets.all(18.0), style: panel(mut v, t.surface, 18.0) }) { mut v => play_options(s, mut v, t, info) }
                 }
-                v.col("right", ui.Box { gap: 12.0 }) { mut v => play_options(s, mut v, t, info) }
             }
         }
     }

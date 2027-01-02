@@ -1,0 +1,421 @@
+namespace app
+
+// Desktop box spacing and type scale enter Plasma as constraints, never as a second surface.
+priv fn box(b: ui.Box) -> native.Style {
+    native.Style { gap: b.gap, padding_left: b.pad.left, padding_top: b.pad.top, padding_right: b.pad.right, padding_bottom: b.pad.bottom,
+        width: if b.w is .Fixed(pt) { pt } else { native.UNSET }, height: if b.h is .Fixed(pt) { pt } else { native.UNSET } }
+}
+
+priv fn ink(s: State) -> native.Color { native.rgb(if s.library.light { 0x17171c } else { 0xf6f6f8 }) }
+priv fn surface(s: State) -> native.Color { native.rgb(if s.library.light { 0xeeeef2 } else { 0x1d1d23 }) }
+priv fn muted(s: State) -> native.Color { native.rgb(if s.library.light { 0x51515c } else { 0xa4a4b0 }) }
+priv const RED: native.Color = native.rgb(0xdc1f3a)
+
+priv fn button(s: State, mut v: native.View<Msg>, key: str, label: str, msg: Msg, active: bool = false) {
+    v.col(key, native.Style { background: if active { RED } else { surface(s) },
+        radius: ui.tokens.RADIUS_XL, padding_x: 14.0, height: if s.tv { 39.0 } else { 48.0 },
+        justify: .Center, align: .Center, press_scale: 0.96 }) { v =>
+        v.label(if key == "options" { "Settings" } else if key == "step" { "Next spotlight" } else { label })
+        v.test_id(key)
+        v.on_press(msg.clone())
+        v.lines("caption", label, 1, native.Style { color: if active { native.WHITE } else { ink(s) }, font_size: 14.0, weight: .Semibold })
+    }
+}
+
+priv fn people(s: State, mut v: native.View<Msg>) {
+    let n = s.library.people.len()
+    let width = std.num.clamp((v.env.width - 64.0) / (if v.env.width < 460.0 { 3.0 } else { 5.0 }), 72.0, 126.0)
+    v.col("people", native.Style { flex: 1.0, gap: if v.env.height < 420.0 { 10.0 } else { 24.0 }, align: .Center, justify: .Center }) { v =>
+        v.image("brand", "asset:logo.png", .Contain, native.Style { width: 172.0, height: 36.0 })
+        v.text("who", "Who’s watching?", native.Style { font_size: if s.tv { 34.0 } else { 26.0 }, color: ink(s), weight: .Semibold })
+        v.row("choices", native.Style { gap: 8.0, wrap: true, justify: .Center, max_width: v.env.width - 20.0 }) { v =>
+            for i in 0..std.num.min(n + 1, 8u64) {
+                let name = if i < n { s.library.people[i].name.clone() } else { "Add profile" }
+                v.col("user$i", native.Style { width, align: .Center, padding_y: 8.0, gap: 8.0, radius: 12.0, press_scale: 0.94 }) { v =>
+                    v.label(name)
+                    v.test_id("profile$i")
+                    v.on_press(if i == n { .Go("New profile") } else { .Choose(i) })
+                    let side = width - 18.0
+                    if i < n {
+                        let avatar = s.library.people[i].avatar ?? i
+                        v.image("avatar", "asset:profile$avatar.png", .Contain, native.Style { width: side, height: side })
+                    } else {
+                        v.col("new", native.Style { width: side, height: side, align: .Center, justify: .Center, background: surface(s), radius: 18.0 }) { v =>
+                            v.text("plus", "+", native.Style { color: ink(s), font_size: 34.0 })
+                        }
+                    }
+                    v.lines("name", name, 1, native.Style { color: if i == s.library.active { ink(s) } else { muted(s) }, font_size: 14.0, weight: .Medium })
+                }
+            }
+        }
+        button(s, mut v, "rename", "Rename profile", .Go("Rename"))
+    }
+}
+
+priv fn bar(s: State, mut v: native.View<Msg>) {
+    let full = v.env.width >= 950.0
+    let narrow = v.env.width < 680.0
+    let width = search_width(s, v)
+    v.row("bar", native.Style { height: 60.0, align: .Center, padding_x: 8.0, gap: 6.0 }) { v =>
+        v.row("logo", native.Style { flex: 1.0, align: .Center, gap: 8.0 }) { v =>
+            if !narrow || !s.lookup.open {
+                v.image("brand", if narrow { "asset:symbol.png" } else { "asset:logo.png" }, .Contain, native.Style { width: if narrow { 32.0 } else { 132.0 }, height: 32.0 })
+            }
+            if full { button(s, mut v, "home", section_name(s.library.es,0), .Go("Home"), s.section == "Home") }
+        }
+        search_slot(s, mut v, width)
+        v.row("right", native.Style { flex: 1.0, justify: .End, align: .Center, gap: 6.0 }) { v =>
+            if narrow && s.lookup.open { return }
+            if full { button(s, mut v, "library", section_name(s.library.es,2), .Go("Library"), s.section == "Library") }
+            button(s, mut v, "options", "•••", .Go("Settings"))
+            if narrow { return }
+            let i = s.library.active
+            v.col("switch", native.Style { padding: 3.0 }) { v =>
+                v.label("Switch profile")
+                v.test_id("switch")
+                v.on_press(.Go("profiles"))
+                let avatar = s.library.people[i].avatar ?? i
+                v.image("avatar", "asset:profile$avatar.png", .Contain, native.Style { width: 34.0, height: 34.0 })
+            }
+        }
+    }
+}
+
+priv fn feature(s: State, mut v: native.View<Msg>, c: Card, detail: bool) {
+    let w = v.env.width
+    let h = std.num.clamp(v.env.height * (if detail { 0.54 } else { 0.48 }), 234.0, 410.0)
+    let compact = w < 640.0
+    v.col("hero", native.Style { height: h, overflow: .Hidden, background: surface(s) }) { v =>
+        let img = c.background.clone() ?? (c.poster.clone() ?? "")
+        if !img.is_empty() {
+            v.image("art", img, .Cover, native.Style { position: .Absolute, top: 0.0, left: 0.0, width: w, height: h })
+        }
+        v.col("wash", native.Style { position: .Absolute, top: 0.0, left: 0.0, width: w, height: h,
+            background: native.BLACK.fade(0.94), gradient_to: native.BLACK.fade(if compact { 0.32 } else { 0.04 }), gradient_angle: 90.0 }) { _ => }
+        v.col("copy", native.Style { flex: 1.0, width: if compact { w - 24.0 } else { w * 0.57 },
+            justify: .Center, align: .Start, gap: 9.0, padding_left: if compact { 18.0 } else { 34.0 } }) { v =>
+            v.text("tag", if detail { std.text.upper(c.kind) } else { "SPOTLIGHT" }, native.Style { font_size: 11.0, color: native.WHITE, weight: .Bold, letter_spacing: 1.6 })
+            v.lines("name", c.name, 2, native.Style { color: native.WHITE, font_size: if compact { 24.0 } else { 30.0 }, weight: .Bold })
+            let release = c.release.clone() ?? ""
+            let score = display_rating(c)
+            v.text("year", if score.is_empty() { release } else { "$release    ★ $score" }, native.Style { font_size: 14.0, color: native.WHITE })
+            if h > 260.0 && c.description is .Some(plot) { v.lines("description", shortened(plot, 180), 2, native.Style { color: native.WHITE, font_size: 14.0 }) }
+            v.row("actions", native.Style { gap: 10.0 }) { v =>
+                if detail {
+                    if c.kind == "movie" { button(s, mut v, "play", "Play", .Episode(0), true) }
+                    let exists = s.library.people[s.library.active].saved.find_index { item => item.id == c.id }
+                    button(s, mut v, "save", if exists.is_some() { "Saved ✓" } else { "+ Library" }, .Save)
+                } else {
+                    button(s, mut v, "open", "View details", .Details(spotlight_group(s), s.hero), true)
+                    button(s, mut v, "step", "›", .Step)
+                }
+            }
+        }
+    }
+}
+
+priv fn poster(s: State, mut v: native.View<Msg>, c: Card, group: u64, i: u64, w: f32) {
+    let h = w * 1.46
+    v.col("tile$i", native.Style { width: w, gap: 5.0, radius: 12.0, press_scale: 0.96 }) { v =>
+        v.test_id("tile-$group-$i")
+        v.on_press(.Details(group,i))
+        v.label(c.name)
+        if c.poster is .Some(link) {
+            v.image("poster", link, .Cover, native.Style { width: w, height: h, radius: 10.0, background: surface(s) })
+        } else {
+            v.col("cover", native.Style { width: w, height: h, radius: 10.0, background: surface(s), justify: .Center, padding: 8.0 }) { v =>
+                v.lines("title", c.name, 3, native.Style { color: ink(s), font_size: 14.0 })
+            }
+        }
+        v.lines("name", c.name, 1, native.Style { font_size: 13.0, weight: .Medium, color: ink(s) })
+    }
+}
+
+priv fn shelf(s: State, mut v: native.View<Msg>, label: str, cards: Vec<Card>, group: u64) {
+    if cards.is_empty() { return }
+    let w = std.num.clamp(v.env.width * 0.15, 110.0, 168.0) * (if s.library.prefs.compact { 0.8 } else { 1.0 })
+    v.col("row$group", native.Style { gap: 5.0, padding_top: 14.0 }) { v =>
+        v.row("heading", native.Style { align: .Center, padding_x: 18.0, gap: 16.0 }) { v =>
+            v.text("name", label, native.Style { flex: 1.0, color: ink(s), weight: .Bold, font_size: 18.0 })
+            if group != 2 && group != 5 { button(s, mut v, "all$group", "All  ›", .Go(if group == 0 { "Movies" } else if group == 3 { "Anime" } else { "Series" })) }
+        }
+        v.strip("strip", native.Style { height: w * 1.46 + 40.0, padding_x: 18.0, padding_y: 6.0, gap: 12.0 }, native.ScrollOptions { bars: false }) { v =>
+            v.test_id("static-scroll")
+            for i in 0..std.num.min(cards.len(), 10u64) { poster(s, mut v, cards[i], group, i, w) }
+        }
+    }
+}
+
+priv fn grid(s: State, mut v: native.View<Msg>, list: Vec<Card>, group: u64) {
+    let n = std.num.clamp((v.env.width / (if s.library.prefs.compact { 112.0 } else { 146.0 })).to_u64(), 2u64, 10u64)
+    let w = (v.env.width - 32.0 - (n-1).to_f32() * 12.0) / n.to_f32()
+    let lines = (list.len()+n-1)/n
+    let extra = s.query.is_empty() && ((group == 0 && s.movie_skip > 0) || (group == 1 && s.series_skip > 0))
+    v.list("grid$group", lines + (if extra { 1u64 } else { 0u64 }), w * 1.46 + 38.0, native.Style { flex: 1.0, padding_y: 8.0 }) { v, row =>
+        if row == lines {
+            button(s, mut v, "more", if s.more { "Loading…" } else if s.error.is_empty() { "Load more" } else { "Retry" }, .More)
+            return
+        }
+        v.row("line", native.Style { gap: 12.0, padding_x: 16.0 }) { v =>
+            for i in (row*n)..std.num.min(list.len(), (row+1)*n) { poster(s, mut v, list[i], group, i, w) }
+        }
+    }
+}
+
+priv fn watching(s: State, mut v: native.View<Msg>) {
+    let recent = s.library.people[s.library.active].recent
+    if recent.is_empty() { return }
+    v.text("resume", "Continue watching", native.Style { color: ink(s), weight: .Bold, font_size: 18.0, padding: 16.0 })
+    v.strip("recent", native.Style { height: 146.0, padding_x: 18.0, gap: 12.0 }, native.ScrollOptions { bars: false }) { v =>
+        v.test_id("static-scroll")
+        for j in 0..recent.len() {
+            let i = recent.len()-1-j
+            let row = recent[i]
+            v.col("recent$i", native.Style { width: 184.0, gap: 4.0 }) { v =>
+                v.col("resume", native.Style { height: 91.0, background: surface(s), radius: 10.0, overflow: .Hidden, justify: .End }) { v =>
+                    v.test_id("resume$i")
+                    v.label("Resume ${row.card.name}")
+                    v.on_press(.Continue(i))
+                    if row.card.background is .Some(url) {
+                        v.image("image", url, .Cover, native.Style { position: .Absolute, top: 0.0, left: 0.0, width: 184.0, height: 91.0 })
+                    }
+                    v.lines("name", row.card.name, 1, native.Style { background: native.BLACK.fade(0.7), color: native.WHITE, padding: 6.0, font_size: 13.0 })
+                }
+                v.row("actions", native.Style { align: .Center, justify: .Between }) { v =>
+                    v.text("time", clock_text(row.seconds), native.Style { color: muted(s), font_size: 13.0 })
+                    button(s, mut v, "remove$i", "×", .Remove(i))
+                }
+            }
+        }
+    }
+}
+
+priv fn board(s: State, mut v: native.View<Msg>) {
+    bar(s, mut v)
+    if s.section != "Library" {
+        if !s.custom_done {
+            for item in s.library.addons {
+                if !item.catalog.is_empty() {
+                    v.call("custom","addon","read",argument("${item.base}${item.catalog}")) { move r => .Custom(move r.body) }
+                    break
+                }
+            }
+        }
+        if s.library.kitsu && !s.anime_done && (s.section == "Home" || s.section == "Discover") && (!s.library.cinema || s.movies_done || s.series_done) {
+            v.call("anime", "anime", "read", argument("/catalog/anime/kitsu-anime-trending.json")) { move r => .Anime(move r.body) }
+        }
+        if s.more {
+            let series = s.section == "Series"
+            let skip = if series { s.series_skip } else { s.movie_skip }
+            let path = catalog_path(if series { "series" } else { "movie" }, "", skip)
+            v.call("more$skip", "catalog", "read", argument(path)) { move r => .Data(series, move r.body) }
+        }
+        if s.library.cinema && !s.movies_done { v.call("movies", "catalog", "read", argument(catalog_path("movie", s.query))) { move r => .Data(false, move r.body) } }
+        if s.library.cinema && !s.series_done { v.call("series", "catalog", "read", argument(catalog_path("series", s.query))) { move r => .Data(true, move r.body) } }
+    }
+    let saved = s.library.people[s.library.active].saved
+    if s.section == "Library" {
+        if saved.is_empty() { button(s, mut v, "empty", "Library empty   ·   Browse", .Go("Home")) }
+        else { grid(s, mut v, saved, 2) }
+    } else if s.movie.is_empty() && s.series.is_empty() && s.anime.is_empty() && s.custom.is_empty() {
+        if !s.library.cinema && !s.library.kitsu && s.library.addons.is_empty() { button(s,mut v,"install",section_name(s.library.es,3),.Go("Addons")) }
+        else if (!s.library.cinema || (s.movies_done && s.series_done)) && (!s.library.kitsu || s.anime_done) { button(s, mut v, "retry", "No results   ·   Retry", .Retry) }
+        else { v.text("wait", "Loading…", native.Style { color: muted(s), padding: 18.0 }) }
+    } else if s.section == "Movies" { grid(s, mut v, s.movie, 0) }
+    else if s.section == "Anime" { grid(s, mut v, s.anime, 3) }
+    else if s.section == "Series" { grid(s, mut v, s.series, 1) }
+    else {
+        v.scroll("browse", native.Style { flex: 1.0 }) { v =>
+            v.test_id("static-scroll")
+            if s.library.prefs.spotlight && s.section == "Home" {
+                let group = spotlight_group(s)
+                let cards = if group == 3 { s.anime } else if group == 1 { s.series } else { s.movie }
+                if s.hero < cards.len() { feature(s,mut v,cards[s.hero],false) }
+            }
+            if s.section == "Home" && s.library.people[s.library.active].remember { watching(s, mut v) }
+            if !s.library.prefs.board && s.section == "Home" { button(s,mut v,"discover",section_name(s.library.es,1),.Go("Discover")); return }
+            shelf(s, mut v, tr(s.library.es,"Movies","Películas"), s.movie, 0)
+            shelf(s, mut v, "Series", s.series, 1)
+            shelf(s, mut v, "Anime Kitsu", s.anime, 3)
+            shelf(s, mut v, section_name(s.library.es,3), s.custom, 5)
+        }
+    }
+}
+
+priv fn panel(s: State, mut v: native.View<Msg>) {
+    let title = s.screen
+    v.row("header", native.Style { padding_x: 16.0, height: 58.0, align: .Center, gap: 16.0 }) { v =>
+        button(s, mut v, "back", tr(s.library.es,"‹  Back","‹  Atrás"), .Back)
+        v.text("title", if title == "streams" { "Playback options" } else if title == "detail" { "Details" } else { name_of(s.library.es,title) }, native.Style { color: ink(s), weight: .Bold, font_size: 20.0 })
+    }
+    if !s.error.is_empty() { v.text("error", s.error, native.Style { color: ink(s), padding: 12.0 }) }
+    if (title == "detail" || title == "streams") && s.detail is .Some(card) {
+        let detail = title == "detail"
+        if !detail && !s.subtitles_done && s.library.prefs.discover {
+            let path = "/subtitles/${card.kind}/${s.video}.json"
+            let endpoint = subtitle_endpoint(s.library)
+            if !endpoint.is_empty() {
+                v.call("captions-${s.video}","captions","read",argument("$endpoint$path")) { move r => .Captions(move r.body) }
+            }
+        }
+        if !s.request.is_empty() {
+            if detail { v.call("episodes", if card.id.starts_with("kitsu:") { "anime" } else { "catalog" }, "read", argument("/meta/series/${card.id}.json")) { move r => .Result(move r.body) } }
+            else { v.call("links", "addon", "read", argument("${s.addon}/stream/${card.kind}/${s.video}.json")) { move r => .Result(move r.body) } }
+            v.text("wait", "Loading…", native.Style { color: muted(s), padding: 12.0 })
+        } else if !s.error.is_empty() {
+            button(s, mut v, "retry", "Retry", .Retry)
+            if !detail { button(s, mut v, "provider", "Change add-on", .Go("Addons")) }
+        }
+        let rows = if detail { s.episodes } else { s.links }
+        let offset = if detail { 1u64 } else { 0u64 }
+        let first = std.num.clamp(v.env.height * 0.54, 234.0, 410.0)
+        v.feed("entries", rows.len()+offset, { i => if i < offset { first } else { 58.0 } }, native.Style { flex: 1.0 }) { v, i =>
+            if detail && i == 0 { feature(s, mut v, card, true) }
+            else {
+                let j = i-offset
+                v.col("item", native.Style { padding_x: 16.0, padding_y: 5.0 }) { v =>
+                    button(s, mut v, "play$j", rows[j].label, if detail { .Episode(j) } else { .Select(j) })
+                }
+            }
+        }
+    } else if title == "Settings" || preference_page(title) || title == "Language" {
+        settings_shell(s, mut v, title)
+    } else {
+        v.scroll("options", native.Style { flex: 1.0 }) { v =>
+            v.test_id("static-scroll")
+            v.col("form", box(ui.Box { gap: 12.0, pad: ui.Insets { left: 18.0, right: 18.0, top: 10.0, bottom: 18.0 } })) { v =>
+                if title == "Avatar" {
+                    v.row("pictures", native.Style { gap: 10.0, wrap: true, justify: .Center }) { v =>
+                        for i in 0..12u64 {
+                            let user = s.library.active
+                            let active = (s.library.people[user].avatar ?? user) == i
+                            v.col("picture$i", native.Style { padding: 5.0, radius: 40.0, background: if active { RED } else { surface(s) } }) { v =>
+                                v.label("Profile picture ${i+1}")
+                                v.test_id("picture$i")
+                                v.on_press(.Avatar(i))
+                                v.image("avatar", "asset:profile$i.png", .Contain, native.Style { width: 62.0, height: 62.0 })
+                            }
+                        }
+                    }
+                } else {
+                    let url = title == "Add-on" || title == "Open"
+                    v.field("input", s.input, native.Field { placeholder: if url { "https://…" } else { "Profile name" },
+                        secure: url, autocorrect: false, autofocus: true, max_length: if url { 4096 } else { 160 }, return_key: .Done, placeholder_color: muted(s) },
+                        native.Style { height: 50.0, color: ink(s), background: surface(s), padding_x: 16.0, radius: 16.0, font_size: 16.0 }) { move value => .Edit(move value) }
+                    v.on_submit(.Submit)
+                    button(s, mut v, "ok", if title == "Open" { "Play" } else { "Save" }, .Submit, true)
+
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    if !s.loaded { v.load("library") { move r => .Load(move r.body) } }
+    if s.screen == "board" { v.listen("find","device","find","[]") { move _ => .Find } }
+    if s.screen != "profiles" { v.listen("back","device","back","[]") { move _ => .Back } }
+    if s.screen == "streams" { v.listen("progress","media","progress","[]") { move r => .Progress(move r.body) } }
+    if s.loaded && s.screen == "board" && s.section == "Home" && s.library.prefs.board && s.library.prefs.spotlight && spotlight_count(s) > 1 {
+        v.every("spotlight-clock", 1000.0, .ClockTick)
+    }
+    if s.resume_lookup && s.detail is .Some(card) {
+        v.call("resume-episodes", if card.id.starts_with("kitsu:") { "anime" } else { "catalog" }, "read", argument("/meta/series/${card.id}.json")) { move r => .ResumeEpisodes(move r.body) }
+    }
+    if !s.upcoming.is_empty() && s.following.is_empty() {
+        v.call("queue-${s.upcoming}", "addon", "read", argument("${s.addon}/stream/series/${s.upcoming}.json")) { move r => .Queued(move r.body) }
+    }
+    let name = "${s.screen}-${s.section}"
+    v.col(name, native.Style { flex: 1.0, background: native.rgb(if s.library.light { 0xfafafa } else { 0x07070a }),
+        padding_top: v.env.top, padding_bottom: if s.screen == "board" { v.env.bottom } else { std.num.max(v.env.keyboard,v.env.bottom) }, padding_left: v.env.left, padding_right: v.env.right }) { v =>
+        v.test_id(name)
+        if s.loaded {
+            if s.screen == "profiles" {
+                let content = if s.library.people.len() >= 5 { 590.0 } else { 390.0 }
+                if v.env.height < content {
+                    v.scroll("compact", native.Style { flex: 1.0 }) { v =>
+                        v.test_id("static-scroll")
+                        v.col("wrapper", native.Style { height: content }) { v => people(s, mut v) }
+                    }
+                } else { people(s, mut v) }
+            }
+            else if s.screen == "board" { board(s, mut v); suggestions(s, mut v) }
+            else { panel(s, mut v) }
+        }
+    }
+}
+
+priv fn search_width(s: State, v: native.View<Msg>) -> f32 {
+    let limit = v.env.width - v.env.left - v.env.right
+    let small = std.num.min(238.0, limit - 132.0)
+    let large = std.num.min(440.0, limit - (if limit < 680.0 { 28.0 } else if limit < 950.0 { 310.0 } else { 500.0 }))
+    if s.lookup.open { large } else { small }
+}
+
+priv fn search_slot(s: State, mut v: native.View<Msg>, width: f32) {
+    let open = s.lookup.open
+    let es = s.library.es
+    v.row("search", native.Style { width, height: 38.0, gap: 8.0, radius: 19.0, padding_x: 14.0, align: .Center, justify: .Center,
+        border_width: 1.0, border_color: if open { RED } else { muted(s).fade(0.35) }, background: surface(s).fade(0.78) }) { v =>
+        if !open {
+            v.on_press(.Find)
+            v.label(tr(es,"Search","Buscar"))
+            v.test_id("search")
+        } else { v.test_id("search-edit") }
+        v.image("icon", if s.library.light { "asset:searchblack.png" } else { "asset:search.png" }, .Contain, native.Style { width: 17.0, height: 17.0 })
+        if open {
+            v.field("term", s.lookup.text, native.Field { placeholder: tr(es,"Search","Buscar"), placeholder_color: muted(s), max_length: 160, autofocus: true, autocorrect: false, return_key: .Search },
+                native.Style { flex: 1.0, height: 36.0, font_size: 14.0, weight: .Medium, color: ink(s), radius: 18.0 }) { move value => .Type(move value) }
+            v.on_submit(.Search(s.lookup.text.clone()))
+            if !s.tv {
+                v.col("clear", native.Style { width: 28.0, height: 36.0, align: .Center, justify: .Center }) { v =>
+                    v.label(tr(es,"Close search","Cerrar búsqueda"))
+                    v.on_press(.Dismiss)
+                    v.text("x","×",native.Style { color: muted(s), font_size: 19.0 })
+                }
+            }
+        } else {
+            v.text("label", tr(es,"Search","Buscar"), native.Style { color: ink(s), font_size: 14.0, weight: .Medium })
+        }
+    }
+}
+
+priv fn suggestions(s: State, mut v: native.View<Msg>) {
+    if !s.lookup.open { return }
+    let q = s.lookup.text.trim()
+    let recent = q.is_empty()
+    let results = s.lookup.submitted
+    let count = if results { s.lookup.hits.len() } else { s.lookup.hints.names.len() }
+    let loading = s.library.cinema && (!s.lookup.movies_done || !s.lookup.series_done)
+    if s.lookup.pending && s.library.cinema {
+        let mode = if results { "results" } else { "preview" }
+        if !s.lookup.movies_done { v.call("movie-$mode-$q", "catalog","read",argument(catalog_path("movie",q))) { move r => .Matches(false, move r.body) } }
+        if !s.lookup.series_done { v.call("series-$mode-$q", "catalog","read",argument(catalog_path("series",q))) { move r => .Matches(true, move r.body) } }
+    }
+    if count == 0 && !results { return }
+    let w = std.num.min(440.0, v.env.width - 28.0)
+    let h = std.num.min(std.num.max(50.0,v.env.height-v.env.top-78.0-std.num.max(v.env.bottom,v.env.keyboard)),
+        16.0+std.num.max(1u64,count).to_f32()*48.0 + (if recent { 50.0 } else { 0.0 }))
+    v.col("suggestions", native.Style { position: .Absolute, top: v.env.top+56.0, left: (v.env.width-w)/2.0, width: w, height: h,
+        background: surface(s), padding: 8.0, radius: 15.0, overflow: .Hidden }) { v =>
+        if recent {
+            v.row("history",native.Style { align: .Center, height: 50.0, padding_x: 8.0 }) { v =>
+                v.text("recent",tr(s.library.es,"Recent searches","Búsquedas recientes"),native.Style { flex: 1.0, font_size: 13.0, color: muted(s) })
+                button(s,mut v,"clear",tr(s.library.es,"Clear","Borrar"),.ClearSearch)
+            }
+        }
+        if count == 0 { v.text("empty",if loading { "…" } else { tr(s.library.es,"No results","Sin resultados") }, native.Style { color: ink(s), padding: 6.0 }) }
+        else {
+            v.list("suggest",count,48.0,native.Style { flex: 1.0 }) { v,i =>
+                let label = if results { s.lookup.hits[i].name } else { s.lookup.hints.names[i] }
+                v.row("choice",native.Style { height: 46.0, padding_x: 10.0, gap: 10.0, align: .Center, radius: 10.0 }) { v =>
+                    v.test_id("suggest$i")
+                    v.label(label)
+                    v.on_press(if results { .Details(4,i) } else { .Search(label.clone()) })
+                    v.lines("name",label,1,native.Style { flex: 1.0, color: ink(s), font_size: 14.0 })
+                    if results { v.text("kind",s.lookup.hits[i].kind,native.Style { color: muted(s), font_size: 12.0 }) }
+                }
+            }
+        }
+    }
+}

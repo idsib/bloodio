@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/env"
+stage="$ref/native"
+vm="$ref/vm/share"
+intel=false
+if [[ $(uname -sm) == 'Darwin x86_64' ]]; then
+    intel=true
+    stage="$vm/android"
+fi
+mkdir -p "$stage/out"
+python3 Android/scripts/stage.py "$stage"
+hash=$(find "$stage/project/src" "$stage/project/.blood-native" "$stage/layout/src" Android/scripts/{native,bootstrap,stage.py} -type f | LC_ALL=C sort | while read -r name; do shasum -a 256 "$name"; done | shasum -a 256)
+if [[ ! -s "$stage/out/libbloodapp.so" || ! -s "$stage/out/liblayout.so" || $hash != "$(cat "$stage/hash" 2>/dev/null || true)" ]]; then
+    cat > "$stage/compile" <<'BUILD'
+set -e
+(cd tests && blood test app --engine vm)
+(cd project && blood check bn_host && blood build bn_host --release --emit cdylib --target android-arm64 -o "$dest/libbloodapp.so")
+(cd layout && blood build layout --release --rt-prefix bnl --emit cdylib --target android-arm64 -o "$dest/liblayout.so")
+BUILD
+    if $intel; then
+        [[ ! -f $vm/job && $(cat "$vm/status") != waiting ]] || { echo 'VM busy'; exit 1; }
+        cat > "$vm/next" <<'JOB'
+set -e
+export LD_LIBRARY_PATH=/port/libs
+mkdir -p /work/android
+cd /work/android
+for dir in layout project tests; do cp -R /port/android/$dir .; done
+export dest=/port/android/out
+sh /port/android/compile
+JOB
+        echo waiting > "$vm/status"
+        mv "$vm/next" "$vm/job"
+        for ((i=0;i<360;i++)); do
+            [[ -f "$vm/job" || $(cat "$vm/status") == waiting ]] || break
+            sleep 1
+        done
+        tail -c 850 "$vm/result"
+        [[ $(cat "$vm/status") == 0 ]] || { echo 'Check vfkit VM'; exit 1; }
+    else
+        (cd "$stage" && dest="$stage/out" sh compile)
+    fi
+    echo "$hash" >"$stage/hash"
+fi
+Android/scripts/link "$stage/out"

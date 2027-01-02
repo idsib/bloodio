@@ -33,25 +33,79 @@ priv struct Feed {
 
 priv struct Browse {
     feeds: Vec<Feed> = [],
-    feed: u64 = 0,
-    genre: str = "",
-    search: str = "",
     query: str = "",
-    titles: Vec<Card> = [],
-    next: Option<u64> = .None,
-    loading: u64 = 0,
-    failed: bool = false,
     generation: u64 = 0,
 }
 
+priv const SPOTLIGHT_LIMIT: u64 = 10
+priv const SPOTLIGHT_INTERVAL: i64 = 7
+
+priv struct Spotlight {
+    source: str = "",
+    title: str = "",
+    addon: str = "",
+    kind: str = "",
+    id: str = "",
+    cards: Vec<Card> = [],
+    index: u64 = 0,
+    previous: Option<u64> = .None,
+    last: i64 = 0,
+    pan: f32 = 0.0,
+    pan_at: u64 = 0,
+    loaded: bool = false,
+    ticket: u64 = 0,
+    failed: bool = false,
+    fetched: i64 = 0,
+}
+
+priv struct Row {
+    key: str = "",
+    title: str = "",
+    addon: str = "",
+    kind: str = "",
+    id: str = "",
+    genre: str = "",
+    anime: bool = false,
+    search: bool = false,
+    paged: bool = false,
+    cards: Vec<Card> = [],
+    next: Option<u64> = .None,
+    loaded: bool = false,
+    waiting: Vec<u64> = [],
+    fetched: i64 = 0,
+    failed: bool = false,
+    generation: u64 = 0,
+    page: u64 = 0,
+    offset: f32 = 0.0,
+    slide: ShelfMotion = ShelfMotion {},
+}
+
+priv struct MetaCache {
+    key: str,
+    details: Details,
+    at: i64,
+    bytes: u64,
+}
+
+priv const META_FRESH: i64 = 21600
+priv const META_KEEP: i64 = 604800
+priv const META_CACHE_LIMIT: u64 = 96
+priv const META_BYTES: u64 = 16777216
+
 priv struct Inspector {
     details: Option<Details> = .None,
+    lookup: Lookup = Lookup {},
     selection: Selection = Selection {},
     metadata: bool = false,
+    provider: str = "",
+    meta_waiting: Vec<u64> = [],
+    cinemeta_only: bool = false,
+    candidate: Option<Details> = .None,
+    candidate_bytes: u64 = 0,
     failed: bool = false,
-    remaining: Vec<Work> = [],
     generation: u64 = 0,
     sources: Vec<Source> = [],
+    resume_source: Option<(Source, bool)> = .None,
     loading: u64 = 0,
     searched: bool = false,
     failures: u64 = 0,
@@ -59,7 +113,6 @@ priv struct Inspector {
     episode_page: u64 = 0,
     source_page: u64 = 0,
     filters: StreamFilter = StreamFilter {},
-    consent: Option<u64> = .None,
     video: str = "",
 }
 
@@ -68,7 +121,7 @@ priv fn add_feeds(mut b: Browse, addon: Addon) {
         if !cat.browsable || cat.kind.is_empty() || cat.id.is_empty() { continue }
         let feed = Feed {
             key: addon.key.clone(), kind: cat.kind.clone(), name: cat.name.clone() ?? cat.id.clone(), id: cat.id.clone(),
-            genres: cat.genres.clone(), paged: cat.paged, required: cat.genre_required,
+            genres: cat.filters.genres.clone(), paged: cat.filters.skip, required: cat.filters.required.contains("genre"),
         }
         b.feeds.push(feed.clone())
         if addon.key == CINEMETA && cat.kind == "series" && (cat.id == "top" || cat.id == "imdbRating") {
@@ -81,7 +134,7 @@ priv fn add_feeds(mut b: Browse, addon: Addon) {
     }
 }
 
-priv fn install(mut s: App, url: str, key: str) {
+priv fn install(mut s: App, url: str, key: str, aio: bool = false) {
     let .Some(link) = manifest_url(url) else {
         s.notice = tr(s.p.es, "Use a public HTTPS manifest address.", "Usa un manifiesto con dirección HTTPS pública.")
         return
@@ -98,11 +151,23 @@ priv fn install(mut s: App, url: str, key: str) {
         return
     }
     s.installing.push(link.clone())
-    s.queue.push(Work { job: .Install, request: Request { url: move link, limit: 524288 }, key: key.clone() })
+    if aio { s.providers.installing = true }
+    s.queue.push(Work { job: .Install, request: Request { url: move link, limit: 524288 }, key: key.clone(), target: if aio { "AIOMetadata" } else { "" } })
 }
 
 priv fn restore_addons(mut s: App) needs { std.sys.Process, Vault } {
+    // A rebuilt app may need Keychain authorization for configured manifests.
+    // The first window is already open. Use the same access path as Reconnect.
     for i in 0..s.p.installed.len() { restore_addon(mut s, i) }
+    if std.os.target() is .MacOs {
+        let allowed = 0u8
+        if Vault.interaction(mut allowed) == 0 && allowed != 0 && Vault.allow(0) == 0 {
+            defer { let _ = Vault.allow(allowed) }
+            restore_providers(mut s)
+            return
+        }
+    }
+    restore_providers(mut s)
 }
 
 priv fn restore_addon(mut s: App, i: u64) needs { std.sys.Process, Vault } {
@@ -110,10 +175,9 @@ priv fn restore_addon(mut s: App, i: u64) needs { std.sys.Process, Vault } {
     let key = s.p.installed[i].key.clone()
     let url = if preset(key) { key.clone() } else { secret(.Read, ADDON_SERVICE, key) ?? "" }
     if url.is_empty() {
-        s.notice = tr(s.p.es, "An addon could not be unlocked.", "No se pudo desbloquear un complemento.")
+        s.notice = tr(s.p.es, "An addon is locked. Choose Retry in Addons to unlock it.", "Hay un complemento bloqueado. Pulsa Reintentar en Complementos para desbloquearlo.")
         return
     }
-    s.notice = ""
     install(mut s, url, key)
 }
 
@@ -146,13 +210,19 @@ priv fn installed(mut s: App, work: Work, move info: Manifest, move data: str)
         }
         s.p.installed.push(Installation { key: key.clone(), name: info.name.clone(), id: info.id.clone() })
         s.dirty = true
-        s.notice = tr(s.p.es, "Addon installed.", "Complemento instalado.")
+        s.notice = if s.section >= 3 { tr(s.p.es, "Addon installed.", "Complemento instalado.") } else { "" }
     }
     let addon = Addon { key: move key, url: work.request.url.clone(), data: move data, info: move info }
+    let before = s.browse.feeds.len()
     add_feeds(mut s.browse, addon)
+    if s.detail.searched && !s.detail.metadata && !s.player.active { query_streams(mut s.queue, mut s.detail, addon) }
     s.addons.push(move addon)
-    if s.browse.loading == 0 && s.browse.titles.is_empty() && !s.browse.feeds.is_empty() && (s.p.board || s.section == 1) {
-        browse(mut s, false)
+    s.meta_cache.clear()
+    if s.detail.details.is_none() && ((s.browse.feeds.len() != before && (s.section == 1 ||
+        (s.section == 0 && (s.p.board || s.p.spotlight)))) || (s.section == 1 && !s.browse.query.is_empty())) {
+        reload_rows(mut s)
+    } else if s.section == 2 || s.section == 3 || s.detail.details.is_some() {
+        s.refresh_art = true
     }
 }
 
@@ -164,142 +234,869 @@ priv fn uninstall(mut s: App, index: u64) needs { std.sys.Process, Vault } {
         return
     }
     if (try s.p.installed.remove(index)).is_err() { return }
+    s.menu = ""
     s.dirty = true
     s.addons.retain { addon => addon.key != key }
+    s.meta_cache.clear()
+    s.catalogs.clear()
+    s.reads.clear()
+    s.queue.retain { w => w.job != .Catalog }
+    s.rows.clear()
+    if s.spotlight.addon == key {
+        s.p.spotlight_source = ""
+        clear_spotlight(mut s)
+    } else if s.spotlight.ticket != 0 { clear_spotlight(mut s) }
     s.browse = Browse { generation: s.browse.generation + 1 }
     for addon in s.addons { add_feeds(mut s.browse, addon) }
     leave_title(mut s)
-    if s.p.board && !s.browse.feeds.is_empty() { browse(mut s, false) }
-    refresh_cards(mut s)
+    s.refresh_art = true
+    if s.section <= 2 { reload_rows(mut s) }
 }
 
-priv fn enqueue_catalog(mut s: App, key: str, query: Query, offset: u64) {
-    for addon in s.addons {
-        if addon.key != key { continue }
-        let .Some(url) = endpoint(addon.url, addon.data, std.json.encode(query)) else { return }
-        s.queue.push(Work { job: .Catalog, request: Request { url: move url }, key: key.clone(), generation: s.browse.generation, offset })
-        s.browse.loading += 1
-        return
-    }
-}
-
-priv fn browse(mut s: App, more: bool) {
-    if more && (s.browse.loading != 0 || s.browse.next.is_none()) { return }
-    s.browse.generation += 1
-    s.queue.retain { w => w.job != .Catalog }
-    s.browse.loading = 0
-    s.browse.failed = false
-    s.menu = ""
-    if !more {
-        s.browse.titles.clear()
-        s.browse.next = .None
-        s.grid_page = 0
-        refresh_cards(mut s)
-    }
-    if s.browse.query.is_empty() {
-        if s.browse.feed >= s.browse.feeds.len() { return }
-        let feed = s.browse.feeds[s.browse.feed].clone()
-        if feed.required && s.browse.genre.is_empty() && !feed.genres.is_empty() { s.browse.genre = feed.genres[0].clone() }
-        let skip = s.browse.next ?? 0
-        let q = Query {
-            resource: "catalog", kind: if feed.anime { "series" } else { feed.kind.clone() }, id: feed.id.clone(),
-            genre: if feed.anime { "Anime" } else { s.browse.genre.clone() }, skip: if skip == 0 { "" } else { "$skip" },
-        }
-        enqueue_catalog(mut s, feed.key, q, skip)
-    } else {
-        for i in 0..s.addons.len() {
-            let key = s.addons[i].key.clone()
-            for j in 0..s.addons[i].info.catalogs.len() {
-                if s.browse.loading >= 24 { break }
-                let cat = s.addons[i].info.catalogs[j]
-                if !cat.searchable { continue }
-                let q = Query { resource: "catalog", kind: cat.kind.clone(), id: cat.id.clone(), search: s.browse.query.clone() }
-                enqueue_catalog(mut s, key, q, 0)
-            }
-        }
-    }
-    if s.browse.loading == 0 { s.notice = tr(s.p.es, "No compatible catalog.", "No hay catálogos compatibles.") }
-}
-
-priv fn merge_titles(mut s: App, move result: Page) {
-    let before = s.browse.titles.len()
-    let seen = std.BTreeSet.new<str>()
-    for c in s.browse.titles { let _ = seen.insert("${c.kind.len()}:${c.kind}${c.id}") }
-    for c in move result.items {
-        if s.browse.titles.len() >= 1000 { break }
-        if seen.insert("${c.kind.len()}:${c.kind}${c.id}") { s.browse.titles.push(move c) }
-    }
-    let count = s.browse.titles.len()
-    let b = s.browse
-    if b.query.is_empty() && b.feed < b.feeds.len() && b.feeds[b.feed].paged && count > before && count < 1000 {
-        s.browse.next = result.next_skip
-    } else { s.browse.next = .None }
-    refresh_cards(mut s)
-}
-
-priv const GRID: u64 = 18
+priv const PAGE_SIZE: u64 = 20
 priv const EPISODES: u64 = 8
 priv const SEASONS: u64 = 6
+priv const ROW_LIMIT: u64 = 400
+priv const ROW_BATCH: u64 = 6
 
-priv fn refresh_cards(mut s: App) {
-    let profile = s.p.profiles[s.p.selected]
-    if s.section == 2 {
-        s.cards = library_cards(profile, profile.order, s.library_query, [])
-    } else if s.section == 0 {
-        s.cards = library_cards(profile, "continue", "", [])
-        s.continuing = s.cards.len()
-        if s.p.board {
-            let picks = if profile.recommendations { library_cards(profile, "picks", "", s.browse.titles) } else { s.browse.titles.clone() }
-            for c in move picks {
-                if s.cards.len() >= s.continuing + 18 { break }
-                s.cards.push(move c)
+priv fn row_layout(s: App) -> (u64, f32, f32) {
+    let available = std.f32.max(300.0, s.viewport.w - RAIL_WIDTH - 64.0)
+    let columns = std.num.clamp((available / (if s.p.compact { 133.0 } else { 170.0 })).to_u64(), 2u64, PAGE_SIZE)
+    let stride = (available + 12.0) / columns.to_f32()
+    (columns, stride, stride - 12.0)
+}
+
+priv fn row_pages(row: Row) -> u64 {
+    (row.cards.len() + PAGE_SIZE - 1) / PAGE_SIZE
+}
+
+priv fn row_range(row: Row) -> (u64, u64) {
+    let start = std.num.min(row.cards.len(), row.page * PAGE_SIZE)
+    (start, std.num.min(start + PAGE_SIZE, row.cards.len()))
+}
+
+priv fn genre_name(es: bool, genre: str) -> str {
+    match genre {
+        "Action" => tr(es, "Action", "Acción")
+        "Adventure" => tr(es, "Adventure", "Aventura")
+        "Animation" => tr(es, "Animation", "Animación")
+        "Comedy" => tr(es, "Comedy", "Comedia")
+        "Crime" => tr(es, "Crime", "Crimen")
+        "Drama" => tr(es, "Drama", "Drama")
+        "Fantasy" => tr(es, "Fantasy", "Fantasía")
+        "Horror" => tr(es, "Horror", "Terror")
+        "Mystery" => tr(es, "Mystery", "Misterio")
+        "Romance" => tr(es, "Romance", "Romance")
+        "Sci-Fi" => tr(es, "Sci-Fi", "Ciencia ficción")
+        "Thriller" => tr(es, "Thriller", "Suspense")
+        _ => shortened(genre, 24)
+    }
+}
+
+priv fn feed_title(es: bool, feed: Feed) -> str {
+    if feed.anime {
+        if feed.id == "top" { return tr(es, "Trending anime", "Tendencias de anime") }
+        if feed.id == "imdbRating" { return tr(es, "Top rated anime", "Mejor anime valorado") }
+        return tr(es, "Anime", "Anime")
+    }
+    let movie = feed.kind == "movie"
+    if feed.id == "top" || feed.name == "Popular" {
+        let en = if movie { "Trending movies" } else if feed.kind == "series" { "Trending series" } else { "Trending ${kind_name(false, feed.kind)}" }
+        let sp = if movie { "Películas en tendencia" } else if feed.kind == "series" { "Series en tendencia" } else { "${kind_name(true, feed.kind)} en tendencia" }
+        return tr(es, en, sp)
+    }
+    if feed.id == "year" || feed.name == "New" {
+        let en = if movie { "New releases" } else if feed.kind == "series" { "New series" } else { "New ${kind_name(false, feed.kind)}" }
+        let sp = if movie { "Estrenos" } else if feed.kind == "series" { "Series nuevas" } else { "${kind_name(true, feed.kind)} nuevas" }
+        return tr(es, en, sp)
+    }
+    if feed.id == "imdbRating" || feed.name == "Featured" {
+        let en = if movie { "Top rated movies" } else if feed.kind == "series" { "Top rated series" } else { "Top rated ${kind_name(false, feed.kind)}" }
+        let sp = if movie { "Películas mejor valoradas" } else if feed.kind == "series" { "Series mejor valoradas" } else { "${kind_name(true, feed.kind)} mejor valoradas" }
+        return tr(es, en, sp)
+    }
+    shortened(feed.name, 40)
+}
+
+priv fn catalog_row(es: bool, feed: Feed, genre: str, title: str, generation: u64) -> Row {
+    let unique = if genre.is_empty() { feed.id.clone() } else { "${feed.id}|$genre" }
+    Row {
+        key: "${feed.key}|${feed.kind}|$unique", title: title.clone(),
+        addon: feed.key.clone(), kind: if feed.anime { "series" } else { feed.kind.clone() },
+        id: feed.id.clone(), genre: if feed.anime { "Anime" } else { genre.clone() },
+        anime: feed.anime, paged: feed.paged, generation,
+    }
+}
+
+priv fn add_catalog(mut rows: Vec<Row>, mut seen: std.BTreeSet<str>, es: bool, feed: Feed, genre: str, title: str, generation: u64, limit: u64) {
+    if rows.len() >= limit { return }
+    let row = catalog_row(es, feed, genre, title, generation)
+    if seen.insert(row.key.clone()) { rows.push(move row) }
+}
+
+priv fn catalog_rows(s: App, generation: u64) -> Vec<Row> {
+    let es = s.p.es
+    let rows: Vec<Row> = []
+    let seen = std.BTreeSet.new<str>()
+    let curated = ["top", "year", "imdbRating"]
+    for kind in ["movie", "series"] {
+        for id in curated {
+            for feed in s.browse.feeds {
+                if feed.anime || feed.required || feed.kind != kind || feed.id != id { continue }
+                let title = feed_title(es, feed)
+                add_catalog(mut rows, mut seen, es, feed, "", title, generation, 24)
             }
         }
-    } else if s.section == 1 { s.cards = s.browse.titles.clone() }
-    else { s.cards.clear() }
-    if s.grid_page * GRID >= s.cards.len() { s.grid_page = 0 }
+    }
+    for feed in s.browse.feeds {
+        if feed.kind.is_empty() || feed.id.is_empty() { continue }
+        if !feed.anime && (feed.id == "top" || feed.id == "year" || feed.id == "imdbRating") && !feed.required { continue }
+        if feed.required && feed.genres.is_empty() { continue }
+        let genre = if feed.anime { "Anime" } else if feed.required { feed.genres[0].clone() } else { "" }
+        let title = feed_title(es, feed)
+        add_catalog(mut rows, mut seen, es, feed, genre, title, generation, 30)
+    }
+    let source: Option<Feed> = .None
+    for feed in s.browse.feeds {
+        if !feed.anime && !feed.required && feed.kind == "movie" && feed.id == "top" && !feed.genres.is_empty() {
+            source = .Some(feed.clone())
+            break
+        }
+    }
+    if source is .Some(feed) {
+        let genres = ["Action", "Adventure", "Animation", "Comedy", "Crime", "Drama", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller"]
+        for genre in genres {
+            if !feed.genres.contains(genre) { continue }
+            let title = "${kind_name(es, feed.kind)} · ${genre_name(es, genre)}"
+            add_catalog(mut rows, mut seen, es, feed, genre, title, generation, 36)
+        }
+    }
+    move rows
+}
+
+priv fn spotlight_candidate(feed: Feed) -> bool {
+    !feed.kind.is_empty() && !feed.id.is_empty() && !feed.required && !feed.anime
+}
+
+priv fn spotlight_key(feed: Feed) -> str {
+    "${feed.key}|${feed.kind}|${feed.id}"
+}
+
+priv fn spotlight_feed(s: App) -> Option<Feed> {
+    let chosen = s.p.spotlight_source
+    if !chosen.is_empty() {
+        for feed in s.browse.feeds {
+            if spotlight_candidate(feed) && spotlight_key(feed) == chosen { return .Some(feed.clone()) }
+        }
+    }
+    for feed in s.browse.feeds {
+        if spotlight_candidate(feed) && feed.kind == "movie" && feed.id == "top" { return .Some(feed.clone()) }
+    }
+    for feed in s.browse.feeds {
+        if spotlight_candidate(feed) && feed.kind == "movie" { return .Some(feed.clone()) }
+    }
+    for feed in s.browse.feeds { if spotlight_candidate(feed) { return .Some(feed.clone()) } }
+    .None
+}
+
+priv fn spotlight_source_name(s: App) -> str {
+    if s.p.spotlight_source.is_empty() { return tr(s.p.es, "Automatic", "Automática") }
+    for feed in s.browse.feeds {
+        if spotlight_key(feed) == s.p.spotlight_source { return feed_label(s.p.es, feed) }
+    }
+    tr(s.p.es, "Automatic", "Automática")
+}
+
+priv fn spotlight_sources(s: App) -> Vec<Feed> {
+    let seen = std.BTreeSet.new<str>()
+    let list: Vec<Feed> = []
+    for feed in s.browse.feeds {
+        if !spotlight_candidate(feed) || list.len() >= 24 { continue }
+        if seen.insert(spotlight_key(feed)) { list.push(feed.clone()) }
+    }
+    move list
+}
+
+priv fn clear_spotlight(mut s: App) {
+    s.spotlight = Spotlight {}
+    prune_catalogs(mut s)
+}
+
+/// Loads the configured Home Spotlight catalog; cached cards are reused until the source changes.
+priv fn reload_spotlight(mut s: App) {
+    if !s.p.spotlight || s.section != 0 { return }
+    let feed_opt = spotlight_feed(s)
+    if feed_opt is .None {
+        if !s.spotlight.cards.is_empty() || s.spotlight.ticket > 0 { clear_spotlight(mut s) }
+        return
+    }
+    let .Some(feed) = feed_opt else { return }
+    let source = spotlight_key(feed)
+    if s.spotlight.source == source && (s.spotlight.ticket > 0 ||
+        (!s.spotlight.cards.is_empty() && catalog_fresh(s.now, s.spotlight.fetched))) { return }
+    s.spotlight = Spotlight {
+        source, title: feed_label(s.p.es, feed), addon: feed.key.clone(), kind: feed.kind.clone(), id: feed.id.clone(),
+        last: s.now,
+    }
+    let link: Option<str> = .None
+    for addon in s.addons {
+        if addon.key == feed.key {
+            link = catalog_endpoint(addon, feed.kind, feed.id)
+            break
+        }
+    }
+    if link is .Some(url) {
+        if cached_page(s, url) is .Some(i) {
+            merge_spotlight(mut s.spotlight, s.catalogs[i].page, s.catalogs[i].at)
+            s.spotlight.last = s.now
+        }
+        else { s.spotlight.ticket = read_once(mut s, .Catalog, move url) }
+    } else {
+        s.spotlight.failed = true
+        s.spotlight.loaded = true
+    }
+    s.refresh_art = true
+}
+
+priv fn merge_spotlight(mut sp: Spotlight, result: Page, at: i64) {
+    let seen = std.BTreeSet.new<str>()
+    for card in result.items {
+        if sp.cards.len() >= SPOTLIGHT_LIMIT { break }
+        if seen.insert("${card.kind.len()}:${card.kind}${card.id}") { sp.cards.push(card.clone()) }
+    }
+    sp.loaded = true
+    sp.failed = false
+    sp.ticket = 0
+    sp.fetched = at
+    sp.last = at
+}
+
+priv fn spotlight_step(mut s: App, delta: i64) {
+    let n = s.spotlight.cards.len()
+    if n == 0 { return }
+    let i = s.spotlight.index
+    let next = if n == 1 { 0 } else if delta < 0 {
+        if i == 0 { n - 1 } else { i - 1 }
+    } else {
+        if i + 1 >= n { 0 } else { i + 1 }
+    }
+    spotlight_select(mut s, next)
+}
+
+priv fn spotlight_select(mut s: App, index: u64) {
+    let n = s.spotlight.cards.len()
+    if n == 0 { return }
+    let next = index % n
+    if next != s.spotlight.index {
+        s.spotlight.previous = .Some(s.spotlight.index)
+        s.spotlight.index = next
+        s.refresh_art = true
+        s.redraw = true
+    }
+    s.spotlight.last = s.now
+}
+
+priv fn spotlight_wait(s: App) -> u64 {
+    if !s.p.spotlight || !s.art.spotlight || s.section != 0 || s.detail.details.is_some() || s.url_open || s.player.active ||
+        s.compact_window || s.spotlight.cards.len() < 2 || s.spotlight.ticket > 0 {
+        return ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+    let elapsed = std.num.clamp(s.now - s.spotlight.last, 0i64, SPOTLIGHT_INTERVAL)
+    (SPOTLIGHT_INTERVAL - elapsed).to_u64() * 1000
+}
+
+priv fn spotlight_tick(mut s: App) {
+    if spotlight_wait(s) == 0 { spotlight_step(mut s, 1) }
+}
+
+priv fn reload_rows(mut s: App) {
+    s.browse.generation += 1
+    s.menu = ""
+    let previous = std.mem.take(mut s.rows)
+    s.active_row = 0
+    s.art.first = 0
+    s.art.end = 1
+    s.art.spotlight = true
+    s.art.scrolled = false
+    s.row_limit = ROW_BATCH
+    let gen = s.browse.generation
+    if s.section == 2 {
+        let profile = s.p.profiles[s.p.selected]
+        let cards = library_cards(profile, profile.order, s.library_query, [])
+        if !cards.is_empty() {
+            s.rows.push(Row {
+                key: "library", title: order_name(s.p.es, profile.order), loaded: true, generation: gen, cards: move cards,
+            })
+        }
+    } else if s.section == 0 {
+        let profile = s.p.profiles[s.p.selected]
+        let continued = library_cards(profile, "continue", "", [])
+        if !continued.is_empty() {
+            s.rows.push(Row {
+                key: "continue", title: order_name(s.p.es, "continue"), loaded: true, generation: gen, cards: move continued,
+            })
+        }
+        if s.p.board {
+            let categories = catalog_rows(s, gen)
+            if !categories.is_empty() && wants_picks(profile) {
+                s.rows.push(Row { key: "picks", title: tr(s.p.es, "For you", "Para ti"), loaded: true, generation: gen })
+            }
+            for row in move categories { s.rows.push(move row) }
+        }
+    } else if s.section == 1 {
+        if !s.browse.query.is_empty() {
+            s.rows.push(Row {
+                key: "search", title: tr(s.p.es, "Search results", "Resultados"), search: true, generation: gen,
+            })
+        } else {
+            let categories = catalog_rows(s, gen)
+            for row in move categories { s.rows.push(move row) }
+        }
+    }
+    if s.section == 0 { reload_spotlight(mut s) }
+    for row in mut s.rows {
+        if row.addon.is_empty() { continue }
+        for old in mut previous {
+            if old.loaded && !old.failed && old.waiting.is_empty() && catalog_fresh(s.now, old.fetched) &&
+                old.addon == row.addon && old.kind == row.kind && old.id == row.id && old.genre == row.genre {
+                row.cards = std.mem.take(mut old.cards)
+                row.next = old.next
+                row.loaded = true
+                row.fetched = old.fetched
+                break
+            }
+        }
+    }
+    sync_rows(mut s)
+    home_picks(mut s)
+    prune_catalogs(mut s)
+    s.refresh_art = true
+    s.redraw = true
+}
+
+priv fn wants_picks(profile: Profile) -> bool {
+    profile.recommendations && profile.records.find_index({ r => !r.genres.is_empty() && (r.plays > 0 || r.saved) }).is_some()
+}
+
+// Rank the first available catalog locally; retain its provider for metadata and streams.
+priv fn home_picks(mut s: App) {
+    if s.section != 0 { return }
+    let .Some(i) = s.rows.find_index({ row => row.key == "picks" }) else { return }
+    let .Some(j) = s.rows.find_index({ row => row.key != "picks" && !row.addon.is_empty() && !row.cards.is_empty() }) else { return }
+    let source = s.rows[j]
+    if s.rows[i].addon == source.addon && s.rows[i].id == source.key && s.rows[i].fetched == source.fetched { return }
+    let updated = Row {
+        key: "picks", title: s.rows[i].title.clone(), loaded: true, generation: s.browse.generation,
+        addon: source.addon.clone(), id: source.key.clone(), fetched: source.fetched,
+        cards: library_cards(s.p.profiles[s.p.selected], "picks", "", source.cards),
+    }
+    s.rows[i] = move updated
+}
+
+priv fn visible_rows(s: App) -> u64 {
+    std.num.min(s.rows.len(), s.row_limit)
+}
+
+/// Loads the visible batch of categories; rows past the batch stay lightweight until requested.
+priv fn sync_rows(mut s: App) {
+    let upto = visible_rows(s)
+    for i in 0..upto {
+        if s.rows[i].loaded || !s.rows[i].waiting.is_empty() || s.rows[i].failed { continue }
+        load_row(mut s, i, false)
+    }
+}
+
+priv fn more_rows(mut s: App) {
+    if s.row_limit >= s.rows.len() { return }
+    s.active_row = s.row_limit
+    s.row_limit += ROW_BATCH
+    sync_rows(mut s)
+    s.refresh_art = true
+    s.redraw = true
+}
+
+priv fn load_row(mut s: App, index: u64, more: bool) {
+    if index >= s.rows.len() { return }
+    let gen = s.rows[index].generation
+    if gen != s.browse.generation { return }
+    if !s.rows[index].waiting.is_empty() { return }
+    if more && (s.rows[index].next.is_none() || s.rows[index].cards.len() >= ROW_LIMIT) { return }
+    if !more && s.rows[index].loaded && !s.rows[index].failed { return }
+    s.rows[index].failed = false
+    let skip = if more { s.rows[index].next ?? 0 } else { 0 }
+    if s.rows[index].search {
+        if s.addons.is_empty() {
+            s.rows[index].failed = true
+            s.rows[index].loaded = true
+            return
+        }
+        let urls = search_urls(s, s.browse.query, false)
+        for url in move urls {
+            let ticket = read_once(mut s, .Catalog, move url)
+            s.rows[index].waiting.push(ticket)
+        }
+        if s.rows[index].waiting.is_empty() {
+            s.rows[index].failed = true
+            s.rows[index].loaded = true
+        }
+        return
+    }
+    let row = s.rows[index]
+    for addon in s.addons {
+        if addon.key != row.addon { continue }
+        if catalog_endpoint(addon, row.kind, row.id, "", row.genre, skip) is .Some(url) {
+            if skip == 0 && cached_page(s, url) is .Some(i) {
+                merge_row(mut s.rows[index], s.catalogs[i].page.clone(), 0)
+                s.rows[index].fetched = s.catalogs[i].at
+                return
+            }
+            let ticket = read_once(mut s, .Catalog, move url, skip)
+            s.rows[index].waiting.push(ticket)
+        } else {
+            s.rows[index].failed = true
+            s.rows[index].loaded = true
+        }
+        return
+    }
+    s.rows[index].failed = true
+    s.rows[index].loaded = true
+}
+
+priv struct CachedPage {
+    url: str,
+    at: i64,
+    page: Page,
+}
+
+priv fn catalog_fresh(now: i64, at: i64) -> bool { now >= at && now - at < 600 }
+
+priv fn cached_page(s: App, url: str) -> Option<u64> {
+    for i in 0..s.catalogs.len() {
+        if s.catalogs[i].url == url && catalog_fresh(s.now, s.catalogs[i].at) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn prune_catalogs(mut s: App) {
+    s.queue.retain { w =>
+        if w.job != .Catalog || w.refresh || w.generation == s.spotlight.ticket || s.hints.waiting.contains(w.generation) { return true }
+        for row in s.rows { if row.waiting.contains(w.generation) { return true } }
+        false
+    }
+}
+
+priv fn catalog_result(mut s: App, work: Work, move payload: Payload) {
+    let ticket = work.generation
+    s.reads.retain { w => w.generation != ticket }
+    if s.search_open && s.hints.waiting.contains(ticket) {
+        s.hints.waiting.retain { id => id != ticket }
+        if payload is .Titles(matches) {
+            for card in matches.items {
+                if s.hints.names.len() == 6 { break }
+                add_hint(mut s.hints, card.name, false)
+            }
+        }
+    }
+    let spotlight = ticket != 0 && ticket == s.spotlight.ticket
+    let cacheable = work.offset == 0 && work.bytes <= if work.path.is_empty() { 524288 } else { cache_limit(work) }
+    let rows: Vec<u64> = []
+    for i in 0..s.rows.len() {
+        if s.rows[i].waiting.contains(ticket) {
+            s.rows[i].waiting.retain { id => id != ticket }
+            rows.push(i)
+        }
+    }
+    if !spotlight && rows.is_empty() {
+        // A background refresh must never reorder a shelf underneath the pointer.
+        if work.refresh && cacheable && move payload is .Titles(fresh) && fresh.items.len() <= ROW_LIMIT {
+            for entry in mut s.catalogs {
+                if entry.url == work.request.url {
+                    entry.at = s.now
+                    entry.page = move fresh
+                    break
+                }
+            }
+        }
+        return
+    }
+    s.refresh_art = true
+    let .Titles(result) = move payload else {
+        if spotlight { s.spotlight.ticket = 0; s.spotlight.failed = true; s.spotlight.loaded = true }
+        for i in rows {
+            if s.rows[i].waiting.is_empty() && (!s.rows[i].loaded || work.offset > 0) {
+                s.rows[i].failed = true
+                s.rows[i].loaded = true
+            }
+        }
+        return
+    }
+    let at = if work.cached_at > 0 { work.cached_at } else { s.now }
+    if spotlight {
+        merge_spotlight(mut s.spotlight, result, at)
+        s.spotlight.last = s.now
+    }
+    // Retain small first pages only. Search terms never enter the cache.
+    if cacheable && (spotlight || !s.rows[rows[0]].search) && result.items.len() <= ROW_LIMIT {
+        s.catalogs.retain { entry => entry.url != work.request.url }
+        if s.catalogs.len() >= 12 { s.catalogs.drop_front(1) }
+        s.catalogs.push(CachedPage { url: work.request.url.clone(), at, page: result.clone() })
+        if work.cached_at > 0 && !catalog_fresh(s.now, at) {
+            s.ticket += 1
+            s.queue.push(Work { job: .Catalog, request: work.request.clone(), generation: s.ticket, refresh: true })
+        }
+    }
+    let .Ok(last) = try rows.pop() else { return }
+    for i in rows {
+        merge_row(mut s.rows[i], result.clone(), work.offset)
+        if work.offset == 0 { s.rows[i].fetched = at }
+    }
+    merge_row(mut s.rows[last], move result, work.offset)
+    if work.offset == 0 { s.rows[last].fetched = at }
+    home_picks(mut s)
+}
+
+priv fn merge_row(mut row: Row, move result: Page, offset: u64) {
+    let seen = std.BTreeSet.new<str>()
+    for c in row.cards { let _ = seen.insert("${c.kind.len()}:${c.kind}${c.id}") }
+    for card in move result.items {
+        if row.cards.len() >= ROW_LIMIT { break }
+        if seen.insert("${card.kind.len()}:${card.kind}${card.id}") { row.cards.push(move card) }
+    }
+    if row.paged && result.received > 0 && row.cards.len() < ROW_LIMIT {
+        row.next = result.next_skip
+    } else { row.next = .None }
+    row.loaded = true
+    row.failed = false
+    if offset > 0 && row.page + 1 < row_pages(row) {
+        row.page += 1
+        row.offset = 0.0
+        row.slide = ShelfMotion {}
+    }
+}
+
+test "catalog tickets share Spotlight, survive navigation and expire without caching search" {
+    let data = r#"{"id":"demo","name":"Demo","version":"1","resources":["catalog"],"catalogs":[{"type":"movie","id":"top","extraSupported":["search","skip"]},{"type":"series","id":"top","extraSupported":["search"]}]}"#
+    let s = App { now: 1000 }
+    let addon = Addon { key: "demo", url: "https://demo.example/manifest.json", info: manifest_info(data)?, data }
+    add_feeds(mut s.browse, addon)
+    s.addons.push(move addon)
+    navigate(mut s, 0)
+    assert s.queue.len() == 2 && s.spotlight.ticket == s.rows[0].waiting[0]
+    let movie = s.queue.remove(0)?
+    s.reads.push(PendingRead { job: movie.job, url: movie.request.url.clone(), generation: movie.generation })
+    navigate(mut s, 1)
+    assert s.queue.len() == 1 && s.rows[0].waiting[0] == movie.generation
+    let sample = page(r#"{"metas":[{"id":"tt1","type":"movie","name":"One"}]}"#, 0)?
+    catalog_result(mut s, movie, .Titles(sample.clone()))
+    assert s.rows[0].cards.len() == 1 && s.spotlight.cards.len() == 1 && s.reads.is_empty()
+    let series = s.queue.pop()?
+    catalog_result(mut s, series, .Titles(sample.clone()))
+    navigate(mut s, 0)
+    assert s.queue.is_empty() && s.catalogs.len() == 2 && s.rows[0].cards.len() == 1
+    s.browse.query = "Sample"
+    navigate(mut s, 1)
+    assert s.queue.len() == 2 && s.rows[0].waiting.len() == 2
+    let a = s.queue.pop()?
+    catalog_result(mut s, a, .Titles(sample.clone()))
+    assert s.rows[0].waiting.len() == 1 && s.rows[0].loaded
+    let b = s.queue.pop()?
+    catalog_result(mut s, b, .Failed(404))
+    assert s.rows[0].waiting.is_empty() && !s.rows[0].failed && s.catalogs.len() == 2
+    s.browse.query = ""
+    reload_rows(mut s)
+    assert s.queue.is_empty() && s.rows[0].cards.len() == 1
+    s.now += 600
+    navigate(mut s, 0)
+    assert s.queue.len() == 2 && s.rows[0].cards.is_empty()
+    navigate(mut s, 2)
+    assert s.queue.len() == 1 && s.queue[0].generation == s.spotlight.ticket
+    clear_spotlight(mut s)
+    assert s.queue.is_empty()
+}
+
+test "Home ranks unseen titles locally and retains a separate Discover search" {
+    let data = r#"{"id":"demo","name":"Demo","version":"1","resources":["catalog"],"catalogs":[{"type":"movie","id":"top","extraSupported":["search"]}]}"#
+    let s = App { now: 1000 }
+    let addon = Addon { key: "demo", url: "https://demo.example/manifest.json", info: manifest_info(data)?, data }
+    add_feeds(mut s.browse, addon)
+    s.addons.push(move addon)
+    s.browse.query = "Retained"
+    navigate(mut s, 0)
+    let work = s.queue.pop()?
+    assert s.queue.is_empty() && !work.request.url.contains("Retained")
+    let items: Vec<Card> = [Card { id: "tt1", kind: "movie", name: "Saved", genres: .Some(["Drama"]) }]
+    for i in 2..25 { items.push(Card { id: "tt$i", kind: "movie", name: "Movie $i" }) }
+    items.push(Card { id: "tt25", kind: "movie", name: "Match", genres: .Some(["Drama"]) })
+    catalog_result(mut s, work, .Titles(Page { items: move items, received: 25, next_skip: .None }))
+    assert hero_bleed(s) && s.rows.len() == 1 && s.rows[0].cards.len() == 25
+    let first = s.rows[0].cards[0].clone()
+    assert record_for(mut s.p.profiles[0], first) == .Some(0)
+    s.p.profiles[0].records[0].saved = true
+    refresh_cards(mut s)
+    assert s.queue.is_empty() && s.rows.len() == 2 && s.rows[0].key == "picks" && s.rows[0].addon == "demo"
+    assert s.rows[0].cards.len() == PAGE_SIZE && s.rows[0].cards[0].id == "tt25"
+    assert s.rows[0].cards.find_index({ c => c.id == "tt1" }).is_none()
+    assert s.rows[1].cards[0].id == "tt1" && s.rows[1].cards.len() == 25
+    s.p.profiles[0].records[0].saved = false
+    refresh_cards(mut s)
+    assert s.rows.len() == 1 && s.queue.is_empty()
+    s.p.profiles[0].records[0].plays = 1
+    s.p.profiles[0].recommendations = false
+    reload_rows(mut s)
+    assert s.rows.len() == 1 && s.queue.is_empty()
+    navigate(mut s, 1)
+    assert s.browse.query == "Retained" && s.rows[0].search && s.queue.len() == 1
+}
+
+priv fn refresh_cards(mut s: App, keep_page: bool = false) {
+    if s.section == 2 {
+        let profile = s.p.profiles[s.p.selected]
+        let cards = library_cards(profile, profile.order, s.library_query, [])
+        if cards.is_empty() {
+            s.rows.clear()
+        } else {
+            if s.rows.is_empty() || s.rows[0].key != "library" {
+                s.rows.clear()
+                s.rows.push(Row { key: "library", loaded: true, generation: s.browse.generation })
+            }
+            s.rows[0].title = order_name(s.p.es, profile.order)
+            s.rows[0].cards = move cards
+            s.rows[0].page = if keep_page { std.num.min(s.rows[0].page, row_pages(s.rows[0]) - 1) } else { 0 }
+            if !keep_page { s.rows[0].offset = 0.0 }
+            s.rows[0].slide = ShelfMotion {}
+            s.rows[0].loaded = true
+        }
+    } else if s.section == 0 {
+        let profile = s.p.profiles[s.p.selected]
+        let picks = s.rows.find_index { row => row.key == "picks" }
+        if s.p.board && !s.browse.feeds.is_empty() && picks.is_some() != wants_picks(profile) {
+            reload_rows(mut s)
+            return
+        }
+        let continued = library_cards(profile, "continue", "", [])
+        let has_continue = s.rows.len() > 0 && s.rows[0].key == "continue"
+        if has_continue {
+            s.rows[0].cards = move continued
+            if s.rows[0].cards.is_empty() {
+                if (try s.rows.remove(0)).is_err() { return }
+            } else {
+                s.rows[0].page = std.num.min(s.rows[0].page, row_pages(s.rows[0]) - 1)
+            }
+        } else if !continued.is_empty() {
+            let gen = s.browse.generation
+            if (try s.rows.insert(0, Row { key: "continue", title: order_name(s.p.es, "continue"), loaded: true, generation: gen, cards: move continued })).is_err() { return }
+        }
+        if s.rows.find_index({ row => row.key == "picks" }) is .Some(i) {
+            s.rows[i].id = ""
+            home_picks(mut s)
+        }
+    }
+    if keep_page && !s.rows.is_empty() && (s.rows[0].key == "library" || s.rows[0].key == "continue") {
+        let (columns, _stride, _width) = row_layout(s)
+        let (start, end) = row_range(s.rows[0])
+        let limit = std.f32.max(0.0, (end - start).to_f32() - columns.to_f32())
+        s.rows[0].offset = std.f32.min(s.rows[0].offset, limit)
+        s.rows[0].slide = ShelfMotion { origin: s.rows[0].offset }
+    }
     s.refresh_art = true
 }
 
 priv fn leave_title(mut s: App) {
     s.detail = Inspector { generation: s.detail.generation + 1 }
     s.confirm = ""
-    s.queue.retain { w => w.job != .Metadata && w.job != .Streams && w.job != .Upcoming && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
+    s.queue.retain { w => w.job != .Metadata && w.job != .Provider && w.job != .Streams && w.job != .Upcoming && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
     s.menu = ""
     s.refresh_art = true
 }
 
-priv fn open_title(mut s: App, card: Card) {
-    leave_title(mut s)
-    s.notice = ""
-    s.detail.details = .Some(Details { item: card.clone(), cast: [], directors: [], trailers: [], language: "", country: "" })
-    let q = std.json.encode(Query { resource: "meta", kind: card.kind.clone(), id: card.id.clone() })
-    for addon in s.addons {
-        if endpoint(addon.url, addon.data, q) is .Some(url) {
-            let work = Work { job: .Metadata, generation: s.detail.generation, request: Request { url: move url } }
-            if s.browse.feed < s.browse.feeds.len() && addon.key == s.browse.feeds[s.browse.feed].key {
-                if (try s.detail.remaining.insert(0, move work)).is_err() { continue }
-            } else { s.detail.remaining.push(move work) }
-        }
-    }
-    next_meta(mut s, false)
+priv fn meta_key(card: Card, provider: str = "") -> str {
+    "${provider.len()}:$provider${card.kind.len()}:${card.kind}${card.id}"
 }
 
-priv fn next_meta(mut s: App, failed: bool) {
-    if !s.detail.remaining.is_empty() {
-        let .Ok(next) = try s.detail.remaining.remove(0) else { return }
-        s.detail.metadata = true
-        s.queue.push(move next)
-        return
+priv fn cached_meta(s: App, key: str, max_age: i64) -> Option<Details> {
+    for entry in s.meta_cache {
+        if entry.key == key && s.now >= entry.at && s.now - entry.at <= max_age { return .Some(entry.details.clone()) }
     }
-    s.detail.failed = failed
-    if failed { s.notice = tr(s.p.es, "Could not refresh details. Showing the catalog entry.", "No se pudieron actualizar los detalles. Se muestra la ficha del catálogo.") }
+    .None
+}
+
+priv fn remember_meta(mut s: App, move key: str, move details: Details, bytes: u64 = 0) {
+    let now = s.now
+    s.meta_cache.retain { entry => entry.key != key && now >= entry.at && now - entry.at <= META_KEEP }
+    if bytes > META_BYTES { return }
+    let total = bytes
+    for entry in s.meta_cache { total += entry.bytes }
+    let evict = 0u64
+    while s.meta_cache.len() - evict >= META_CACHE_LIMIT || total > META_BYTES {
+        total -= s.meta_cache[evict].bytes
+        evict += 1
+    }
+    s.meta_cache.drop_front(evict)
+    s.meta_cache.push(MetaCache { key: move key, details: move details, at: now, bytes })
+}
+
+priv fn adopt_meta(mut s: App, move info: Details) {
+    let .Some(current) = s.detail.details else { return }
+    if info.item.videos == "null" { info.item.videos = current.item.videos.clone() }
+    if info.item.hints.is_none() { info.item.hints = current.item.hints.clone() }
+    if info.item.poster.is_none() { info.item.poster = current.item.poster.clone() }
+    if info.item.logo.is_none() { info.item.logo = current.item.logo.clone() }
+    if info.item.background.is_none() { info.item.background = current.item.background.clone() }
+    s.detail.metadata = false
+    s.detail.details = .Some(move info)
+    s.refresh_art = true
     prepare_video(mut s)
 }
 
-priv fn prepare_video(mut s: App) {
+priv fn open_poster(mut s: App, row: u64, index: u64) {
+    let card = s.rows[row].cards[index].clone()
+    let provider = s.rows[row].addon.clone()
+    open_title(mut s, card, false, provider)
+}
+
+priv fn open_title(mut s: App, card: Card, force: bool = false, provider: str = "") {
+    if s.search_open { close_search(mut s) }
+    leave_title(mut s)
+    s.notice = ""
+    let preferred = if provider.is_empty() && imdb(card.id) { CINEMETA } else { provider }
+    s.detail.provider = preferred.clone()
+    let key = meta_key(card, preferred)
+    s.detail.details = .Some(Details { item: card.clone(), cast: [], directors: [], trailers: [], language: "", country: "" })
+    if !force && cached_meta(s, key, META_FRESH) is .Some(cached) {
+        adopt_meta(mut s, move cached)
+        return
+    }
+    request_metadata(mut s)
+}
+
+priv fn request_metadata(mut s: App) {
+    let .Some(details) = s.detail.details else { return }
+    let card = details.item
+    let preferred = s.detail.provider
+    let retry = s.detail.cinemeta_only
+    s.detail.cinemeta_only = false
+    let urls: Vec<str> = []
+    for pass in 0..2u64 {
+        if pass == 0 && retry { continue }
+        // A successful Cinemeta lookup doesn't need to disclose the title to other metadata providers.
+        if pass == 1 && preferred == CINEMETA && !urls.is_empty() {
+            s.detail.cinemeta_only = true
+            break
+        }
+        for addon in s.addons {
+            if (pass == 0) != (addon.key == preferred) { continue }
+            if resource_endpoint(addon, "meta", card.kind, card.id) is .Some(url) {
+                if !urls.contains(url) { urls.push(move url) }
+            }
+        }
+    }
+    for url in move urls {
+        let ticket = read_once(mut s, .Metadata, move url)
+        s.detail.meta_waiting.push(ticket)
+    }
+    s.detail.metadata = !s.detail.meta_waiting.is_empty()
+    if !s.detail.metadata { fallback_meta(mut s) }
+}
+
+priv fn fallback_meta(mut s: App) {
+    if s.detail.details is .Some(current) {
+        if cached_meta(s, meta_key(current.item, s.detail.provider), META_KEEP) is .Some(stale) {
+            adopt_meta(mut s, move stale)
+            return
+        }
+    }
     s.detail.metadata = false
-    s.detail.remaining.clear()
+    s.detail.failed = true
+    s.notice = tr(s.p.es, "Could not refresh details. Showing the catalog entry.", "No se pudieron actualizar los detalles. Se muestra la ficha del catálogo.")
+    prepare_video(mut s)
+}
+
+priv fn metadata_result(mut s: App, work: Work, move payload: Payload) {
+    let .Some(current) = s.detail.details else { return }
+    let pending = s.detail.meta_waiting
+    let rank = 0u64
+    while rank < pending.len() && pending[rank] != work.generation { rank += 1 }
+    if rank == pending.len() { return }
+    if s.detail.meta_waiting.try_remove(rank).is_none() { return }
+    if move payload is .Title(info) && info.item.id == current.item.id && info.item.kind == current.item.kind {
+        // Keep only providers that can still outrank this result.
+        s.detail.meta_waiting.truncate(rank)
+        s.detail.candidate = .Some(move info)
+        s.detail.candidate_bytes = work.bytes
+        s.queue.retain { w => w.job != .Metadata || s.detail.meta_waiting.contains(w.generation) }
+    }
+    if !s.detail.meta_waiting.is_empty() { return }
+    let .Some(info) = s.detail.candidate.take() else {
+        if s.detail.cinemeta_only { request_metadata(mut s) } else { fallback_meta(mut s) }
+        return
+    }
+    s.detail.cinemeta_only = false
+    let key = meta_key(info.item, s.detail.provider)
+    let bytes = s.detail.candidate_bytes
+    remember_meta(mut s, move key, info.clone(), bytes)
+    adopt_meta(mut s, move info)
+}
+
+test "Cinemeta requests use other metadata providers only on failure and reuse the result" {
+    let data = r#"{"id":"demo","name":"Demo","version":"1","types":["movie"],"resources":["meta"]}"#
+    let s = App { now: 100 }
+    s.p.search_streams = false
+    for key in ["https://backup.example/manifest.json", CINEMETA] {
+        s.addons.push(Addon { key: key.clone(), url: key.clone(), data: data.clone(), info: manifest_info(data)? })
+    }
+    let card = Card { kind: "movie", id: "tt1234567", name: "Catalog" }
+    open_title(mut s, card)
+    assert s.queue.len() == 1 && s.detail.cinemeta_only
+    let primary = s.queue.pop()?
+    metadata_result(mut s, primary, .Failed(503))
+    assert s.queue.len() == 1 && !s.detail.cinemeta_only && s.detail.metadata
+    let alternate = s.queue.pop()?
+    assert alternate.request.url.starts_with("https://backup.example/")
+    let details = metadata(r#"{"meta":{"type":"movie","id":"tt1234567","name":"Details"}}"#)?
+    metadata_result(mut s, alternate, .Title(details.clone()))
+    open_title(mut s, card)
+    assert s.queue.is_empty() && s.detail.details is .Some(d) && d.item.name == "Details"
+    open_title(mut s, card, true)
+    let refresh = s.queue.pop()?
+    metadata_result(mut s, refresh, .Title(move details))
+    assert !s.detail.metadata && !s.detail.cinemeta_only && s.queue.is_empty()
+}
+
+test "metadata requests rejoin in flight, prefer the originating provider and reject other titles" {
+    let data = r#"{"id":"demo","name":"Demo","version":"1","types":["movie"],"idPrefixes":["tt"],"resources":["meta"]}"#
+    let s = App { now: 100 }
+    for key in ["second", "first", "second"] {
+        s.addons.push(Addon { key: key.clone(), url: "https://$key.example/manifest.json", data: data.clone(), info: manifest_info(data)? })
+    }
+    let card = Card { kind: "movie", id: "tt1", name: "Catalog", poster: .Some("catalog") }
+    open_title(mut s, card, false, "first")
+    assert s.queue.len() == 2 && s.queue[0].request.url == "https://first.example/meta/movie/tt1.json"
+    let first = s.queue.remove(0)?
+    s.reads.push(PendingRead { job: first.job, url: first.request.url.clone(), generation: first.generation })
+    leave_title(mut s)
+    open_title(mut s, card, false, "first")
+    assert s.queue.len() == 1 && s.detail.meta_waiting[0] == first.generation
+    let second = s.queue.pop()?
+    let info = metadata(r#"{"meta":{"type":"movie","id":"tt1","name":"Alternate"}}"#)?
+    metadata_result(mut s, second, .Title(move info))
+    assert s.detail.metadata && s.detail.meta_waiting.len() == 1
+    metadata_result(mut s, first, .Title(metadata(r#"{"meta":{"type":"movie","id":"tt1","name":"Preferred"}}"#)?))
+    assert !s.detail.metadata && s.meta_cache.len() == 1
+    assert s.detail.details is .Some(d) && d.item.name == "Preferred" && d.item.poster == .Some("catalog")
+    s.reads.clear()
+    open_title(mut s, card, false, "first")
+    assert s.queue.is_empty() && !s.detail.metadata
+    open_title(mut s, card, false, "second")
+    assert s.queue.len() == 2
+    let wrong = s.queue.remove(0)?
+    metadata_result(mut s, wrong, .Title(metadata(r#"{"meta":{"type":"movie","id":"tt2","name":"Wrong"}}"#)?))
+    let failed = s.queue.pop()?
+    metadata_result(mut s, failed, .Failed(404))
+    assert s.detail.failed && s.detail.details is .Some(d) && d.item.name == "Catalog"
+    assert resource_endpoint(s.addons[0], "meta", "movie", "other:1").is_none()
+}
+
+priv fn prepare_video(mut s: App) {
     let .Some(details) = s.detail.details else { return }
     let item = details.item
     let preferred = ""
@@ -316,17 +1113,27 @@ priv fn prepare_video(mut s: App) {
     s.detail.episode_page = s.detail.selection.episode / EPISODES
     let auto = s.p.search_streams
     select_video(mut s, auto)
+    enrich(mut s)
 }
 
-priv fn select_video(mut s: App, search: bool) {
+priv fn query_streams(mut queue: Vec<Work>, mut detail: Inspector, addon: Addon) {
+    if detail.loading >= 24 { return }
+    let .Some(info) = detail.details else { return }
+    if resource_endpoint(addon, "stream", info.item.kind, detail.video) is .Some(url) {
+        queue.push(Work { job: .Streams, generation: detail.generation, key: addon.key.clone(), request: Request { url: move url } })
+        detail.loading += 1
+    }
+}
+
+priv fn select_video(mut s: App, search: bool, provider: str = "") {
     let .Some(details) = s.detail.details else { return }
     if s.detail.metadata { return }
     s.detail.generation += 1
     s.confirm = ""
     s.queue.retain { w => w.job != .Streams }
     s.detail.sources.clear()
+    s.detail.resume_source = .None
     s.detail.source_page = 0
-    s.detail.consent = .None
     s.detail.filters = StreamFilter {}
     s.detail.failures = 0
     s.detail.loading = 0
@@ -346,13 +1153,10 @@ priv fn select_video(mut s: App, search: bool) {
         }
     }
     if !search { return }
-    let q = std.json.encode(Query { resource: "stream", kind: details.item.kind.clone(), id: s.detail.video.clone() })
     for addon in s.addons {
         if s.detail.loading >= 24 { break }
-        if endpoint(addon.url, addon.data, q) is .Some(url) {
-            s.queue.push(Work { job: .Streams, generation: s.detail.generation, key: addon.key.clone(), request: Request { url: move url } })
-            s.detail.loading += 1
-        }
+        if !provider.is_empty() && addon.key != provider { continue }
+        query_streams(mut s.queue, mut s.detail, addon)
     }
 }
 
@@ -362,37 +1166,30 @@ priv fn receive(mut s: App, move response: Response) needs { std.sys.Random, std
         .Release | .Download => update_result(mut s, move payload)
         .Server => server_result(mut s, work, move payload)
         .Trakt => trakt_result(mut s, work, move payload)
+        .Provider => provider_result(mut s, work, move payload)
         .Subtitles => player_subtitle_list(mut s, work, move payload)
         .SubtitleFile => player_subtitle_file(mut s, work, move payload)
         .FileHash => player_hash_result(mut s, work, move payload)
+        .IntroDB => if s.player.active && work.generation == s.player.sub_gen && move payload is .Segments(marks) {
+            s.player.segments = move marks
+        }
         .Upcoming => upcoming_result(mut s, work, move payload)
         .Install => {
+            if !work.key.is_empty() && work.generation == 0 && payload is .Failed(status) &&
+                (status == 0 || status == 408 || status >= 500) {
+                work.generation = 1
+                s.queue.push(move work)
+                return
+            }
             s.installing.retain { link => link != work.request.url }
+            if work.target == "AIOMetadata" { s.providers.installing = false }
             if move payload is .Addon { info, data } { installed(mut s, work, move info, move data) }
             else { s.notice = tr(s.p.es, "Addon unavailable. Check its configuration and retry.", "Complemento no disponible. Revisa la configuración y vuelve a intentarlo.") }
         }
-        .Catalog => {
-            if work.generation != s.browse.generation || s.browse.loading == 0 { return }
-            s.browse.loading -= 1
-            if move payload is .Titles(result) { merge_titles(mut s, move result) }
-            else { s.browse.failed = true }
-        }
+        .Catalog => catalog_result(mut s, work, move payload)
         .Metadata => {
-            if work.generation != s.detail.generation { return }
-            let .Some(current) = s.detail.details else { return }
-            if move payload is .Title(info) {
-                if info.item.id == current.item.id && info.item.kind == current.item.kind {
-                    if info.item.videos == "null" { info.item.videos = current.item.videos.clone() }
-                    if info.item.hints.is_none() { info.item.hints = current.item.hints.clone() }
-                    if info.item.poster.is_none() { info.item.poster = current.item.poster.clone() }
-                    if info.item.logo.is_none() { info.item.logo = current.item.logo.clone() }
-                    if info.item.background.is_none() { info.item.background = current.item.background.clone() }
-                    s.detail.details = .Some(move info)
-                    prepare_video(mut s)
-                    return
-                }
-            }
-            next_meta(mut s, true)
+            s.reads.retain { w => w.generation != work.generation }
+            metadata_result(mut s, work, move payload)
         }
         .Streams => {
             if work.generation != s.detail.generation || s.detail.loading == 0 { return }
@@ -405,12 +1202,26 @@ priv fn receive(mut s: App, move response: Response) needs { std.sys.Random, std
                     }
                 }
             } else { s.detail.failures += 1 }
+            if s.detail.loading == 0 { resume_episode(mut s) }
         }
-        .Image => {
-            s.art.loading.retain { url => url != work.request.url }
-            if move payload is .Image(bitmap) {
-                s.art.ready.push(Decoded { url: work.request.url, bitmap: move bitmap })
-            }
-        }
+        .Poster => library_poster_result(mut s, work.key, move payload)
+        .Image => image_result(mut s, move work, move payload)
+    }
+}
+
+test "late startup stream providers join a pending search after a transient manifest failure" {
+    provide { std.sys.Host, Vault } {
+        let s = App {}
+        s.p.installed.push(Installation { key: "key", name: "Torrentio", id: "stream.test" })
+        s.detail.details = .Some(metadata(r#"{"meta":{"type":"movie","name":"Fixture","id":"tt1"}}"#)?)
+        select_video(mut s, true)
+        install(mut s, "https://addon.example/config/manifest.json", "key")
+        let first = s.queue.pop()?
+        receive(mut s, Response { work: move first, payload: .Failed(503) })
+        let retry = s.queue.pop()?
+        let data = r#"{"id":"stream.test","version":"1","name":"Torrentio","types":["movie"],"resources":["stream"]}"#
+        receive(mut s, Response { work: move retry, payload: .Addon { info: manifest_info(data)?, data } })
+        assert s.addons.len() == 1 && s.installing.is_empty()
+        assert s.detail.loading == 1 && s.queue.len() == 1 && s.queue[0].job == .Streams
     }
 }

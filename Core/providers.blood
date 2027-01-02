@@ -1,0 +1,226 @@
+namespace bloodio
+
+priv const PROVIDER_NAMES: [str; 7] = ["TMDB", "TheTVDB", "OMDb", "MDBList", "Fanart.tv", "RPDB", "AniZip"]
+
+@derive(std.Json)
+priv struct ProviderPref {
+    name: str,
+    key: str = "",
+    enabled: bool = true,
+}
+
+@derive(Copy, Eq)
+priv enum ProviderOp { Paste, Toggle, Remove, Retry }
+
+priv struct ProviderChange { name: str, op: ProviderOp }
+
+priv struct Providers {
+    action: Option<ProviderChange> = .None,
+    installing: bool = false,
+    keys: Map<str, str> = Map.new<str, str>(),
+    token: str = "",
+    expires: i64 = 0,
+    cache: Vec<ProviderHit> = [],
+    failed: Vec<str> = [],
+}
+
+priv fn known_provider(name: str) -> bool {
+    for service in PROVIDER_NAMES { if service == name { return true } }
+    false
+}
+
+priv fn providers_valid(list: Vec<ProviderPref>) -> bool {
+    if list.len() > PROVIDER_NAMES.len() { return false }
+    for i in 0..list.len() {
+        let p = list[i]
+        if !known_provider(p.name) { return false }
+        if p.name == "AniZip" {
+            if !p.key.is_empty() { return false }
+        } else if (try std.Uuid.parse(p.key)).is_err() { return false }
+        for j in 0..i {
+            if list[j].name == p.name || list[j].key == p.key { return false }
+        }
+    }
+    true
+}
+
+priv fn provider_key(value: str) -> bool {
+    value.len() >= 4 && value.len() <= 512 && token_chars(value)
+}
+
+// Scope the Keychain item to its destination even if a preference UUID is swapped.
+priv fn provider_store(name: str) -> str { "$PROVIDER_SERVICE.$name" }
+
+priv fn unlock_provider(mut state: Providers, p: ProviderPref) -> bool needs { std.sys.Process, Vault } {
+    let value = if p.name == "AniZip" { "" } else {
+        let .Some(key) = secret(.Read, provider_store(p.name), p.key) else { return false }
+        if !provider_key(key) { return false }
+        move key
+    }
+    state.keys.insert(p.name.clone(), move value)
+    true
+}
+
+// Apply once so removing a default catalog or turning off AniZip survives restart.
+priv fn service_defaults(mut s: App) {
+    if s.readonly || s.p.services_initialized { return }
+    for key in [CINEMETA, KITSU] {
+        if s.p.installed.len() < 32 && s.p.installed.find_index({ item => item.key == key }).is_none() {
+            s.p.installed.push(Installation { key: key.clone(), name: addon_name(key) })
+        }
+    }
+    if s.p.providers.find_index({ p => p.name == "AniZip" }).is_none() {
+        s.p.providers.push(ProviderPref { name: "AniZip" })
+    }
+    s.p.services_initialized = true
+    s.dirty = true
+}
+
+priv fn restore_providers(mut s: App) needs { std.sys.Process, Vault } {
+    for p in s.p.providers {
+        if p.enabled && !unlock_provider(mut s.providers, p) {
+            s.notice = tr(s.p.es, "A provider key is locked. Retry in Settings → Integrations.", "Hay una clave bloqueada. Reintenta en Ajustes → Integraciones.")
+        }
+    }
+}
+
+priv fn provider_action(mut s: App, change: ProviderChange, input: str) needs { std.sys.Random, std.sys.Process, Vault } {
+    if s.readonly || s.section != 4 || s.settings.page != 4 { return }
+    let name = change.name
+    let es = s.p.es
+    s.redraw = true
+    if name == "AIOMetadata" && change.op == .Paste {
+        install(mut s, input, "", true)
+        return
+    }
+    if !known_provider(name) { return }
+    let index = s.p.providers.find_index { p => p.name == name }
+    s.notice = tr(es, "Unlock the credential store and try again.", "Desbloquea el almacén de credenciales e inténtalo de nuevo.")
+    if change.op == .Paste {
+        if index.is_some() || name == "AniZip" { return }
+        let value = input.trim()
+        if !provider_key(value) {
+            s.notice = tr(es, "Copy a valid $name API key first.", "Primero copia una clave de API válida de $name.")
+            return
+        }
+        let .Ok(uuid) = try std.Uuid.v4() else { return }
+        let key = uuid.text()
+        if secret(.Write, provider_store(name), key, value).is_none() { return }
+        s.p.providers.push(ProviderPref { name: name.clone(), key: move key })
+        s.providers.keys.insert(name.clone(), move value)
+    } else if index is .Some(i) {
+        let p = s.p.providers[i]
+        if change.op == .Remove {
+            if s.menu != "remove-$name" || name == "AniZip" || secret(.Erase, provider_store(name), p.key).is_none() { return }
+            if s.p.providers.try_remove(i).is_none() { return }
+            let _ = s.providers.keys.remove(name)
+        } else if change.op == .Toggle && p.enabled {
+            s.p.providers[i].enabled = false
+            let _ = s.providers.keys.remove(name)
+        } else {
+            if !unlock_provider(mut s.providers, p) { return }
+            s.p.providers[i].enabled = true
+        }
+    } else if name == "AniZip" && change.op == .Toggle {
+        s.p.providers.push(ProviderPref { name: "AniZip" })
+        s.providers.keys.insert("AniZip", "")
+    } else { return }
+    s.providers.cache.clear()
+    s.providers.failed.retain { service => service != name }
+    s.providers.token = ""
+    s.providers.expires = 0
+    s.queue.retain { w => w.job != .Provider }
+    s.reads.retain { w => w.job != .Provider }
+    s.menu = ""
+    s.notice = if change.op == .Paste { tr(es, "Key saved. Bloodio will check it on first use.", "Clave guardada. Bloodio la comprobará al usarla.") } else { "" }
+    s.dirty = true
+    s.refresh_art = true
+}
+
+priv fn is_aio(id: str) -> bool {
+    let normalized = std.text.ascii_lower_str(id).replace("-", "")
+    normalized == "aiometadata" || normalized.ends_with(".aiometadata")
+}
+
+priv fn catalog_provider(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str) {
+    let es = s.p.es
+    let aio = key == "AIOMetadata"
+    let name = if aio { "AIOMetadata" } else { addon_name(key) }
+    let index = s.p.installed.find_index { item => if aio { is_aio(item.id) } else { item.key == key } }
+    v.row(name, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        line(mut v, "name", name, t.foreground, t.font_md, ui.FACE_MEDIUM)
+        if s.readonly { return }
+        if index is .Some(i) {
+            let connected = s.addons.find_index { a => a.key == s.p.installed[i].key }
+            if s.menu == "remove$i" {
+                action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Back)
+                action(mut v, "confirm", tr(es, "Confirm removal", "Confirmar eliminación"), t, true, .Uninstall(i))
+            } else {
+                if connected.is_none() { action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, .Reconnect(i)) }
+                action(mut v, "remove", tr(es, "Remove", "Eliminar"), t, false, .Menu("remove$i"))
+            }
+        } else if s.installing.contains(key) || (aio && s.providers.installing) {
+            line(mut v, "pending", tr(es, "Connecting…", "Conectando…"), t.muted, t.font_sm)
+        } else if aio {
+            action(mut v, "link", tr(es, "Paste manifest", "Pegar manifiesto"), t, false, .Set(.Provider(ProviderChange { name, op: .Paste })))
+        } else { action(mut v, "add", tr(es, "Install", "Instalar"), t, false, .Install(key.clone())) }
+    }
+}
+
+priv fn provider_about(es: bool, name: str) -> str {
+    match name {
+        "TMDB" => tr(es, "Descriptions, artwork and ratings", "Sinopsis, imágenes y valoraciones")
+        "TheTVDB" => tr(es, "Movie and series details", "Fichas de películas y series")
+        "OMDb" => tr(es, "Credits, runtime and IMDb ratings", "Créditos, duración y notas de IMDb")
+        "MDBList" => tr(es, "Critic and audience scores", "Puntuaciones de crítica y público")
+        "Fanart.tv" => tr(es, "Transparent logos and backdrops", "Logotipos transparentes y fondos")
+        "RPDB" => tr(es, "Ratings on visible posters", "Notas en los pósteres visibles")
+        _ => tr(es, "Anime IDs and artwork · No key needed", "Identificadores e imágenes de anime · Sin clave")
+    }
+}
+
+priv fn providers_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    settings_group(mut v, "catalogs", t) { mut v =>
+        heading(mut v, "title", tr(es, "Catalogs & episodes", "Catálogos y episodios"), t, t.font_lg)
+        paragraph(mut v, "info", tr(es, "Installed addons can receive searches and title IDs. For AIOMetadata, copy your configured HTTPS manifest link.",
+            "Los complementos pueden recibir búsquedas e identificadores. Para AIOMetadata, copia el enlace HTTPS de tu manifiesto configurado."), t.muted, t.font_sm)
+        for key in [CINEMETA, KITSU, "AIOMetadata"] { catalog_provider(s, mut v, t, key) }
+    }
+    settings_group(mut v, "metadata", t) { mut v =>
+        heading(mut v, "title", tr(es, "Enabled services", "Servicios activos"), t, t.font_lg)
+        paragraph(mut v, "info", tr(es, "Enabled services receive the IDs of titles you open. RPDB also receives visible poster IDs. Keys stay in the system credential store and apply to all profiles.",
+            "Los servicios activos reciben identificadores de los títulos que abres. RPDB también recibe los de los pósteres visibles. Las claves se guardan en el sistema y se comparten entre perfiles."), t.muted, t.font_sm)
+        for name in PROVIDER_NAMES {
+            let index = s.p.providers.find_index { p => p.name == name }
+            let on = index is .Some(i) && s.p.providers[i].enabled
+            let locked = on && !s.providers.keys.contains(name)
+            v.row(name, ui.Box { align: .Center, gap: 10.0, min_h: 48.0 }) { mut v =>
+                v.col("summary", ui.Box { gap: 5.0 }) { mut v =>
+                    line(mut v, "name", name, t.foreground, t.font_md, ui.FACE_MEDIUM)
+                    let about = if locked { tr(es, "Key locked", "Clave bloqueada") }
+                        else if s.providers.failed.contains(name) { tr(es, "Request failed. Check your key or connection.", "Solicitud fallida. Comprueba la clave o la conexión.") }
+                        else { provider_about(es, name) }
+                    line(mut v, "about", about, t.muted, t.font_sm)
+                }
+                if s.readonly { return }
+                if name != "AniZip" {
+                    if index.is_none() {
+                        action(mut v, "paste", tr(es, "Paste & enable", "Pegar y activar"), t, false, .Set(.Provider(ProviderChange { name: name.clone(), op: .Paste })))
+                        return
+                    }
+                    if s.menu == "remove-$name" {
+                        action(mut v, "cancel", tr(es, "Cancel", "Cancelar"), t, false, .Back)
+                        action(mut v, "confirm", tr(es, "Delete key", "Borrar clave"), t, true, .Set(.Provider(ProviderChange { name: name.clone(), op: .Remove })))
+                        return
+                    }
+                    if locked || s.providers.failed.contains(name) {
+                        action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, .Set(.Provider(ProviderChange { name: name.clone(), op: .Retry })))
+                    }
+                    action(mut v, "remove", tr(es, "Remove", "Eliminar"), t, false, .Menu("remove-$name"))
+                }
+                hero.switch(mut v, "on", name, on, t, hero.Choice { compact: true }, .Set(.Provider(ProviderChange { name: name.clone(), op: .Toggle })))
+            }
+        }
+    }
+}

@@ -1,0 +1,299 @@
+namespace app
+
+@derive(std.Json)
+priv struct Preferences {
+    startup: u64 = 0
+    compact: bool = false
+    board: bool = true
+    spotlight: bool = true
+    source: u64 = 0
+    streams: bool = true
+    discover: bool = true
+    forced: bool = false
+    fullscreen: bool = true
+    surround: bool = true
+    hardware: bool = true
+    pause: bool = false
+    seek: u64 = 10
+    audio: str = ""
+    audio_alt: str = ""
+    subtitle: str = ""
+    subtitle_alt: str = ""
+    buffer: u64 = 1
+    opensubtitles: bool = false
+    preferred_only: bool = false
+    whisper: bool = false
+    introdb: bool = false
+    volume: u64 = 100
+    bitrate: u64 = 0
+    caption_font: u64 = 0
+    caption_bold: bool = false
+    caption_color: u32 = 0xffffff
+    caption_opacity: u64 = 100
+    caption_background: u32 = 0
+    caption_background_opacity: u64 = 0
+    caption_position: u64 = 100
+}
+
+@derive(std.Json)
+priv struct Installed {
+    id: str = ""
+    base: str
+    name: str
+    version: str
+    about: str
+    stream: bool
+    catalog: str
+    subtitles: bool
+}
+
+priv struct Manager {
+    pending: str = ""
+    confirm: str = ""
+    offline: str = ""
+    connected: str = ""
+}
+
+priv fn preference_page(key: str) -> bool {
+    for i in 0..10u64 { if key == settings_label(false,i) { return true } }
+    key == "App icon" || key == "Addons"
+}
+
+priv fn cycle(code: str) -> str {
+    let languages = ["","en","es","fr","de","it","pt","ja","ko","zh","ar","hi","nl","ru","tr","pl"]
+    for i in 0..languages.len() { if languages[i] == code { return languages[(i+1)%languages.len()].clone() } }
+    ""
+}
+
+priv fn cycle_caption_color(code: u32) -> u32 {
+    for i in 0..CAPTION_COLORS.len() {
+        let (rgb, _, _) = CAPTION_COLORS[i]
+        if rgb == code {
+            let (next, _, _) = CAPTION_COLORS[(i + 1) % CAPTION_COLORS.len()]
+            return next
+        }
+    }
+    0xffffff
+}
+
+priv fn cycle_caption_opacity(value: u64) -> u64 {
+    if value > 80 { 80 } else if value > 60 { 60 } else if value > 40 { 40 } else if value > 20 { 20 } else { 100 }
+}
+
+priv fn cycle_caption_box(value: u64) -> u64 {
+    if value >= 100 { 0 } else if value >= 75 { 100 } else if value >= 50 { 75 } else if value >= 25 { 50 } else { 25 }
+}
+
+priv fn cycle_caption_position(value: u64) -> u64 {
+    if value > 85 { 85 } else if value > 70 { 70 } else if value > 50 { 50 } else { 100 }
+}
+
+priv fn language_options(s: State) -> Vec<str> {
+    let options: Vec<str> = match s.language_slot {
+        0 => ["", "forced", "device"]
+        2 => ["device", "original", "default"]
+        3 => ["", "original"]
+        _ => [""]
+    }
+    let filter = std.text.lower(s.language_filter.trim())
+    if !filter.is_empty() { options.clear() }
+    for (id, en, label, tags) in LANGUAGES {
+        if filter.is_empty() || std.text.lower(en).contains(filter) || std.text.lower(label).contains(filter) ||
+            id.starts_with(filter) || tags.contains(filter) { options.push(id.clone()) }
+    }
+    move options
+}
+
+priv fn choose_language(mut s: State, slot: u64, move code: str) {
+    if code.len() > 16 || code.contains("\n") { return }
+    let p = s.library.prefs.clone()
+    if slot == 0 { p.subtitle = move code }
+    else if slot == 1 { p.subtitle_alt = move code }
+    else if slot == 2 { p.audio = move code }
+    else if slot == 3 { p.audio_alt = move code }
+    else { return }
+    s.library.prefs = move p
+}
+
+priv fn spotlight_group(s: State) -> u64 {
+    let src = s.library.prefs.source
+    if src == 3 && !s.anime.is_empty() { return 3 }
+    if (src == 2 || s.movie.is_empty()) && !s.series.is_empty() { return 1 }
+    if s.movie.is_empty() && !s.anime.is_empty() { return 3 }
+    0
+}
+
+priv fn setting(mut s: State, key: str) {
+    let i = s.library.active
+    let p = s.library.prefs.clone()
+    if key == "es" { s.library.es = !s.library.es }
+    else if key == "startup" { p.startup = (p.startup%3+1)%3 }
+    else if key == "compact" { p.compact = !p.compact }
+    else if key == "board" { p.board = !p.board }
+    else if key == "spotlight" { p.spotlight = !p.spotlight }
+    else if key == "source" { p.source = (p.source%4+1)%4; s.hero = 0 }
+    else if key == "streams" { p.streams = !p.streams }
+    else if key == "discover" { p.discover = !p.discover }
+    else if key == "forced" { p.forced = !p.forced }
+    else if key == "fullscreen" { p.fullscreen = !p.fullscreen }
+    else if key == "surround" { p.surround = !p.surround }
+    else if key == "hardware" { p.hardware = !p.hardware }
+    else if key == "pause" { p.pause = !p.pause }
+    else if key == "seek" { p.seek = if p.seek == 5 { 10 } else if p.seek == 10 { 15 } else if p.seek == 15 { 30 } else { 5 } }
+    else if key == "audio" { p.audio = cycle(p.audio) }
+    else if key == "audio_alt" { p.audio_alt = cycle(p.audio_alt) }
+    else if key == "subtitle" { p.subtitle = cycle(p.subtitle) }
+    else if key == "subtitle_alt" { p.subtitle_alt = cycle(p.subtitle_alt) }
+    else if key == "buffer" { p.buffer = (p.buffer%3+1)%3 }
+    else if key == "size" { s.library.caption_size = (s.library.caption_size%3+1)%3 }
+    else if key == "shadow" { s.library.shadow = !s.library.shadow }
+    else if key == "recommend" { s.library.people[i].recommendations = !s.library.people[i].recommendations }
+    else if key == "preferred_only" { p.preferred_only = !p.preferred_only }
+    else if key == "whisper" { p.whisper = !p.whisper }
+    else if key == "introdb" { p.introdb = !p.introdb }
+    else if key == "bitrate" { p.bitrate = if p.bitrate == 0 { 2 } else if p.bitrate == 2 { 5 } else if p.bitrate == 5 { 10 } else if p.bitrate == 10 { 20 } else { 0 } }
+    else if key == "font" { p.caption_font = if p.caption_font + 1 >= CAPTION_FONTS.len() { 0 } else { p.caption_font + 1 } }
+    else if key == "bold" { p.caption_bold = !p.caption_bold }
+    else if key == "color" { p.caption_color = cycle_caption_color(p.caption_color) }
+    else if key == "opacity" { p.caption_opacity = cycle_caption_opacity(p.caption_opacity) }
+    else if key == "background" { p.caption_background = cycle_caption_color(p.caption_background) }
+    else if key == "box" { p.caption_background_opacity = cycle_caption_box(p.caption_background_opacity) }
+    else if key == "position" { p.caption_position = cycle_caption_position(p.caption_position) }
+    else if key == "remember" { s.library.people[i].remember = !s.library.people[i].remember }
+    else if key == "resume" { s.library.people[i].resume = !s.library.people[i].resume }
+    else if key == "clear" { s.library.people[i].recent.clear(); s.library.people[i].searches.clear(); s.manager.confirm = "" }
+    s.library.prefs = move p
+}
+
+priv fn installed_info(base: str, body: str) -> Installed fails { std.json.Bad } {
+    let info = manifest_info(std.bytes.of_str(body))?
+    if info.configure { fail invalid() }
+    let stream = false
+    let subs = false
+    let resources = std.json.Cursor.new(body).field("resources")?
+    loop {
+        let .Some(entry) = resources.next_elem()? else { break }
+        let kind = if entry.kind()? == .Str { entry.as_str()? } else { entry.field("name")?.as_str()? }
+        if kind == "stream" { stream = true }
+        if kind == "subtitles" { subs = true }
+    }
+    let catalog = ""
+    for cat in info.catalogs {
+        if !cat.browsable || (cat.kind != "movie" && cat.kind != "series") || cat.id.is_empty() || cat.id.len() > 128 { continue }
+        let encoded = std.bytes.Bytes.new()
+        encode(mut encoded,cat.id,true)
+        let path = encoded.to_str() ?? ""
+        catalog = "/catalog/${cat.kind}/$path.json"
+        break
+    }
+    if base.starts_with("https:") && !stream && !subs && catalog.is_empty() { fail invalid() }
+    Installed { id: move info.id, base: base.clone(), name: shortened(info.name,64), version: move info.version,
+        about: shortened(info.description,110), stream, subtitles: subs, catalog: move catalog }
+}
+
+priv fn restore_source(mut s: State) {
+    s.addon = ""
+    for item in s.library.addons {
+        if item.stream && (s.addon.is_empty() || item.base == s.library.selected) { s.addon = item.base.clone() }
+    }
+}
+
+priv fn install(mut s: State, key: str) {
+    if !s.manager.pending.is_empty() { return }
+    s.error = ""
+    s.manager = Manager { pending: key.clone() }
+}
+
+priv fn select_source(mut s: State, base: str) {
+    s.library.selected = base.clone()
+    restore_source(mut s)
+    if s.detail.is_some() && !s.video.is_empty() && !s.addon.is_empty() {
+        s.subtitles_done = false
+        s.subtitles.clear()
+        s.links.clear()
+        s.request = "streams"
+        s.screen = "streams"
+    }
+}
+
+priv fn installed(mut s: State, body: str) {
+    let key = std.mem.replace(mut s.manager.pending,"")
+    if key.is_empty() { return }
+    let .Ok(info) = try installed_info(key,body) else {
+        s.manager.offline = move key
+        s.error = tr(s.library.es,"Offline or incompatible manifest","Sin conexión o manifiesto incompatible")
+        return
+    }
+    s.manager.connected = key.clone()
+    if key == "cinema" { s.library.cinema = true; return }
+    if key == "kitsu" { s.library.kitsu = true; return }
+    if key == "subs" { s.library.prefs.opensubtitles = true; return }
+    for item in s.library.addons {
+        if (item.base == key && !item.id.is_empty() && item.id != info.id) || (item.id == info.id && item.base != key) {
+            s.error = tr(s.library.es,"Remove the previous installation first.","Elimina primero la instalación anterior.")
+            s.manager.connected = ""
+            return
+        }
+    }
+    let stream = info.stream
+    if (s.library.addons.find_index { item => item.base == key }) is .Some(i) {
+        s.library.addons[i] = move info
+    } else {
+        if s.library.addons.len() >= 32 { s.error = "Add-on limit reached"; return }
+        s.library.addons.push(move info)
+    }
+    s.custom_done = false
+    s.custom.clear()
+    if stream { select_source(mut s,key) } else { restore_source(mut s) }
+}
+
+priv fn uninstall(mut s: State, key: str) {
+    if s.manager.confirm != key { return }
+    s.manager = Manager {}
+    s.error = ""
+    s.hero = 0
+    if key == "cinema" { s.library.cinema = false; reset(mut s,"") }
+    else if key == "kitsu" { s.library.kitsu = false; s.anime.clear(); s.anime_done = false }
+    else if key == "subs" { s.library.prefs.opensubtitles = false }
+    else {
+        s.library.addons.retain { item => item.base != key }
+        if s.library.selected == key { s.library.selected = "" }
+        s.custom.clear()
+        s.custom_done = false
+        restore_source(mut s)
+    }
+}
+
+@derive(std.Json)
+priv struct Caption {
+    url: str
+    lang: str
+}
+
+priv fn subtitle_endpoint(library: Library) -> str {
+    for item in library.addons { if item.subtitles { return item.base.clone() } }
+    if library.prefs.opensubtitles { "subs" } else { "" }
+}
+
+priv fn captions(body: str, prefs: Preferences) -> Vec<Caption> fails { std.json.Bad } {
+    let rows = std.json.Cursor.new(body).field("subtitles")?
+    let result: Vec<Caption> = []
+    let langs = std.BTreeSet.new<str>()
+    while result.len() < 12 {
+        let .Some(row) = rows.next_elem()? else { break }
+        let url = row.str_or("url","") ?? ""
+        let lang = row.str_or("lang","") ?? ""
+        if url.len() > 4096 || !url.starts_with("https://") || lang.is_empty() || lang.len() > 12 || !langs.insert(lang.clone()) { continue }
+        result.push(Caption { url: move url, lang: move lang })
+    }
+    result.sort_by_key { entry => if entry.lang == prefs.subtitle { 0u64 } else if entry.lang == prefs.subtitle_alt { 1u64 } else { 2u64 } }
+    move result
+}
+
+
+priv fn refresh(mut s: State) {
+    s.error = ""
+    s.server = Server { pending: 3, input: s.library.server_url.clone(), generation: s.server.generation+1 }
+    s.server_menu = 9
+    s.server_done.clear()
+}

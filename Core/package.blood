@@ -1,12 +1,13 @@
 Package {
     name: "bloodio"
-    version: "0.4.0"
+    version: "5.0.0"
     entry: "bloodio.main"
     windows: Windows { icon: "Bloodio.ico", product: "Bloodio", description: "Bloodio desktop media client" }
     ffi: Ffi {
         symbols: [
             "SecKeychainAddGenericPassword", "SecKeychainFindGenericPassword", "SecKeychainItemFreeContent",
             "SecKeychainItemModifyAttributesAndData", "SecKeychainItemDelete", "CFRelease",
+            "SecKeychainGetUserInteractionAllowed", "SecKeychainSetUserInteractionAllowed",
             "CredWriteA", "CredReadA", "CredDeleteA", "CredFree", "memcpy",
             "CFLocaleCopyPreferredLanguages", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFStringGetCString",
             "CFStringCreateWithCString", "CFPropertyListCreateWithData", "CFDictionaryGetTypeID", "CFDictionaryGetValue",
@@ -17,7 +18,7 @@ Package {
             "mpv_create", "mpv_set_option_string", "mpv_initialize", "mpv_terminate_destroy",
             "mpv_observe_property", "mpv_command_async", "mpv_wait_event",
             "mpv_render_context_create", "mpv_render_context_update", "mpv_render_context_render",
-            "mpv_render_context_free",
+            "mpv_render_context_free", "mpv_render_context_set_update_callback", "mpv_set_wakeup_callback", "bloodio_mpv_wake",
         ]
         macos: Link { frameworks: ["Security", "CoreFoundation"], libs: ["mpv", "objc"], lib_dirs: [".build/lib"], ld_flags: ["-Wl,-rpath,@loader_path/lib"] }
         linux: Link { libs: ["mpv"] }

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+ref="$PWD/.build/port-ref"
+if [[ -d .build/tv-sdk ]]; then
+    export ANDROID_HOME="${ANDROID_HOME:-$PWD/.build/tv-sdk}"
+    export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$PWD/.build/tv-state}"
+    export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$ANDROID_USER_HOME/avd}"
+    if [[ -d $ANDROID_HOME/jdk21/Contents/Home ]]; then export JAVA_HOME="$ANDROID_HOME/jdk21/Contents/Home"; fi
+fi
+export ANDROID_NDK_HOME="${ANDROID_HOME:?Set ANDROID_HOME}/ndk/27.1.12297006"
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$PWD/.build/port-gradle}"
+export PATH="$ref/compiler/bin:$ref/gradle-8.13/bin:${JAVA_HOME:?Set JAVA_HOME}/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/36.0.0:$PATH"
+export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CPU=generic

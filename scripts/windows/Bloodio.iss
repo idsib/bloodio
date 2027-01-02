@@ -1,7 +1,7 @@
 [Setup]
 AppId=io.github.idsib.bloodio
 AppName=Bloodio
-AppVersion=0.4.0
+AppVersion=5.0.0
 AppPublisher=Bloodio contributors
 AppPublisherURL=https://github.com/idsib/bloodio
 ArchitecturesAllowed=x64compatible
@@ -20,6 +20,7 @@ SolidCompression=yes
 
 [Files]
 Source: "..\..\.build\portable\Bloodio\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\.build\portable\Bloodio\CaptionFonts\*.ttf"; DestDir: "{app}\CaptionFonts"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Bloodio"; Filename: "{app}\Bloodio.exe"

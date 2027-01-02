@@ -30,7 +30,7 @@ Categories=AudioVideo;Video;Player;
 EOF
 cat > "$base/DEBIAN/control" <<EOF
 Package: bloodio
-Version: 0.4.0
+Version: 5.0.0
 Architecture: $deb
 Maintainer: Bloodio contributors <idsib@users.noreply.github.com>
 Section: video

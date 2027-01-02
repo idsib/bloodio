@@ -1,0 +1,173 @@
+namespace bloodio
+
+@derive(std.Json)
+priv struct PeerRequest {
+    hash: str,
+    service: str = "",
+    token: str = "",
+    file: Option<u64>,
+    trackers: Vec<str>,
+    include: Vec<str>,
+    name: str,
+    season: u64 = 0,
+    episode: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct MediaRequest { url: str, headers: Option<MediaHeaders> }
+
+priv fn peer_request(item: Source, selection: Selection, name: str, service: str = "", token: str = "") -> str {
+    let data = PeerRequest {
+        hash: item.hash.clone() ?? "", file: item.file, service: service.clone(), token: token.clone(),
+        trackers: if service.is_empty() { item.trackers.clone() } else { [] },
+        include: item.include.clone(), name: shortened(name, 512),
+    }
+    if selection.season < selection.seasons.len() {
+        let season = selection.seasons[selection.season]
+        if selection.episode < season.episodes.len() {
+            let video = season.episodes[selection.episode]
+            data.season = video.season ?? 0
+            data.episode = video.episode ?? 0
+        }
+    }
+    "${std.json.encode(data)}\n"
+}
+
+priv fn peer_close(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    if move child is .Some(c) {
+        c.close_stdin()
+        if (c.wait_within(300000000) ?? .None).is_some() { let _ = c.close_exit() ?? .Unknown }
+        else { c.abort() }
+    }
+}
+
+priv fn peer_error(es: bool, code: str) -> str {
+    match code {
+        "failed_access" => tr(es, "Access denied. Check your provider account or renew the link.", "Acceso denegado. Comprueba tu cuenta o renueva el enlace.")
+        "limits_exceeded" => tr(es, "Provider limit reached. Try again later.", "Límite del proveedor alcanzado. Inténtalo más tarde.")
+        "downloading" => tr(es, "Your provider is still downloading this video. Try again later.", "El proveedor aún está descargando el vídeo. Inténtalo más tarde.")
+        "blocked_access" | "failed_infringement" => tr(es, "The provider blocked this video.", "El proveedor bloqueó este vídeo.")
+        "failed_unavailable" | "download_failed" | "failed_rar" | "failed_too_big" | "failed_opening" | "failed_unexpected" => tr(es, "Video unavailable from this provider. Choose another source.", "Vídeo no disponible en este proveedor. Elige otra fuente.")
+        "unsafe" => tr(es, "Blocked an unsafe media link or redirect.", "Se bloqueó un enlace o redirección no seguros.")
+        "provider" => tr(es, "Could not reach the video provider. Retry or choose another source.", "No se pudo contactar con el proveedor. Reintenta o elige otra fuente.")
+        "metadata" => tr(es, "No peer supplied the torrent metadata. Try another source.", "Ningún par envió los metadatos. Prueba otra fuente.")
+        "selection" => tr(es, "No matching video in this torrent.", "Este torrent no contiene el vídeo solicitado.")
+        "stalled" => tr(es, "Peers stopped sending video. Try another source.", "Los pares dejaron de enviar vídeo. Prueba otra fuente.")
+        "storage" => tr(es, "Could not cache the video. Check free disk space.", "No se pudo guardar el vídeo temporalmente. Comprueba el espacio libre.")
+        "listen" => tr(es, "Could not open the local streaming port.", "No se pudo abrir el puerto local de transmisión.")
+        _ => tr(es, "The streaming engine is unavailable. Try another source.", "El motor de transmisión no está disponible. Prueba otra fuente.")
+    }
+}
+
+priv struct Transfer {
+    hash: str = "",
+    down: u64 = 0,
+    up: u64 = 0,
+    completed: u64 = 0,
+    size: u64 = 0,
+}
+
+priv fn peer_status(mut p: PlayerUi, line: str, es: bool, now: u64) {
+    let fields = line.split(" ")
+    if fields.len() == 2 && fields[0] == "peers" {
+        p.peers = std.num.min(10000u64, std.num.parse_u64(fields[1]) ?? 0)
+    } else if fields.len() == 6 && fields[0] == "stats" {
+        let values: [u64; 5] = [0, 0, 0, 0, 0]
+        for i in 0..5u64 {
+            let value: Option<u64> = try std.num.parse_u64(fields[i + 1])
+            let .Some(n) = value else { return }
+            values[i] = n
+        }
+        let size = values[4]
+        let done = values[3]
+        if size == 0 || done > size { return }
+        p.peers = std.num.min(10000u64, values[0])
+        p.transfer.down = values[1]
+        p.transfer.up = values[2]
+        p.transfer.completed = done
+        p.transfer.size = size
+    } else if fields.len() == 3 && fields[0] == "ready" && p.path.is_empty() {
+        let port = std.num.parse_u64(fields[1]) ?? 0
+        if port >= 1024 && port <= 65535 && token_chars(fields[2]) && fields[2].len() >= 20 && fields[2].len() <= 64 {
+            p.path = "http://127.0.0.1:$port/${fields[2]}"
+            p.last_progress = now
+        } else { p.error = peer_error(es, "invalid") }
+    } else {
+        p.error = peer_error(es, if fields.len() == 2 && fields[0] == "error" { fields[1] } else { "invalid" })
+    }
+}
+
+// Keep the linear child handle outside the copyable UI state. Never reuse a previous session.
+priv fn peer_step(mut s: App, mut engine: Option<std.sys.IoChild>, helper: str)
+    needs { std.sys.Process, std.sys.Clock } {
+    if !s.player.builtin || s.player.interrupted {
+        if engine.is_some() { peer_close(engine.take()) }
+        return
+    }
+    if !s.player.peer_input.is_empty() {
+        peer_close(engine.take())
+        let input = std.mem.take(mut s.player.peer_input)
+        let options = std.sys.SpawnOptions.piped()
+        options.stderr = .Null
+        if input.len() > 32768 || !std.path.is_abs_in(std.path.host_flavor(), helper) {
+            s.player.error = peer_error(s.p.es, "invalid")
+            return
+        }
+        let .Ok(c) = try std.sys.spawn_io(std.sys.command(helper), options) else {
+            s.player.error = peer_error(s.p.es, "start")
+            return
+        }
+        if (try c.write_all(input)).is_err() {
+            c.abort()
+            s.player.error = peer_error(s.p.es, "start")
+            return
+        }
+        peer_close(std.mem.replace(mut engine, .Some(move c)))
+    }
+    // Stats arrive far less frequently than video frames. Never delay startup or a partial line.
+    if s.player.ready && s.player.peer_output.len() == 0 {
+        let now = std.sys.Clock.now()
+        if now < s.player.peer_poll { return }
+        s.player.peer_poll = now + 100000000
+    }
+    let .Some(child) = engine.take() else { return }
+    match try child.read_stdout_within(mut s.player.peer_output, 0) {
+        .Ok(n) => {
+            let data = s.player.peer_output
+            if n == 0 || data.len() > 4096 { s.player.error = peer_error(s.p.es, "closed") }
+            else if data.view_of()[data.len() - 1] == '\n' {
+                let text = data.to_str() ?? ""
+                s.player.peer_output.clear()
+                let old_peers = s.player.peers
+                let before = (s.player.transfer.down, s.player.transfer.up, s.player.transfer.completed, s.player.transfer.size)
+                let starting = s.player.path.is_empty()
+                for line in text.lines() {
+                    if !line.is_empty() { peer_status(mut s.player, line, s.p.es, std.sys.Clock.now()) }
+                }
+                let data = s.player.transfer
+                let changed = s.player.peers != old_peers || before != (data.down, data.up, data.completed, data.size)
+                if (s.player.panel == STATS_PANEL && changed) || !s.player.error.is_empty() ||
+                    (starting && (!s.player.path.is_empty() || old_peers != s.player.peers)) { s.redraw = true }
+            }
+        }
+        .Err(e) => if e.kind != .TimedOut { s.player.error = peer_error(s.p.es, "closed") }
+    }
+    peer_close(std.mem.replace(mut engine, .Some(move child)))
+}
+
+test "only a private loopback capability can start the built-in stream" {
+    let p = PlayerUi {}
+    peer_status(mut p, "peers 4", false, 10)
+    assert p.peers == 4 && p.path.is_empty()
+    peer_status(mut p, "stats 8 1024 0 12 20", false, 11)
+    assert p.peers == 8 && p.transfer.down == 1024 && p.transfer.completed == 12
+    peer_status(mut p, "stats 99 0 1 21 20", false, 12)
+    assert p.peers == 8 && p.transfer.size == 20 && p.error.is_empty()
+    peer_status(mut p, "ready 32500 abcdefghijklmnopqrstuvwxyz", false, 20)
+    assert p.path == "http://127.0.0.1:32500/abcdefghijklmnopqrstuvwxyz" && p.last_progress == 20
+    for bad in ["ready 443 abcdefghijklmnopqrstuvwxyz", "ready 65536 abcdefghijklmnopqrstuvwxyz", "ready 1234 https://untrusted.test", "ready 1234 short"] {
+        let invalid = PlayerUi {}
+        peer_status(mut invalid, bad, false, 10)
+        assert invalid.path.is_empty() && !invalid.error.is_empty()
+    }
+}

@@ -17,6 +17,16 @@ priv struct Node { value: u64 = 0, format: i32 = 0 }
 @repr(C)
 priv struct NodeList { count: i32 = 0, values: u64 = 0, keys: u64 = 0 }
 
+@derive(Copy)
+@repr(C, nopad)
+priv struct MediaWake { tag: u8 }
+
+// Called on mpv threads. Only pass the host handle back to BloodUI's thread-safe inbox.
+@c_fn("bloodio_mpv_wake")
+pub fn media_wake(host: u64) needs { ui.WindowHost } {
+    let _ = ui.WindowHost.post_event(host, ui.engine.EV_TICK.to_u64(), 0, 0, 0)
+}
+
 priv extern service Media {
     fn create() -> u64 = "mpv_create";
     fn option(ctx: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "mpv_set_option_string";
@@ -29,6 +39,10 @@ priv extern service Media {
     fn update(render: u64) -> u64 = "mpv_render_context_update";
     fn render(render: u64, @ptr params: [u64]) -> i32 = "mpv_render_context_render";
     fn free(render: u64) = "mpv_render_context_free";
+    @c_symbol("bloodio_mpv_wake")
+    fn callback() -> std.ffi.CFn<MediaWake>;
+    fn wake(ctx: u64, callback: Option<std.ffi.CFn<MediaWake>>, host: u64) = "mpv_set_wakeup_callback";
+    fn frame_wake(render: u64, callback: Option<std.ffi.CFn<MediaWake>>, host: u64) = "mpv_render_context_set_update_callback";
     fn address(@ptr mut dst: [u8], byte: i32, size: u64) -> u64 = "memset";
 }
 
@@ -36,6 +50,8 @@ priv struct Mpv {
     dir: str = "",
     ctx: u64 = 0,
     render: u64 = 0,
+    host: u64 = 0,
+    legacy_box: bool = false,
     pixels: std.bytes.Bytes = std.bytes.Bytes.new(),
     offset: u64 = 0,
     width: u64 = 0,
@@ -43,6 +59,9 @@ priv struct Mpv {
     display_w: u64 = 0,
     display_h: u64 = 0,
     frames: u64 = 0,
+    skipped: bool = false,
+    rgb_only: bool = false,
+    observes_pending: bool = true,
 }
 
 priv struct Command {
@@ -62,7 +81,7 @@ priv fn send_mpv(m: Mpv, cmd: Command) -> bool needs { Media } {
         let .Ok(a) = try std.ffi.CStr.from_str(cmd.name) else { return false }
         let .Ok(b) = try std.ffi.CStr.from_str(cmd.first) else { return false }
         let .Ok(c) = try std.ffi.CStr.from_str(cmd.second) else { return false }
-        let args: [u64; 4] = [a.as_ptr(), b.as_ptr(), c.as_ptr(), 0]
+        let args: [u64; 4] = [a.as_ptr(), b.as_ptr(), if cmd.name == "sub-remove" { 0 } else { c.as_ptr() }, 0]
         Media.command(m.ctx, cmd.id, args) >= 0
     }
 }
@@ -76,18 +95,38 @@ priv fn scratch() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random
     .Some(move dir)
 }
 
-priv fn media_options(p: PlayerPrefs, silent: bool, path: str = "") -> Vec<str> {
+priv fn media_options(p: PlayerPrefs, silent: bool, path: str = "", legacy_box: bool = false) -> Vec<str> {
+    let stream = path.starts_with("https://") || path.starts_with("http://")
     let opts: Vec<str> = [
         "config=no", "terminal=no", "idle=yes", "vo=libmpv", "force-window=no", "osc=no",
         "load-scripts=no", "ytdl=no", "input-default-bindings=no", "input-vo-keyboard=no",
         "tls-verify=yes", "load-unsafe-playlists=no", "autoload-files=no",
         "sub-auto=no", "audio-file-auto=no", "resume-playback=no", "save-position-on-quit=no",
-        "sid=no", "sub-font-size=${p.sub_size}", "sub-ass-override=force", "volume=${p.volume}",
-        "cache-secs=${p.buffer}", "demuxer-readahead-secs=${p.buffer}", "network-timeout=12",
+        "sid=no", "sub-ass-override=strip", "embeddedfonts=no", "sub-italic=no",
+        "sub-align-x=center", "sub-align-y=bottom", "volume=${p.volume}",
+        // The UI renders without blocking for the target time. Ask mpv to wake us when the frame is due.
+        "video-timing-offset=0", "cache-secs=${p.buffer}", if stream { "demuxer-readahead-secs=${p.buffer}" } else { "demuxer-readahead-secs=1" },
+        if path.starts_with("http://127.0.0.1:") { "network-timeout=90" } else { "network-timeout=12" },
         "demuxer-max-bytes=64MiB", "demuxer-max-back-bytes=16MiB", "osd-level=0",
         if p.hardware { "hwdec=auto-copy" } else { "hwdec=no" },
         if p.surround { "audio-channels=auto" } else { "audio-channels=stereo" },
     ]
+    for (name, value) in caption_options(p.sub_style, p.sub_size, legacy_box) { opts.push("$name=$value") }
+    if std.os.target() is .MacOs {
+        // Bound frame queues on software fallback. VideoToolbox still negotiates its own pool.
+        opts.push("vd-lavc-threads=4")
+        // Conversion is bounded at 1080p. Leave headroom for decode and UI work.
+        opts.push("zimg-threads=2")
+    }
+    if stream {
+        if p.buffer == 0 { opts.push("cache=no") }
+        else {
+            opts.push("cache=yes")
+            // Start on the first decodable frame. Keep the configured rebuffer threshold.
+            opts.push("cache-pause-initial=no")
+            opts.push(if p.buffer > 6 { "cache-pause-wait=2" } else { "cache-pause-wait=1" })
+        }
+    }
     // HLS needs nested requests. Restrict them to the HTTPS transport and media demuxers.
     if address(path) is .Some(url) && std.text.ascii_lower_str(url.path).ends_with(".m3u8") {
         opts.push("demuxer=lavf")
@@ -101,9 +140,9 @@ priv fn media_options(p: PlayerPrefs, silent: bool, path: str = "") -> Vec<str> 
     move opts
 }
 
-priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool, path: str) -> bool needs { Media } {
+priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool, path: str, legacy_box: bool) -> bool needs { Media } {
     provide { std.mem.Arena } {
-        for opt in media_options(p, silent, path) {
+        for opt in media_options(p, silent, path, legacy_box) {
             let .Ok(pair) = try std.text.split_once(opt, "=") else { return false }
             let .Ok(name) = try std.ffi.CStr.from_str(pair.before) else { return false }
             let .Ok(value) = try std.ffi.CStr.from_str(pair.after) else { return false }
@@ -119,34 +158,92 @@ priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool, path: str) -> bool
         Media.observe(ctx, 3, c"duration", 5) >= 0 && Media.observe(ctx, 4, c"track-list", 6) >= 0 &&
         Media.observe(ctx, 5, c"aid", 4) >= 0 && Media.observe(ctx, 6, c"sid", 4) >= 0 &&
         Media.observe(ctx, 7, c"volume", 5) >= 0 && Media.observe(ctx, 8, c"seekable", 3) >= 0 &&
-        Media.observe(ctx, 9, c"paused-for-cache", 3) >= 0 && Media.observe(ctx, 10, c"chapter-list", 6) >= 0 &&
-        Media.observe(ctx, 11, c"hwdec-current", 1) >= 0 && Media.observe(ctx, 12, c"demuxer-cache-duration", 5) >= 0 &&
+        Media.observe(ctx, 9, c"paused-for-cache", 3) >= 0 &&
         Media.observe(ctx, 13, c"dwidth", 4) >= 0 && Media.observe(ctx, 14, c"dheight", 4) >= 0
 }
 
-priv fn open_mpv(p: PlayerPrefs, silent: bool, path: str = "") -> Option<Mpv> needs { std.sys.Fs, std.sys.Env, std.sys.Random, Media } {
+priv fn open_mpv(p: PlayerPrefs, silent: bool, path: str = "", font_dir: str = "") -> Option<Mpv> needs { std.sys.Fs, std.sys.Env, std.sys.Random, Media } {
     let ctx = Media.create()
     if ctx == 0 { return .None }
     let render = 0u64
     let params: [u64; 4] = [1, c"sw".as_ptr(), 0, 0]
-    if !configure_mpv(ctx, p, silent, path) || Media.renderer(mut render, ctx, params) < 0 {
+    if !font_dir.is_empty() {
+        provide { std.mem.Arena } {
+            if (try std.ffi.CStr.from_str(font_dir)) is .Ok(dir) {
+                let result = Media.option(ctx, c"sub-fonts-dir", dir)
+                if result < 0 && result != -5 { Media.destroy(ctx); return .None }
+            }
+        }
+    }
+    let legacy_box = Media.option(ctx, c"sub-border-style", c"outline-and-shadow") == -5
+    if !configure_mpv(ctx, p, silent, path, legacy_box) || Media.renderer(mut render, ctx, params) < 0 {
         Media.destroy(ctx)
         return .None
     }
     let .Some(dir) = scratch() else { Media.free(render); Media.destroy(ctx); return .None }
-    .Some(Mpv { ctx, render, dir })
+    .Some(Mpv { ctx, render, dir, legacy_box })
 }
 
 priv fn close_mpv(move m: Mpv) needs { std.sys.Fs, Media } {
+    if m.host != 0 {
+        Media.frame_wake(m.render, .None, 0)
+        Media.wake(m.ctx, .None, 0)
+    }
     if m.render != 0 { Media.free(m.render) }
     if m.ctx != 0 { Media.destroy(m.ctx) }
     if !m.dir.is_empty() { std.sys.Fs.remove_tree(m.dir) ?? () }
 }
 
+priv fn wake_on_media(mut m: Mpv, host: u64) needs { Media } {
+    if m.ctx == 0 || host == 0 || m.host == host { return }
+    m.host = host
+    Media.wake(m.ctx, .Some(Media.callback()), host)
+    Media.frame_wake(m.render, .Some(Media.callback()), host)
+}
+
+priv fn opaque_frame(mut pixels: [u8]) {
+    let alpha = std.simd.u32x4.splat(0xff000000)
+    let at = 0u64
+    while at < pixels.len() {
+        let rgba = std.simd.u32x4.load(pixels, at) | alpha
+        std.simd.u32x4.store(rgba, mut pixels, at)
+        at += 16
+    }
+}
+
+// Grow in 256 KiB steps during live resize, but never exceed one 1080p frame.
+priv fn frame_capacity(current: u64, size: u64) -> u64 {
+    let step = 262144u64
+    let need = size + 96
+    let rounded = std.num.min(1920u64 * 1080 * 4, ((size + step - 1) / step) * step) + 96
+    if current < need || current > rounded + step { rounded } else { current }
+}
+
+test "conversion storage reuses adjacent sizes and releases large excess" {
+    let cap = frame_capacity(0, 1280 * 720 * 4)
+    assert cap >= 1280 * 720 * 4 + 96
+    assert frame_capacity(cap, 1296 * 729 * 4) == cap
+    let full = frame_capacity(cap, 1920 * 1080 * 4)
+    assert full == 1920 * 1080 * 4 + 96 && frame_capacity(full, 1280 * 720 * 4) == cap
+}
+
 // The first 32 bytes hold int[2] size, size_t stride and a zero (nonblocking render).
 // Align the image and stride for libswscale. Keep one owned buffer across frames.
-priv fn render_frame(mut m: Mpv, width: u64, height: u64) -> bool needs { Media, std.Unsafe } {
-    if m.render == 0 || width == 0 || height == 0 { return false }
+priv fn render_frame(mut m: Mpv, width: u64, height: u64, hidden: bool = false, subtitles: bool = false) -> bool needs { Media, std.Unsafe } {
+    if m.render == 0 { return false }
+    let updated = (Media.update(m.render) & 1) != 0
+    if hidden || width == 0 || height == 0 {
+        if !updated { return false }
+        // Consume frames while minimized without conversion or upload. Redraw the latest on restore, even if paused.
+        if m.pixels.len() == 0 { m.pixels = std.bytes.Bytes.zeroed(32) }
+        let flags = Media.address(mut m.pixels.slice_mut(0, 32), 0, 32)
+        std.ffi.MutPtr.from_raw<u64>(flags).write(1)
+        // The third word remains zero for nonblocking rendering.
+        let skip: [u64; 6] = [13, flags, 12, flags + 16, 0, 0]
+        if Media.render(m.render, skip) >= 0 { m.skipped = true }
+        return false
+    }
+    if !updated && !m.skipped && m.frames == 0 { return false }
     // Let the GPU scale the texture; avoid converting letterbox pixels and upscaled video on the CPU.
     let known = m.display_w > 0 && m.display_h > 0
     let dw = if known { m.display_w } else { width }
@@ -154,20 +251,34 @@ priv fn render_frame(mut m: Mpv, width: u64, height: u64) -> bool needs { Media,
     let scale = std.f64.max(1.0, std.f64.max(dw.to_f64() / std.num.min(width, 1920).to_f64(), dh.to_f64() / std.num.min(height, 1080).to_f64()))
     let w = std.num.clamp(((dw.to_f64() / scale).to_u64() + 8) / 16 * 16, 16, 1920)
     let h = std.num.clamp((dh.to_f64() / scale).to_u64(), 2, 1080)
-    if (Media.update(m.render) & 1) == 0 && (m.frames == 0 || (m.width == w && m.height == h)) { return false }
+    if !updated && !m.skipped && m.width == w && m.height == h { return false }
     let size = w * h * 4
-    if m.pixels.len() != size + 96 { m.pixels = std.bytes.Bytes.zeroed(size + 96) }
+    // Reuse aligned storage through small resize steps, release large excess after shrinking.
+    if m.width != w || m.height != h || m.pixels.len() < size + 96 {
+        let capacity = frame_capacity(m.pixels.len(), size)
+        if capacity != m.pixels.len() { m.pixels = std.bytes.Bytes.zeroed(capacity) }
+    }
     let base = Media.address(mut m.pixels.slice_mut(0, size + 96), 0, 32)
     let start = (base + 95) & (std.u64.MAX - 63)
     let data = std.ffi.MutPtr.from_raw<u64>(base)
     data.write(w | (h << 32))
     data.write_at(1, w * 4)
-    let params: [u64; 12] = [17, base, 18, c"rgba".as_ptr(), 19, base + 8, 20, start, 12, base + 16, 0, 0]
-    if Media.render(m.render, params) < 0 { return false }
+    // Ask the converter to write alpha in the same pass. libass is faster on RGB0.
+    let direct = !subtitles && !m.rgb_only
+    let params: [u64; 12] = [17, base, 18, if direct { c"rgba".as_ptr() } else { c"rgb0".as_ptr() },
+        19, base + 8, 20, start, 12, base + 16, 0, 0]
+    if Media.render(m.render, params) < 0 {
+        if !direct { return false }
+        m.rgb_only = true
+        params[3] = c"rgb0".as_ptr()
+        if Media.render(m.render, params) < 0 { return false }
+    }
+    m.skipped = false
     m.width = w
     m.height = h
     m.frames += 1
     m.offset = start - base
+    if subtitles || m.rgb_only { opaque_frame(mut m.pixels.slice_mut(m.offset, m.offset + size)) }
     true
 }
 
@@ -254,12 +365,30 @@ test "only direct HTTPS HLS paths enable restricted segment loading" {
     }
 }
 
+test "text subtitles use the regular system face and a soft shadow without a box" {
+    let opts = media_options(PlayerPrefs { sub_size: 52 }, true)
+    assert opts.contains("sub-font=Helvetica Neue")
+    for opt in ["sub-font-size=52", "sub-bold=no", "sub-italic=no", "sub-ass-override=strip", "embeddedfonts=no",
+        "sub-color=#FFFFFF", "sub-align-x=center", "sub-align-y=bottom", "sub-border-color=#00000000",
+        "sub-shadow-color=#BF000000", "sub-shadow-offset=2", "sub-blur=1.20"] {
+        assert opts.contains(opt)
+    }
+}
+
 test "libmpv is embedded with bounded caching, verified TLS and no scripts or implicit files" {
     let opts = media_options(PlayerPrefs { surround: true, hardware: false, bitrate: 3, config: "deband=yes" }, false)
     assert opts.contains("vo=libmpv") && opts.contains("force-window=no") && opts.contains("hwdec=no")
     assert opts.contains("audio-channels=auto") && opts.contains("hls-bitrate=3000000") && opts.contains("deband=yes")
     assert opts.contains("tls-verify=yes") && opts.contains("config=no") && opts.contains("load-scripts=no")
     assert opts.contains("access-references=no") && opts.contains("autoload-files=no")
+    assert opts.contains("video-timing-offset=0") && !opts.contains("cache-pause-initial=yes")
+    let remote = media_options(PlayerPrefs { buffer: 12 }, false, "https://media.example/movie.mp4")
+    assert remote.contains("cache-pause-initial=no") && remote.contains("cache-pause-wait=2")
+    assert opts.contains("demuxer-readahead-secs=1") && remote.contains("demuxer-readahead-secs=12")
+    assert remote.contains("cache-secs=12") && remote.contains("demuxer-max-bytes=64MiB")
+    let local = "http://127.0.0.1:8080/stream"
+    assert media_options(PlayerPrefs { buffer: 1 }, false, local).contains("cache-pause-wait=1")
+    assert media_options(PlayerPrefs { buffer: 0 }, false, local).contains("cache=no")
     assert std.mem.size_of<MediaEvent>() == 24 && std.mem.size_of<MediaProperty>() == 24
     assert std.mem.size_of<Node>() == 16 && std.mem.size_of<NodeList>() == 24
 }

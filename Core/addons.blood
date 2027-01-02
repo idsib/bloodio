@@ -129,13 +129,27 @@ priv fn catalog_args(manifest: std.json.Cursor, kind: str, id: str, q: std.json.
         let search = q.str_or("search", "")?
         let genre = q.str_or("genre", "")?
         let skip = q.str_or("skip", "")?
-        if !permits(filters(cat)?, !search.is_empty(), !genre.is_empty(), !skip.is_empty()) { return false }
-        if !skip.is_empty() && !digits(skip) { return false }
-        extra(mut args, "search", search, false)
-        extra(mut args, "genre", genre, false)
-        extra(mut args, "skip", skip, false)
-        return true
+        return catalog_extras(filters(cat)?, search, genre, skip, mut args)
     }
+}
+
+priv fn catalog_extras(f: Filters, search: str, genre: str, skip: str, mut args: std.bytes.Bytes) -> bool {
+    if !permits(f, !search.is_empty(), !genre.is_empty(), !skip.is_empty()) { return false }
+    if (!skip.is_empty() && !digits(skip)) || search.len() + genre.len() + skip.len() > 8192 { return false }
+    extra(mut args, "search", search, false)
+    extra(mut args, "genre", genre, false)
+    extra(mut args, "skip", skip, false)
+    true
+}
+
+priv fn catalog_endpoint(addon: Addon, kind: str, id: str, search: str = "", genre: str = "", skip: u64 = 0) -> Option<str> {
+    for cat in addon.info.catalogs {
+        if cat.kind != kind || cat.id != id { continue }
+        let args = std.bytes.Bytes.new()
+        if !catalog_extras(cat.filters, search, genre, if skip > 0 { "$skip" } else { "" }, mut args) { return .None }
+        return resolve_endpoint(addon.url, request_path("catalog", kind, id, args))
+    }
+    .None
 }
 
 priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
@@ -148,7 +162,6 @@ priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
     let resource = q.field("resource")?.as_str()?
     let kind = q.field("type")?.as_str()?
     let id = q.field("id")?.as_str()?
-    if kind.is_empty() || kind == "." || kind == ".." || id.is_empty() || id == "." || id == ".." { return "" }
     let args = std.bytes.Bytes.new()
     let subtitle = resource == "subtitles" || resource == "subtitle"
     let request_kind = if subtitle { canonical_kind(kind) } else { kind }
@@ -166,10 +179,15 @@ priv fn plan(data: [u8], query: [u8]) -> str fails { std.json.Bad } {
             if !supports(manifest, resource, kind, id)? { return "" }
         }
     }
+    request_path(resource, request_kind, id, args, subtitle)
+}
+
+priv fn request_path(resource: str, kind: str, id: str, args: std.bytes.Bytes, subtitle: bool = false) -> str {
+    if kind.is_empty() || kind == "." || kind == ".." || id.is_empty() || id == "." || id == ".." || kind.len() + id.len() > 8192 { return "" }
     let path = std.bytes.Bytes.new()
     path.push_str(if subtitle { "subtitles" } else { resource })
     path.push_byte('/')
-    encode(mut path, request_kind, subtitle)
+    encode(mut path, kind, subtitle)
     path.push_byte('/')
     encode(mut path, id, subtitle)
     if args.len() > 0 {

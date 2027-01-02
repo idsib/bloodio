@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+python3 Android/scripts/host.py "$1"
+lib="$PWD/Android/app/build/plasma/jni/arm64-v8a"
+bin="$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt"
+case "$(uname -s)" in
+ Darwin) bin="$bin/darwin-x86_64/bin";;
+ Linux) bin="$bin/linux-x86_64/bin";;
+esac
+cd .build/port-ref/blood-native
+"$bin/clang" --target=aarch64-linux-android28 -Ipackages/blood-native/ios -Istandalone/layout -fPIC -shared -Oz -DBN_NO_LIQUID -Wl,-z,max-page-size=16384 standalone/android/bridge.c standalone/layout/adapter.c -Wl,--no-undefined -L"$lib" -lbloodapp -llayout -lm -llog -o "$lib/libbloodnative.so"
+"$bin/llvm-strip" --strip-unneeded "$lib"/*.so

@@ -36,8 +36,51 @@ priv fn addon_name(key: str) -> str {
     if key == CINEMETA { "Cinemeta" } else if key == KITSU { "Anime Kitsu" } else { "OpenSubtitles" }
 }
 
+priv fn addon_about(es: bool, key: str) -> str {
+    if key == CINEMETA { tr(es, "Movies and series catalogs, metadata and artwork.", "Catálogos de películas y series, fichas y arte.") }
+    else if key == KITSU { tr(es, "Anime catalogs and episode metadata.", "Catálogos de anime y fichas de episodios.") }
+    else { tr(es, "Subtitle search in many languages.", "Búsqueda de subtítulos en muchos idiomas.") }
+}
+
+priv fn addon_find(s: App, key: str) -> Option<Addon> {
+    for addon in s.addons {
+        if addon.key == key { return .Some(addon.clone()) }
+    }
+    .None
+}
+
+priv fn addon_art_card(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, key: str, name: str, description: str,
+    version: str, logo: Option<str>, background: Option<str>, width: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed(width), min_h: 214.0, pad: ui.Insets.all(16.0), gap: 7.0,
+        style: panel(mut v, t.surface, 18.0) }) { mut v =>
+        v.row("brand", ui.Box { align: .Center, h: .Fixed(38.0) }) { mut v =>
+            if logo is .Some(link) && texture(s.art, link) is .Some(image) {
+                let fit = std.f32.min(128.0 / image.width, 36.0 / image.height)
+                picture(mut v, "logo", image.id, image.width * fit, image.height * fit)
+                v.describe_image(name)
+            } else {
+                picture(mut v, "mark", s.art.mark, 30.0, 30.0)
+                v.decorative()
+            }
+            if background is .Some(link) && texture(s.art, link) is .Some(image) {
+                v.spacer("space", .Fill, .Hug)
+                fitted(mut v, "backdrop", image, 76.0, 38.0, true, 8.0)
+                v.decorative()
+            }
+        }
+        line(mut v, "name", shortened(name, 30), t.foreground, t.font_lg, ui.FACE_BOLD)
+        if !description.is_empty() { paragraph(mut v, "description", shortened(description, 120), t.muted, t.font_xs) }
+        if !version.is_empty() { line(mut v, "version", "v${shortened(version, 12)}", t.muted, t.font_xs) }
+        v.spacer("air", .Fill, .Fill)
+        body(mut v)
+    }
+}
+
 priv fn addon_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let es = s.p.es
+    let width = v.width() - RAIL_WIDTH - 64.0
+    let columns = if width < 620.0 { 1u64 } else if width < 980.0 { 2u64 } else { 3u64 }
+    let card_w = std.f32.max(190.0, (width - (columns - 1).to_f32() * 12.0) / columns.to_f32())
     heading(mut v, "custom", tr(es, "Install from a manifest", "Instalar desde un manifiesto"), t, t.font_lg)
     paragraph(mut v, "privacy", tr(es,
         "Paste an HTTPS or stremio:// manifest link. Installed addons can receive searches, title IDs and subtitle requests.",
@@ -48,20 +91,27 @@ priv fn addon_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         action(mut v, "install", tr(es, "Install", "Instalar"), t, true, .Install(s.new_addon.clone()))
     }
     heading(mut v, "providers", tr(es, "Available addons", "Complementos disponibles"), t, t.font_lg)
-    v.row("suggested", ui.Box { gap: 12.0 }) { mut v =>
-        for key in [CINEMETA, KITSU, OPENSUBTITLES] {
-            let existing = false
-            for record in s.p.installed { if record.key == key { existing = true } }
-            v.col(addon_name(key), ui.Box { pad: ui.Insets.all(16.0), gap: 10.0, style: panel(mut v, t.surface, 14.0) }) { mut v =>
-                line(mut v, "name", addon_name(key), t.foreground, t.font_md, ui.FACE_BOLD)
-                let info = if key == CINEMETA { tr(es, "Movies and series", "Películas y series") }
-                    else if key == KITSU { tr(es, "Anime catalog", "Catálogo de anime") }
-                    else { tr(es, "Subtitle search", "Buscar subtítulos") }
-                line(mut v, "about", info, t.muted, t.font_sm)
-                if existing || s.installing.contains(key) {
-                    line(mut v, "status", if existing { tr(es, "Installed", "Instalado") } else { tr(es, "Connecting…", "Conectando…") }, t.muted, t.font_sm)
-                } else {
-                    action(mut v, "add", tr(es, "+ Install", "+ Instalar"), t, false, .Install(key.clone()))
+    let suggestions = [CINEMETA, KITSU, OPENSUBTITLES]
+    let rows = (suggestions.len() + columns - 1) / columns
+    for r in 0..rows {
+        v.row_ix(r, ui.Box { gap: 12.0 }) { mut v =>
+            let first = r * columns
+            for j in first..std.num.min(first + columns, suggestions.len()) {
+                let key = suggestions[j]
+                let existing = false
+                for record in s.p.installed { if record.key == key { existing = true } }
+                let addon = addon_find(s, key)
+                let name = if addon is .Some(a) { a.info.name.clone() } else { addon_name(key) }
+                let description = if addon is .Some(a) && !a.info.description.is_empty() { a.info.description.clone() } else { addon_about(es, key) }
+                let version = if addon is .Some(a) { a.info.version.clone() } else { "" }
+                let logo: Option<str> = if addon is .Some(a) { a.info.logo } else { .None }
+                let background: Option<str> = if addon is .Some(a) { a.info.background } else { .None }
+                addon_art_card(s, mut v, t, "card-$key", name, description, version, logo, background, card_w) { mut v =>
+                    if existing || s.installing.contains(key) {
+                        line(mut v, "status", if existing { tr(es, "Installed", "Instalado") } else { tr(es, "Connecting…", "Conectando…") }, t.foreground, t.font_sm, ui.FACE_MEDIUM)
+                    } else {
+                        action(mut v, "add", tr(es, "+ Install", "+ Instalar"), t, true, .Install(key.clone()))
+                    }
                 }
             }
         }
@@ -70,12 +120,24 @@ priv fn addon_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         heading(mut v, "installed", tr(es, "Installed", "Instalados"), t, t.font_lg)
         for i in 0..s.p.installed.len() {
             let record = s.p.installed[i]
-            let connected = false
-            for addon in s.addons { if addon.key == record.key { connected = true } }
-            v.row_ix(i, ui.Box { pad: ui.Insets.all(14.0), align: .Center, gap: 12.0, style: panel(mut v, t.surface, 12.0) }) { mut v =>
-                v.col("identity", ui.Box { gap: 4.0 }) { mut v =>
+            let addon = addon_find(s, record.key)
+            let connected = addon is .Some(_)
+            let description = if addon is .Some(a) && !a.info.description.is_empty() { a.info.description.clone() }
+                else if connected { addon_about(es, record.key) } else { tr(es, "Reconnect to refresh metadata and artwork.", "Vuelve a conectar para actualizar la ficha y el arte.") }
+            v.row("installed-$i", ui.Box { pad: ui.Insets.all(12.0), align: .Center, gap: 12.0, style: panel(mut v, t.surface, 14.0) }) { mut v =>
+                let logo: Option<str> = if addon is .Some(a) { a.info.logo } else { .None }
+                if logo is .Some(link) && texture(s.art, link) is .Some(image) {
+                    fitted(mut v, "logo", image, 52.0, 52.0, true, 12.0)
+                } else {
+                    v.col("mark", ui.Box { w: .Fixed(52.0), h: .Fixed(52.0), align: .Center, justify: .Center, style: panel(mut v, t.background, 12.0) }) { mut v =>
+                        picture(mut v, "mark", s.art.mark, 30.0, 30.0)
+                    }
+                }
+                v.col("identity", ui.Box { gap: 3.0, max_w: 560.0 }) { mut v =>
                     line(mut v, "name", record.name, t.foreground, t.font_md, ui.FACE_MEDIUM)
-                    line(mut v, "health", if connected { tr(es, "Connected", "Conectado") } else { tr(es, "Offline", "Sin conexión") }, t.muted, t.font_sm)
+                    line(mut v, "about", shortened(description, 110), t.muted, t.font_sm)
+                    let version = if addon is .Some(a) && !a.info.version.is_empty() { "  ·  v${a.info.version}" } else { "" }
+                    line(mut v, "health", if connected { tr(es, "Connected${version}", "Conectado${version}") } else { tr(es, "Offline", "Sin conexión") }, t.muted, t.font_xs)
                 }
                 if !connected && s.installing.is_empty() { action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, .Reconnect(i)) }
                 if s.menu == "remove$i" {
@@ -89,8 +151,7 @@ priv fn addon_page(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 
 priv fn welcome(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let es = s.p.es
-    let tint = if s.p.dark { ui.Color.from_rgb(0x601226, 1.0) } else { ui.Color.from_rgb(0xffdce2, 1.0) }
-    let surface = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(t.surface), to: tint }), radius: 28.0, clip_children: true })
+    let surface = panel(mut v, t.surface, 20.0)
     v.row("welcome", ui.Box { h: .Fixed(354.0), align: .Center, pad: ui.Insets.all(36.0), gap: 20.0, style: surface }) { mut v =>
         v.col("intro", ui.Box { gap: 16.0, max_w: 590.0 }) { mut v =>
             line(mut v, "tag", tr(es, "MOVIES  /  SERIES", "PELÍCULAS  /  SERIES"), t.muted, 12.0, ui.FACE_BOLD)
@@ -105,100 +166,200 @@ priv fn welcome(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         }
         v.spacer("middle", .Fill, .Fixed(1.0))
         let side = if v.width() < 1000.0 { 138.0f32 } else { 218.0f32 }
-        picture(mut v, "logo", s.art.mark, side, side)
-        v.decorative()
+        if v.width() >= 830.0 {
+            picture(mut v, "logo", s.art.mark, side, side)
+            v.decorative()
+        }
     }
 }
 
-priv fn filters_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn library_filters(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let es = s.p.es
-    let b = s.browse
-    let library = s.section == 2
     let order = s.p.profiles[s.p.selected].order
     v.row("filters", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        if library {
-            action(mut v, "sort", "${order_name(es, order)}  ▾", t, false, .Menu("sort"))
-        } else if b.feed < b.feeds.len() {
-            let feed = b.feeds[b.feed]
-            action(mut v, "feed", "${feed_label(es, feed)}  ▾", t, false, .Menu("feed"))
-            if !feed.genres.is_empty() && b.query.is_empty() {
-                let name = if b.genre.is_empty() { tr(es, "All genres", "Géneros") } else { shortened(b.genre, 24) }
-                action(mut v, "genre", "$name  ▾", t, false, .Menu("genre"))
-            }
-        }
-        v.field("query", tr(es, "Search titles", "Buscar títulos"), if library { s.library_query } else { b.search }, field_style(mut v, t)) { move text => .Search(move text) }
-        if !library {
-            v.on_key(.Enter, ui.Mods {}, .Submit)
-            action(mut v, "submit", tr(es, "Search", "Buscar"), t, true, .Submit)
-            if !b.query.is_empty() { action(mut v, "clear", tr(es, "Clear", "Borrar"), t, false, .Feed(b.feed)) }
-        }
+        action(mut v, "sort", "${order_name(es, order)}  ▾", t, false, .Menu("sort"))
+        v.field("query", tr(es, "Filter library", "Filtrar biblioteca"), s.library_query, field_style(mut v, t)) { move text => .LibraryFilter(move text) }
     }
-    if s.menu != "feed" && s.menu != "genre" && s.menu != "sort" { return }
-    let labels: Vec<str> = []
+    if s.menu != "sort" { return }
     let orders = ["last", "az", "za", "most", "watched", "unwatched", "continue"]
-    let genres: Vec<str> = []
-    if s.menu == "sort" {
-        for key in orders { labels.push(order_name(es, key)) }
-    } else if s.menu == "feed" {
-        for feed in b.feeds { labels.push(feed_label(es, feed)) }
-    } else if b.feed < b.feeds.len() {
-        let feed = b.feeds[b.feed]
-        if !feed.required { genres.push("") }
-        for genre in feed.genres { genres.push(genre.clone()) }
-        for genre in genres {
-            labels.push(if genre.is_empty() { tr(es, "All genres", "Todos los géneros") } else { shortened(genre, 35) })
-        }
-    }
-    let start = s.menu_page * 16
-    let end = std.num.min(start + 16, labels.len())
     v.col("options", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: panel(mut v, t.surface, 14.0) }) { mut v =>
-        let row = start
-        while row < end {
-            v.row_ix(row, ui.Box { gap: 6.0 }) { mut v =>
-                for i in row..std.num.min(row + 4, end) {
-                    let active = if s.menu == "sort" { order == orders[i] } else if s.menu == "feed" { i == b.feed } else { genres[i] == b.genre }
-                    let msg: Msg = if s.menu == "sort" { .Sort(orders[i].clone()) } else if s.menu == "feed" { .Feed(i) } else { .Genre(genres[i].clone()) }
-                    let style = v.style(ui.Style {
-                        bg: .Some(if active { ink(t.accent) } else { ink(t.surface_secondary) }), radius: 7.0,
-                        color: .Some(if active { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
-                        font: font(13.0, ui.FACE_MEDIUM), text_trim: .Cap, pad: ui.Insets.xy(10.0, 8.0),
-                    })
-                    v.button_box("option$i", labels[i], .Fill, .Fixed(34.0), style, move msg)
-                }
-            }
-            row += 4
-        }
-        if labels.len() > 16 {
-            v.row("pages", ui.Box { gap: 8.0 }) { mut v =>
-                if start > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Options(s.menu_page - 1)) }
-                if end < labels.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Options(s.menu_page + 1)) }
-            }
+        for i in 0..orders.len() {
+            menu_option(mut v, "option$i", order_name(es, orders[i]), order == orders[i], t, .Sort(orders[i].clone()))
         }
     }
 }
 
-priv fn poster(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, i: u64, width: f32) {
-    let card = s.cards[i]
+priv fn spotlight_arrow(mut v: ui.View<Msg>, t: hero.theme.Theme, label: str, delta: i64, key: str) {
+    let style = v.style(ui.Style {
+        radius: 19.0, bg: .Some(fade_rgb(t.surface, 0.68)), hover_bg: .Some(fade_rgb(t.surface_tertiary, 0.94)),
+        color: .Some(ink(t.foreground)), pressed_bg: .Some(ink(t.pressed(.Default))),
+        border: .Some(fade_rgb(t.border, 0.7)), border_w: 1.0,
+        font: font(22.0, ui.FACE_MEDIUM), text_trim: .Cap, text_align: .Some(.Center), animate: true,
+    })
+    let glyph = if delta < 0 { "‹" } else { "›" }
+    v.button_box(key, glyph, .Fixed(38.0), .Fixed(38.0), style, .SpotlightStep { delta })
+    v.describe_click_label(label)
+}
+
+priv fn spotlight_logo(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, card: Card, width: f32) {
+    if card.logo is .Some(url) && texture(s.art, url) is .Some(logo) {
+        let fit = std.f32.min(width / logo.width, 112.0 / logo.height)
+        let w = logo.width * fit
+        let h = logo.height * fit
+        picture(mut v, "logo", logo.id, w, h)
+        v.describe_image(card.name)
+    } else {
+        let title_style = v.style(ui.Style {
+            color: .Some(ink(t.foreground)),
+            font: font(if width < 460.0 || card.name.len() > 36 { 30.0 } else { 42.0 }, ui.FACE_BOLD),
+        })
+        v.text_box("title", shortened(card.name, if width < 460.0 { 34 } else { 56 }), .Fill, .Hug, title_style)
+        v.describe_heading()
+    }
+}
+
+priv fn spotlight_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let width = std.f32.max(320.0, v.width() - RAIL_WIDTH)
+    let height = std.f32.max(396.0, v.height() * 0.65)
+    let copy_w = std.num.clamp(width * 0.49, 384.0, 680.0)
+    let frame = v.style(ui.Style { clip_children: true })
+    v.stack("spotlight", ui.Box { w: .Fill, h: .Fixed(height), style: frame }) { mut v =>
+        if s.spotlight.cards.is_empty() {
+            let wash = gradient_style(mut v, fade_rgb(t.surface_secondary, 0.75), fade_rgb(t.background, 1.0), true)
+            v.rect("wash", ui.Box { w: .Fill, h: .Fill, style: wash })
+            v.col("loading", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: 48.0, right: 48.0, bottom: 44.0 }, gap: 12.0 }) { mut v =>
+                line(mut v, "tag", tr(es, "SPOTLIGHT", "DESTACADOS"), t.muted, 12.0, ui.FACE_BOLD)
+                let bar = panel(mut v, t.surface_secondary, 8.0)
+                v.rect("title", ui.Box { w: .Fixed(std.num.min(380.0, width * 0.46)), h: .Fixed(34.0), style: bar })
+                v.rect("line", ui.Box { w: .Fixed(std.num.min(280.0, width * 0.34)), h: .Fixed(12.0), style: bar })
+            }
+        } else {
+            let sp = s.spotlight
+            let idx = std.num.min(sp.index, sp.cards.len() - 1)
+            let card = sp.cards[idx]
+            let image = feature_texture(s.art, card.background, card.poster)
+            // Keep the last frame until the replacement arrives, then retire it after the dissolve.
+            let _ = v.spring("art$idx", 1.0, motion.REFLOW)
+            let previous: Option<Texture> = .None
+            let opacity = 1.0
+            if sp.previous is .Some(i) && i < sp.cards.len() && i != idx {
+                let pending = image.is_none() && (usable_art(s.art, card.background) || usable_art(s.art, card.poster))
+                let remaining = v.spring("art$i", if pending { 1.0 } else { 0.0 }, motion.REFLOW)
+                if remaining > 0.0 {
+                    let old = sp.cards[i]
+                    previous = feature_texture(s.art, old.background, old.poster)
+                    if previous.is_some() { opacity = std.num.clamp(1.0 - remaining, 0.0, 1.0) }
+                }
+            }
+            backdrop(mut v, t, width, height, image, previous, opacity)
+            feature_edge(mut v, t)
+            let transition = v.style(ui.Style { fade_enter: true, transition: .Curve(motion.REFLOW.enter) })
+            v.col("copy$idx", ui.Box {
+                w: .Fixed(copy_w), h: .Fill, justify: .Center, gap: 12.0, style: transition,
+                pad: ui.Insets { left: 36.0, right: 20.0, top: 26.0, bottom: 64.0 },
+            }) { mut v =>
+                line(mut v, "eyebrow", tr(es, "SPOTLIGHT", "DESTACADOS"), t.muted, 12.0, ui.FACE_BOLD)
+                spotlight_logo(s, mut v, t, card, copy_w - 56.0)
+                let rating = display_rating(card)
+                let genre = if card.genres is .Some(list) && !list.is_empty() { shortened(list[0], 24) } else { "" }
+                v.row("meta", ui.Box { align: .Center, gap: 12.0, h: .Fixed(20.0) }) { mut v =>
+                    let meta = v.style(ui.Style { color: .Some(ink(t.foreground)), font: font(t.font_sm, ui.FACE_MEDIUM) })
+                    if card.release is .Some(release) { v.text("release", shortened(release, 18), meta) }
+                    if !rating.is_empty() { v.text("rating", "★ ${shortened(rating, 5)}", meta) }
+                    if !genre.is_empty() { v.text("genre", genre, meta) }
+                }
+                if card.description is .Some(plot) && !plot.is_empty() {
+                    paragraph(mut v, "plot", shortened(plot, if width < 920.0 { 108 } else { 172 }), t.foreground, 15.0)
+                }
+                v.spacer("air", .Fill, .Fixed(3.0))
+                v.row("actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    action(mut v, "open", tr(es, "View details", "Ver ficha"), t, true, .OpenSpotlight)
+                }
+            }
+            v.col("controls", ui.Box.fill()) { mut v =>
+                v.spacer("push", .Fill, .Fill)
+                v.row("bar", ui.Box {
+                    w: .Fill, h: .Fixed(68.0), align: .Center, justify: .End, gap: 12.0,
+                    pad: ui.Insets { left: 24.0, right: 24.0, top: 0.0, bottom: 18.0 },
+                }) { mut v =>
+                    v.row("dots", ui.Box { w: .Hug, align: .Center, gap: 6.0, pad: ui.Insets.all(10.0),
+                        style: panel_alpha(mut v, t.surface, 0.55, 14.0) }) { mut v =>
+                        for i in 0..sp.cards.len() {
+                            let active = i == idx
+                            let dot_style = v.style(ui.Style {
+                                radius: 4.0, bg: .Some(ink(if active { t.accent } else { t.muted })),
+                                hover_bg: .Some(ink(t.foreground)), pressed_bg: .Some(ink(t.accent)), animate: true,
+                            })
+                            v.button_box("dot$i", " ", .Fixed(if active { 24.0 } else { 8.0 }), .Fixed(8.0), dot_style, .SpotlightPage { index: i })
+                            v.describe_click_label(shortened(sp.cards[i].name, 60))
+                        }
+                    }
+                    v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+                    spotlight_arrow(mut v, t, tr(es, "Previous spotlight", "Destacado anterior"), -1, "prev")
+                    spotlight_arrow(mut v, t, tr(es, "Next spotlight", "Siguiente destacado"), 1, "next")
+                }
+            }
+        }
+    }
+    if s.spotlight.cards.len() > 1 {
+        v.on_input() { move ev =>
+            if ev.kind is .Wheel { dx, dy, precise } {
+                let held = precise && continuing_pan(s.spotlight.pan_at, ev.time_ns)
+                if horizontal_delta(dx, dy, ev.mods.shift, held) is .Some(delta) {
+                    if !precise { return .Send(.SpotlightStep(if delta < 0.0 { -1 } else { 1 })) }
+                    return .Send(.SpotlightPan { delta, at: ev.time_ns })
+                }
+            }
+            .Pass
+        }
+        v.on_drag() { ev =>
+            if ev.kind is .End && std.f32.abs(ev.dx) >= 40.0 && std.f32.abs(ev.dx) > std.f32.abs(ev.dy) {
+                return .Some(.SpotlightStep(if ev.dx < 0.0 { 1 } else { -1 }))
+            }
+            .None
+        }
+    }
+}
+
+priv fn poster_key(card: Card) -> str {
+    "poster-${card.kind}-${card.id}"
+}
+
+priv fn poster_height(width: f32) -> f32 { width * 1.48 + 64.0 }
+
+// Keep a row of overscan on both sides and preserve pointer capture.
+priv fn mount_strip(art: Art, row: u64, dragging: bool) -> bool {
+    dragging || (row + 1 >= art.first && row <= art.end)
+}
+
+test "poster strips retain viewport neighbors and captured posters" {
+    let art = Art { first: 3, end: 5 }
+    assert !mount_strip(art, 1, false) && !mount_strip(art, 6, false)
+    for i in 2..6 { assert mount_strip(art, i, false) }
+    assert mount_strip(art, 7, true)
+}
+
+priv fn poster(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, row: u64, i: u64, width: f32, shown: f32, scrollable: bool) {
+    let card = s.rows[row].cards[i]
     let height = width * 1.48
-    let id = v.scope_id().index(i)
-    let hover = v.hover_within(id)
-    let lift = v.spring("lift$i", if hover { 1.0 } else { 0.0 }, motion.SNAP)
+    let key = poster_key(card)
     let style = v.style(ui.Style {
         hover_bg: .Some(ink(t.surface_secondary)), radius: 14.0, clip_children: true,
-        hover_border: .Some(ink(t.accent)), border_w: 1.5, border: .Some(ui.Color.clear()),
-        scale: 1.0 + 0.028 * lift,
+        hover_border: .Some(fade_rgb(t.accent, 0.85)), border_w: 1.5, border: .Some(ui.Color.clear()),
+        pressed_bg: .Some(ink(t.surface_tertiary)), transition: .Snap,
     })
-    v.col_ix(i, ui.Box { w: .Fixed(width), h: .Fixed(height + 64.0), gap: 4.0, pad: ui.Insets.all(4.0), style }) { mut v =>
+    v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(poster_height(width)), gap: 4.0, pad: ui.Insets.all(4.0), style }) { mut v =>
         let w = width - 8.0
         let profile = s.p.profiles[s.p.selected]
-        v.stack("cover", ui.Box { h: .Fixed(height), style: panel(mut v, t.surface_secondary, 10.0) }) { mut v =>
-            if card.poster is .Some(url) && texture(s.art, url) is .Some(image) {
+        v.stack("cover", ui.Box { w: .Fixed(w), h: .Fixed(height), style: panel(mut v, t.surface_secondary, 10.0) }) { mut v =>
+            if poster_texture(s, card) is .Some(image) {
                 fitted(mut v, "poster", image, w, height, true, 10.0)
             } else {
-                v.col("fallback", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
-                    picture(mut v, "mark", s.art.mark, 42.0, 42.0)
+                v.col("fallback", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                    picture(mut v, "mark", s.art.mark, 40.0, 40.0)
                     let style = v.style(ui.Style { text_align: .Some(.Center), font: font(t.font_sm, ui.FACE_MEDIUM), color: .Some(ink(t.foreground)) })
-                    v.text_box("name", shortened(card.name, 65), .Fill, .Hug, style)
+                    v.text_box("name", shortened(card.name, 26), .Fill, .Hug, style)
                 }
             }
             if record_index(profile, card) is .Some(j) {
@@ -209,43 +370,166 @@ priv fn poster(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, i: u64, width: 
                         v.rect("played", ui.Box { w: .Fixed(w * fraction), h: .Fixed(4.0), style: panel(mut v, t.accent, 2.0) })
                     }
                 }
+                if record.last > 0 && (s.rows[row].key == "continue" ||
+                    (s.rows[row].key == "library" && (profile.order == "last" || profile.order == "continue"))) {
+                    v.row("dismiss", ui.Box { w: .Fill, justify: .End, pad: ui.Insets.all(6.0) }) { mut v =>
+                        let style = v.style(ui.Style {
+                            radius: 14.0, bg: .Some(ui.Color.from_rgb(0x101014, 0.84)),
+                            border: .Some(ui.Color.from_rgb(0xffffff, 0.18)), border_w: 1.0,
+                            hover_bg: .Some(ink(t.accent)), pressed_bg: .Some(ink(t.pressed(.Accent))),
+                        })
+                        v.col("x", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style }) { mut v =>
+                            picture(mut v, "glyph", s.art.icons[49], 16.0, 16.0)
+                            v.decorative()
+                        }
+                        v.on_click(.Dismiss { profile: s.p.selected, record: j })
+                        v.describe_click_label(tr(s.p.es, "Remove ${card.name} from Recents", "Quitar ${card.name} de recientes"))
+                    }
+                }
             }
         }
-        line(mut v, "name", card.name, t.foreground, t.font_sm, ui.FACE_MEDIUM)
-        let info = card.release.clone() ?? kind_name(s.p.es, card.kind)
-        let rating = std.json.decode<str>(card.rating) ?? ""
-        line(mut v, "facts", if rating.is_empty() { info } else { "$info    ★  ${shortened(rating, 6)}" }, t.muted, t.font_xs)
+        line(mut v, "name", shortened(card.name, 24), t.foreground, t.font_sm, ui.FACE_MEDIUM)
+        let info = shortened(card.release.clone() ?? kind_name(s.p.es, card.kind), 18)
+        let rating = display_rating(card)
+        line(mut v, "facts", if rating.is_empty() { info } else { "$info  ★ ${shortened(rating, 5)}" }, t.muted, t.font_xs)
     }
-    v.on_click(.Open(i))
+    v.on_click(.Open { row, index: i })
     v.describe_click_label(card.name)
+    if scrollable {
+        v.on_drag() { ev => .Some(.DragPoster { row, index: i, ev, shown }) }
+    }
 }
 
-priv fn grid(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, from: u64, to: u64) {
-    let available = std.f32.max(300.0, v.width() - rail_width(v.width(), s.section) - 64.0)
-    let columns = std.num.clamp((available / (if s.p.compact { 128.0 } else { 162.0 })).to_u64(), 2u64, 9u64)
-    let width = (available - 14.0 * (columns - 1).to_f32()) / columns.to_f32()
-    let row = from
-    while row < to {
-        v.row_ix(row, ui.Box { gap: 14.0 }) { mut v =>
-            for i in row..std.num.min(to, row + columns) { poster(s, mut v, t, i, width) }
+priv fn shelf_arrow(mut v: ui.View<Msg>, t: hero.theme.Theme, label: str, enabled: bool, row: u64, delta: f32, limit: f32) {
+    let style = v.style(ui.Style {
+        bg: .Some(ink(t.surface)), color: .Some(ink(if enabled { t.foreground } else { t.muted })), radius: 18.0,
+        border: .Some(ink(t.border)), border_w: 1.0,
+        hover_bg: .Some(ink(t.surface_tertiary)), pressed_bg: .Some(ink(t.border)),
+        font: font(23.0, ui.FACE_MEDIUM), text_align: .Some(.Center),
+    })
+    let key = if delta < 0.0 { "left" } else { "right" }
+    let glyph = if delta < 0.0 { "‹" } else { "›" }
+    if enabled {
+        v.button_box(key, glyph, .Fixed(36.0), .Fixed(36.0), style, .Slide { row, delta, limit, at: 0, shown: 0.0 })
+        v.describe_click_label(label)
+    } else {
+        v.text_box(key, glyph, .Fixed(36.0), .Fixed(36.0), style)
+        v.decorative()
+    }
+}
+
+priv fn skeleton_row(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32, columns: u64) {
+    let height = width * 1.48
+    v.row("skeleton", ui.Box { gap: 12.0, h: .Fixed(poster_height(width)) }) { mut v =>
+        for i in 0..std.num.min(columns, 7u64) {
+            v.col_ix(i, ui.Box {
+                w: .Fixed(width), h: .Fixed(poster_height(width)), gap: 8.0, pad: ui.Insets.all(4.0),
+            }) { mut v =>
+                v.rect("art", ui.Box { w: .Fixed(width - 8.0), h: .Fixed(height), style: panel(mut v, t.surface_secondary, 10.0) })
+                v.rect("line", ui.Box { w: .Fixed(width * 0.62), h: .Fixed(10.0), style: panel(mut v, t.surface_secondary, 5.0) })
+            }
         }
-        row += columns
+    }
+    v.decorative()
+}
+
+priv fn shelf(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, row: u64) {
+    if row >= s.rows.len() { return }
+    let info = s.rows[row]
+    if info.loaded && info.cards.is_empty() && info.waiting.is_empty() && !info.failed { return }
+    let es = s.p.es
+    let (columns, stride, width) = row_layout(s)
+    let available = stride * columns.to_f32() - 12.0
+    let (start, end) = row_range(info)
+    let step = columns.to_f32()
+    let limit = std.f32.max(0.0, (end - start).to_f32() - step)
+    let target = std.f32.min(info.offset, limit)
+    v.col("row$row", ui.Box { gap: 10.0 }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            line(mut v, "name", info.title, t.foreground, t.font_lg, ui.FACE_BOLD)
+            if !info.waiting.is_empty() {
+                v.text("loading", tr(es, "Loading…", "Cargando…"), v.style(ui.Style { color: .Some(ink(t.muted)), font: font(t.font_sm, ui.FACE_REGULAR) }))
+            } else if info.loaded && !info.cards.is_empty() {
+                v.text("count", "${info.cards.len()}", v.style(ui.Style { color: .Some(ink(t.muted)), font: font(t.font_sm, ui.FACE_MEDIUM) }))
+            }
+            if info.cards.is_empty() && info.loaded && info.waiting.is_empty() && info.failed {
+                action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, .RetryRow { row })
+            }
+            if limit > 0.0 {
+                shelf_arrow(mut v, t, tr(es, "Previous titles", "Títulos anteriores"), target > 0.0, row, -step, limit)
+                shelf_arrow(mut v, t, tr(es, "Next titles", "Títulos siguientes"), target < limit, row, step, limit)
+            }
+        }
+        if info.cards.is_empty() {
+            if !info.waiting.is_empty() || (!info.loaded && !info.failed) { skeleton_row(s, mut v, t, width, columns) }
+        } else {
+            if start < end && !mount_strip(s.art, row, info.slide.drag.is_some()) {
+                v.spacer("reserve", .Fill, .Fixed(poster_height(width)))
+            } else if start < end {
+                let origin = std.f32.min(info.slide.origin, limit)
+                let shift = v.spring("slide-${info.key}-${info.generation}-${info.page}-${info.slide.revision}", target - origin, motion.REFLOW)
+                let offset = std.num.clamp(origin + shift, 0.0, limit)
+                let first = start + offset.to_u64()
+                let last = std.num.min(end, first + columns + if offset > offset.to_u64().to_f32() { 1 } else { 0 })
+                // Keep the captured poster mounted even after it passes the clip edge.
+                if info.slide.drag is .Some(drag) && drag.index >= start && drag.index < end {
+                    first = std.num.min(first, drag.index)
+                    last = std.num.max(last, drag.index + 1)
+                }
+                let extra = (offset - (first - start).to_f32()) * stride
+                let clip = v.style(ui.Style { clip_children: true })
+                // End-align the wider row so the fractional card slides under the leading edge.
+                v.col("viewport", ui.Box { align: .End, style: clip }) { mut v =>
+                    v.row("strip", ui.Box { w: .Fixed(available + extra), gap: 12.0, snap: true }) { mut v =>
+                        for i in first..last { poster(s, mut v, t, row, i, width, offset, limit > 0.0) }
+                    }
+                }
+                if limit > 0.0 {
+                    v.on_input() { move ev =>
+                        if ev.kind is .Wheel { dx, dy, precise } {
+                            let held = precise && continuing_pan(info.slide.pan_at, ev.time_ns)
+                            if horizontal_delta(dx, dy, ev.mods.shift, held) is .Some(points) {
+                                let delta = points / stride
+                                let position = if precise { offset } else { target }
+                                if delta == 0.0 || (position == limit && delta > 0.0) || (position == 0.0 && delta < 0.0) { return .Take }
+                                return .Send(.Slide { row, delta, limit, shown: offset, at: if precise { std.num.max(1u64, ev.time_ns) } else { 0 } })
+                            }
+                        }
+                        .Pass
+                    }
+                }
+            }
+            let pages = row_pages(info)
+            let many = pages > 1 || info.next.is_some() || !info.waiting.is_empty()
+            if many {
+                v.row("pagination", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    if info.page > 0 { action(mut v, "prev", tr(es, "Previous page", "Página anterior"), t, false, .Page { row, index: info.page - 1 }) }
+                    if start < end { line(mut v, "range", "${start + 1}–${end}  /  ${info.cards.len()}", t.muted, t.font_sm) }
+                    if info.page + 1 < pages {
+                        action(mut v, "next", tr(es, "Next page", "Página siguiente"), t, false, .Page { row, index: info.page + 1 })
+                    } else if info.next.is_some() && info.waiting.is_empty() {
+                        action(mut v, "more", tr(es, "Load more", "Cargar más"), t, true, .More { row })
+                    }
+                }
+            }
+        }
     }
 }
 
 priv fn board(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let es = s.p.es
     let b = s.browse
-    if s.section != 0 { filters_view(s, mut v, t) }
-    if s.section != 2 && b.loading > 0 {
-        line(mut v, "progress", tr(es, "Fetching titles…", "Buscando títulos…"), t.muted, t.font_sm)
-    } else if s.section != 2 && b.failed {
-        v.row("failure", ui.Box { align: .Center }) { mut v =>
-            line(mut v, "reason", tr(es, "A catalog could not be reached.", "No se pudo acceder a un catálogo."), t.muted, t.font_sm)
-            action(mut v, "retry", tr(es, "Retry", "Reintentar"), t, false, if b.next.is_some() { .More } else { .Submit })
-        }
+    if s.section == 2 { library_filters(s, mut v, t) }
+    let spotlight_shown = hero_bleed(s)
+    if spotlight_shown { spotlight_view(s, mut v, t) }
+    let upto = visible_rows(s)
+    let shown = 0u64
+    for i in 0..upto {
+        let info = s.rows[i]
+        if !(info.loaded && info.cards.is_empty() && info.waiting.is_empty() && !info.failed) { shown += 1 }
     }
-    if s.cards.is_empty() {
+    if shown == 0 && spotlight_shown { return }
+    if shown == 0 {
         if s.section == 2 {
             empty_panel(mut v, t, tr(es, "No titles here", "No hay títulos"),
                 tr(es, "Save a title from its details page or choose a different filter.", "Guarda un título desde su ficha o elige otro filtro."),
@@ -261,35 +545,26 @@ priv fn board(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         } else if s.section == 0 && !s.p.board {
             empty_panel(mut v, t, tr(es, "Continue watching", "Seguir viendo"),
                 tr(es, "Titles in progress will appear here.", "Aquí aparecerán los títulos que empieces a ver."), section_name(es, 1), .Nav(1))
-        } else if b.loading == 0 && !b.failed {
+        } else if b.query.is_empty() || upto > 0 {
             line(mut v, "none", tr(es, "No matching titles.", "No se encontraron títulos."), t.muted, t.font_md)
         }
         return
     }
-    let start = s.grid_page * GRID
-    let end = std.num.min(start + GRID, s.cards.len())
-    let split = if s.section == 0 { std.num.clamp(s.continuing, start, end) } else { start }
-    if start < split {
-        heading(mut v, "continue", order_name(es, "continue"), t, t.font_lg)
-        grid(s, mut v, t, start, split)
-    }
-    if split < end {
-        if s.section == 0 {
-            let profile = s.p.profiles[s.p.selected]
-            let title = if profile.recommendations && !profile.records.is_empty() { tr(es, "For you", "Para ti") } else { tr(es, "Explore", "Explorar") }
-            v.row("recommended", ui.Box { align: .Center }) { mut v =>
-                line(mut v, "heading", title, t.foreground, t.font_lg, ui.FACE_BOLD)
-                action(mut v, "more", tr(es, "See all", "Ver todo"), t, false, .Nav(1))
-            }
+    if spotlight_shown {
+        v.col("shelves", ui.Box { gap: 18.0, pad: ui.Insets { left: 32.0, right: 32.0, top: 4.0, bottom: 32.0 } }) { mut v =>
+            shelf_list(s, mut v, t, upto)
         }
-        grid(s, mut v, t, split, end)
+    } else {
+        shelf_list(s, mut v, t, upto)
     }
-    v.row("pagination", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        if start > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Page(s.grid_page - 1)) }
-        line(mut v, "range", "${start + 1}–$end  /  ${s.cards.len()}", t.muted, t.font_sm)
-        if end < s.cards.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Page(s.grid_page + 1)) }
-        else if s.section == 1 && b.next.is_some() && b.loading == 0 {
-            action(mut v, "more", tr(es, "Load more", "Cargar más"), t, true, .More)
+}
+
+priv fn shelf_list(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, upto: u64) {
+    let es = s.p.es
+    for i in 0..upto { shelf(s, mut v, t, i) }
+    if upto < s.rows.len() {
+        v.row("more-rows", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            action(mut v, "categories", tr(es, "Show more categories", "Mostrar más categorías"), t, false, .MoreRows)
         }
     }
 }

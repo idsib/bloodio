@@ -1,0 +1,132 @@
+namespace bloodio
+
+// Fixed public slots bound disk use independently of searches, pagination and viewing history.
+priv const POSTERS_PER_FEED: u64 = 12
+
+priv fn cache_directory(base: str) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, base) || (try std.sys.Fs.make_dir_all(base)).is_err() { return "" }
+    let path = std.path.join_in(flavor, base, "io.github.idsib.bloodio")
+    if (try std.sys.Fs.create_dir_mode(path, 448)) is .Err(err) && err.kind != .Exists { return "" }
+    let .Ok(st) = try std.sys.Fs.lstat(path) else { return "" }
+    if st.kind != .Dir || (!(std.os.target() is .Windows) && (st.mode & 63) != 0) { return "" }
+    move path
+}
+
+priv fn cinemeta_cache() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .MacOs {
+        let .Some(home) = std.sys.home_dir() else { return "" }
+        return cache_directory("$home/Library/Caches")
+    }
+    cache_directory(std.sys.cache_dir() ?? "")
+}
+
+priv fn public_feed(kind: str, id: str, genre: str = "") -> Option<u64> {
+    if kind != "movie" && kind != "series" { return .None }
+    if kind == "series" && genre == "Anime" {
+        if id == "top" { return .Some(6) }
+        if id == "imdbRating" { return .Some(7) }
+    }
+    if !genre.is_empty() && (id != "year" || genre.len() != 4 || !digits(genre)) { return .None }
+    let n: u64 = if kind == "movie" { 0 } else { 3 }
+    match id {
+        "top" => .Some(n)
+        "year" => .Some(n + 1)
+        "imdbRating" => .Some(n + 2)
+        _ => .None
+    }
+}
+
+priv fn cache_file(dir: str, w: Work) -> str {
+    let req = w.request
+    if dir.is_empty() || req.policy != .Provider || !req.body.is_empty() || !req.range.is_empty() ||
+        req.head || !req.token.is_empty() || !req.client.is_empty() { return "" }
+    let name = ""
+    if w.job == .Install && req.url == CINEMETA {
+        name = "manifest"
+    } else if w.job == .Catalog && w.offset == 0 {
+        let .Ok(route) = try req.url.strip_prefix("https://v3-cinemeta.strem.io/catalog/") else { return "" }
+        let parts = (route.strip_suffix(".json") ?? "").split("/")
+        if parts.len() != 2 && parts.len() != 3 { return "" }
+        let genre = if parts.len() == 3 { parts[2].strip_prefix("genre=") ?? "" } else { "" }
+        if parts.len() == 3 && genre.is_empty() { return "" }
+        let .Some(feed) = public_feed(parts[0], parts[1], genre) else { return "" }
+        name = "catalog-$feed"
+    } else if w.job == .Image && w.slot > 0 {
+        let .Some(path) = metahub_art(req.url) else { return "" }
+        if path.starts_with("poster/") && w.slot <= 8 * POSTERS_PER_FEED { name = "poster-${w.slot}" }
+        if path.starts_with("background/") && w.slot <= SPOTLIGHT_LIMIT { name = "backdrop-${w.slot}" }
+        if path.starts_with("logo/") && w.slot <= SPOTLIGHT_LIMIT { name = "logo-${w.slot}" }
+    }
+    if name.is_empty() { "" } else { std.path.join_in(std.path.host_flavor(), dir, "$name.cache") }
+}
+
+priv fn cache_limit(w: Work) -> u64 {
+    if w.job == .Install { return 524288 }
+    if w.job == .Catalog || w.offset == 1600 { 1048576 } else { 262144 }
+}
+
+priv fn store_public(w: Work, data: [u8]) needs { std.sys.Fs } {
+    if w.path.is_empty() || data.is_empty() || data.len() > cache_limit(w) { return }
+    let bytes = std.bytes.Bytes.with_capacity(w.request.url.len() + 1 + data.len())
+    bytes.push_str(w.request.url)
+    bytes.push_byte(10)
+    bytes.push_bytes(data)
+    let _ = try private_write(w.path, bytes.view_of())
+}
+
+priv fn read_public(mut w: Work, now: i64) -> Option<Payload> needs { std.sys.Fs } {
+    if w.path.is_empty() || w.refresh { return .None }
+    let .Ok(st) = try std.sys.Fs.lstat(w.path) else { return .None }
+    let at = st.modified.ns / 1000000000
+    let ttl = if w.job == .Image { 604800i64 } else { 86400i64 }
+    if at <= 0 || at > now || now - at >= ttl { return .None }
+    let prefix = "${w.request.url}\n"
+    let limit = std.num.min(w.request.limit, cache_limit(w)) + prefix.len()
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(w.path, limit) else { return .None }
+    let data = raw.view_of()
+    if data.len() <= prefix.len() || (std.bytes.to_str_ascii(data[0..prefix.len()]) ?? "") != prefix { return .None }
+    let .Ok(payload) = try browse_payload(w, data[prefix.len()..data.len()]) else { return .None }
+    if payload is .Failed(_) { return .None }
+    w.bytes = data.len() - prefix.len()
+    w.cached_at = at
+    .Some(move payload)
+}
+
+test "Cinemeta disk slots exclude searches, credentials, history and mismatched or invalid bytes" {
+    provide { std.sys.MemFs } {
+        let dir = cache_directory("/cache")
+        let w = Work { job: .Catalog, request: Request { url: "https://v3-cinemeta.strem.io/catalog/movie/top.json" } }
+        w.path = cache_file(dir, w)
+        assert !w.path.is_empty()
+        store_public(w, r#"{"metas":[{"id":"tt1","type":"movie","name":"One"}]}"#)
+        let stamp = 1800000000i64
+        let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: stamp * 1000000000 } }
+        std.sys.Fs.set_times(w.path, time, time)?
+        assert read_public(mut w, stamp + 600) is .Some(.Titles(page)) && page.items.len() == 1
+        assert read_public(mut w, stamp - 1).is_none() && read_public(mut w, stamp + 86400).is_none()
+        w.request.url = "https://v3-cinemeta.strem.io/catalog/movie/year.json"
+        assert read_public(mut w, stamp).is_none()
+        store_public(w, "bad")
+        std.sys.Fs.set_times(w.path, time, time)?
+        assert read_public(mut w, stamp).is_none()
+        for path in ["movie/year/genre=2026", "series/top/genre=Anime", "series/imdbRating"] {
+            w.request.url = "https://v3-cinemeta.strem.io/catalog/$path.json"
+            assert !cache_file(dir, w).is_empty()
+        }
+        for path in ["movie/top/search=one", "series/top/genre=Drama", "movie/top/skip=42", "movie/top.json?key=x", "anime/top",
+            "series/top/genre=Anime&search=test", "movie/year/genre=20260", "movie/year/genre=", "series/year/genre=20aa"] {
+            w.request.url = "https://v3-cinemeta.strem.io/catalog/$path.json"
+            assert cache_file(dir, w).is_empty()
+        }
+        w.request.url = "https://example.test/catalog/movie/top.json"
+        assert cache_file(dir, w).is_empty()
+        w.job = .Image
+        w.request.url = "https://images.metahub.space/poster/small/tt1/img"
+        assert cache_file(dir, w).is_empty()
+        w.slot = 1
+        assert !cache_file(dir, w).is_empty()
+        w.request.token = "secret"
+        assert cache_file(dir, w).is_empty()
+    }
+}

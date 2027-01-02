@@ -1,0 +1,570 @@
+namespace app
+
+priv fn name_of(es: bool, key: str) -> str {
+    if key == "Settings" { return section_name(es,4) }
+    if key == "Addons" { return section_name(es,3) }
+    if key == "App icon" { return tr(es,"App icon","Icono de la aplicación") }
+    if key == "Language" { return tr(es,"Language","Idioma") }
+    if key == "Rename" { return tr(es,"Rename profile","Renombrar perfil") }
+    if key == "New profile" { return tr(es,"New profile","Nuevo perfil") }
+    if key == "Add-on" { return tr(es,"Add-on URL","URL del complemento") }
+    if key == "Open" { return tr(es,"Open HTTPS video","Abrir vídeo HTTPS") }
+    for i in 0..10u64 {
+        if key == settings_label(false,i) { return settings_label(es,i) }
+    }
+    key.clone()
+}
+
+priv fn option(s: State, mut v: native.View<Msg>, key: str, label: str, value: str, move msg: Msg) {
+    v.row(key,native.Style { height: if s.tv { 46.0 } else { 54.0 }, align: .Center, padding_x: 16.0,
+        gap: 8.0, background: surface(s), radius: 14.0, press_scale: 0.98 }) { v =>
+        v.label("$label  $value")
+        v.test_id(key)
+        v.on_press(msg.clone())
+        v.lines("label",label,2,native.Style { color: ink(s), weight: .Medium, font_size: 15.0, flex: 1.0 })
+        v.lines("value",value,1,native.Style { color: muted(s), font_size: 14.0 })
+    }
+}
+
+priv fn toggle(s: State, mut v: native.View<Msg>, key: str, label: str, on: bool) {
+    option(s,mut v,key,label,if on { tr(s.library.es,"On","Sí") } else { tr(s.library.es,"Off","No") },.Setting(key.clone()))
+}
+
+priv fn note(s: State, mut v: native.View<Msg>, key: str, text: str) {
+    v.lines(key,text,4,native.Style { color: muted(s), font_size: 13.0, padding_x: 4.0 })
+}
+
+priv fn heading(s: State, mut v: native.View<Msg>, key: str, text: str) {
+    v.text(key,text,native.Style { color: ink(s), weight: .Bold, font_size: 16.0, padding_top: 6.0 })
+}
+
+priv fn icon_picker(s: State, mut v: native.View<Msg>) {
+    if s.apply < 3 {
+        v.call("apply${s.apply}","device","apply","[${s.apply}]") { move r => .Applied(move r.body) }
+    } else if s.icon > 2 {
+        v.call("icon","device","icon","[]") { move r => .Applied(move r.body) }
+    }
+    let es = s.library.es
+    let names = [tr(es,"Classic","Clásico"),tr(es,"Crimson","Carmesí"),tr(es,"Pearl","Perla")]
+    let side = std.num.clamp((v.env.width-70.0)/3.0,75.0,170.0)
+    v.row("icons", native.Style { gap: 8.0, justify: .Center, wrap: true }) { v =>
+        for i in 0..3u64 {
+            let active = i == s.icon
+            v.col("icon$i",native.Style { align: .Center, gap: 12.0, width: side, padding_y: 16.0, radius: 18.0,
+                border_width: 2.0, border_color: if active { RED } else { surface(s) }, background: surface(s), press_scale: 0.97 }) { v =>
+                v.label(names[i])
+                v.test_id("icon$i")
+                v.on_press(.Icon(i))
+                let size = std.num.min(side-18.0,88.0)
+                v.image("preview","asset:launcher$i",.Contain,native.Style { width: size, height: size })
+                if s.tv { v.image("banner","asset:banner$i",.Contain,native.Style { width: side-18.0, height: (side-18.0)*0.5625 }) }
+                v.text("name",names[i],native.Style { color: ink(s), font_size: 14.0, weight: .Medium })
+                if active { v.text("picked",tr(es,"Selected","Elegido"),native.Style { color: RED, font_size: 12.0, weight: .Semibold }) }
+            }
+        }
+    }
+    v.lines("note",tr(es,"Adaptive launcher icon with a monochrome layer for themed icons (Android 13+). TV builds also install a 16:9 banner. Launcher changes can take a moment.","Icono adaptable con capa monocroma para iconos temáticos (Android 13+). Las versiones de TV instalan además un banner 16:9. El cambio puede tardar."),4,native.Style { font_size: 13.0, color: muted(s) })
+}
+
+priv fn addon_card(s: State, mut v: native.View<Msg>, key: str, exists: bool, base: str, name: str, about: str, stream: bool) {
+    let es = s.library.es
+    let busy = s.manager.pending == base
+    let selected = stream && s.addon == base
+    v.col(key,native.Style { gap: 8.0, padding: 14.0, radius: 18.0, background: surface(s) }) { v =>
+        v.lines("name",name,1,native.Style { color: ink(s), weight: .Bold, font_size: 17.0 })
+        if !about.is_empty() { v.lines("about",about,2,native.Style { color: muted(s), font_size: 13.0 }) }
+        let status = if busy { tr(es,"Connecting…","Conectando…") } else if s.manager.offline == base { tr(es,"Offline","Sin conexión") }
+            else if s.manager.connected == base { tr(es,"Connected","Conectado") } else if exists { tr(es,"Installed","Instalado") } else { tr(es,"Available","Disponible") }
+        v.text("health",status,native.Style { color: muted(s), font_size: 13.0 })
+        if !busy {
+            v.row("actions",native.Style { gap: 6.0, wrap: true }) { v =>
+                if s.manager.confirm == base {
+                    button(s,mut v,"cancel$key",tr(es,"Cancel","Cancelar"),.Confirm(""))
+                    button(s,mut v,"confirm$key",tr(es,"Confirm removal","Confirmar eliminación"),.RemoveAddon(base.clone()),true)
+                } else {
+                    if stream { button(s,mut v,"use$key",if selected { tr(es,"Selected","Elegido") } else { tr(es,"Use","Usar") },.Pick(base.clone()),selected) }
+                    button(s,mut v,"check$key",if exists { tr(es,"Reconnect","Reconectar") } else { tr(es,"+ Install","+ Instalar") },.Install(base.clone()),!exists)
+                    if exists { button(s,mut v,"remove$key",tr(es,"Remove","Eliminar"),.Confirm(base.clone())) }
+                }
+            }
+        }
+    }
+}
+
+priv fn addons(s: State, mut v: native.View<Msg>) {
+    let es = s.library.es
+    if !s.manager.pending.is_empty() {
+        let base = s.manager.pending
+        let url = if base.starts_with("https://") { "$base/manifest.json" } else { base.clone() }
+        v.call("manifest","manifest","read",argument(url)) { move r => .Installed(move r.body) }
+    }
+    button(s,mut v,"install",tr(es,"Install from URL","Instalar desde URL"),.Go("Add-on"),true)
+    for i in 0..s.library.addons.len() {
+        let item = s.library.addons[i]
+        addon_card(s,mut v,"custom$i",true,item.base,"${item.name}  ·  v${item.version}",item.about,item.stream)
+    }
+    addon_card(s,mut v,"cinema",s.library.cinema,"cinema","Cinemeta",tr(es,"Movies, series and search","Películas, series y búsqueda"),false)
+    addon_card(s,mut v,"kitsu",s.library.kitsu,"kitsu","Anime Kitsu",tr(es,"Anime catalogs and episode metadata","Anime y fichas de episodios"),false)
+    addon_card(s,mut v,"subs",s.library.prefs.opensubtitles,"subs","OpenSubtitles",tr(es,"Subtitle discovery","Búsqueda de subtítulos"),false)
+    note(s,mut v,"privacy",tr(es,"Add-ons are untrusted. Streams and searches are only sent to the add-ons you install; links are limited to HTTPS.","Los complementos no son de confianza. Solo se envían búsquedas y fuentes a los complementos que instales; los enlaces se limitan a HTTPS."))
+}
+
+priv fn color_name(es: bool, rgb: u32) -> str {
+    for (value, en, label) in CAPTION_COLORS {
+        if value == rgb { return tr(es, en, label) }
+    }
+    tr(es, "White", "Blanco")
+}
+
+priv fn caption_size_label(s: State, size: u64) -> str {
+    if size % 3 == 0 { tr(s.library.es,"Small","Pequeño") }
+    else if size % 3 == 2 { tr(s.library.es,"Large","Grande") }
+    else { tr(s.library.es,"Medium","Mediano") }
+}
+
+priv fn settings_icon(name: str) -> str {
+    if name == "Interface" { return "◐" }
+    if name == "Theme" { return "◑" }
+    if name == "App icon" { return "◈" }
+    if name == "Content" { return "▦" }
+    if name == "Addons" { return "▤" }
+    if name == "Player" { return "▶" }
+    if name == "Integrations" { return "◆" }
+    if name == "Playback" { return "⏯" }
+    if name == "Streaming" { return "☁" }
+    if name == "Manage Profiles" { return "☺" }
+    if name == "Shortcuts" { return "⌨" }
+    "↻"
+}
+
+priv fn settings_group(es: bool, i: u64) -> str {
+    if i == 0 { return tr(es,"Experience","Experiencia") }
+    if i == 1 { return tr(es,"Playback","Reproducción") }
+    if i == 2 { return tr(es,"Connections","Conexiones") }
+    tr(es,"System","Sistema")
+}
+
+priv fn settings_categories() -> [str; 12] {
+    ["Interface","Theme","App icon","Content","Player","Playback","Streaming","Integrations","Addons","Manage Profiles","Shortcuts","Updates"]
+}
+
+priv fn rail_button(s: State, mut v: native.View<Msg>, name: str, active: bool, compact: bool) {
+    let es = s.library.es
+    let label = name_of(es, name)
+    let bg = if active { RED } else { native.CLEAR }
+    let fg = if active { native.WHITE } else { ink(s) }
+    v.row("nav-$name", native.Style { height: if compact { 38.0 } else { 34.0 }, padding_x: if compact { 12.0 } else { 10.0 },
+        radius: 11.0, gap: 9.0, align: .Center, background: bg, press_scale: 0.97 }) { v =>
+        v.label(label)
+        v.test_id(name)
+        v.on_press(.Go(name.clone()))
+        if !compact { v.text("icon", settings_icon(name), native.Style { color: if active { native.WHITE } else { muted(s) }, font_size: 15.0, width: 20.0 }) }
+        v.text("label", label, native.Style { color: fg, font_size: 13.0, weight: if active { .Semibold } else { .Medium } })
+    }
+}
+
+priv fn settings_rail(s: State, mut v: native.View<Msg>, page: str, compact: bool, width: f32, height: f32) {
+    let es = s.library.es
+    let names = settings_categories()
+    if compact {
+        v.row("rail", native.Style { width, gap: 6.0, wrap: true, padding_x: 2.0 }) { v =>
+            for i in 0..names.len() { rail_button(s, mut v, names[i].clone(), page == names[i], true) }
+        }
+    } else {
+        v.col("railbox", native.Style { width: 228.0, height }) { v =>
+            v.scroll("rail", native.Style { flex: 1.0 }) { v =>
+                v.test_id("settings-rail")
+                v.col("rail-list", native.Style { gap: 3.0, padding_bottom: 12.0 }) { v =>
+                    v.row("rail-head", native.Style { height: 34.0, align: .Center, gap: 8.0, padding_x: 8.0 }) { v =>
+                        v.text("icon", settings_icon("Settings"), native.Style { color: RED, font_size: 17.0 })
+                        v.text("title", section_name(es,4), native.Style { color: ink(s), font_size: 18.0, weight: .Bold })
+                    }
+                    let group = 99u64
+                    for i in 0..names.len() {
+                        let g = if i < 4 { 0u64 } else if i < 7 { 1u64 } else if i < 10 { 2u64 } else { 3u64 }
+                        if g != group {
+                            v.text("group$g", std.text.upper(settings_group(es, g)), native.Style { color: muted(s), font_size: 11.0, weight: .Bold, letter_spacing: 1.1, padding_top: 10.0, padding_left: 8.0 })
+                            group = g
+                        }
+                        rail_button(s, mut v, names[i].clone(), page == names[i], false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_title(s: State, mut v: native.View<Msg>, page: str) {
+    let es = s.library.es
+    v.row("page-title", native.Style { align: .Center, gap: 10.0, height: 40.0 }) { v =>
+        v.text("icon", settings_icon(page), native.Style { color: RED, font_size: 20.0, width: 24.0 })
+        v.text("title", name_of(es, page), native.Style { color: ink(s), font_size: 22.0, weight: .Bold })
+    }
+}
+
+priv fn language_selected(s: State, slot: u64) -> str {
+    let p = s.library.prefs
+    if slot == 0 { return p.subtitle.clone() }
+    if slot == 1 { return p.subtitle_alt.clone() }
+    if slot == 2 { return p.audio.clone() }
+    p.audio_alt.clone()
+}
+
+priv fn language_row(s: State, mut v: native.View<Msg>, slot: u64, label: str) {
+    let es = s.library.es
+    let code = language_selected(s, slot)
+    option(s, mut v, "lang-slot$slot", label, language_label(es, code), .LanguageSlot(slot))
+}
+
+priv fn caption_preview(s: State, mut v: native.View<Msg>) {
+    let es = s.library.es
+    let p = s.library.prefs
+    let fg = native.rgb(p.caption_color).fade(p.caption_opacity.to_f32()/100.0)
+    let bg = native.rgb(p.caption_background).fade(p.caption_background_opacity.to_f32()/100.0)
+    let factor = if s.library.caption_size % 3 == 0 { 0.8 } else if s.library.caption_size % 3 == 2 { 1.3 } else { 1.0 }
+    let pad = (100.0 - p.caption_position.to_f32()) * 0.6
+    v.col("preview", native.Style { height: 170.0, radius: 16.0, background: native.rgb(0x101014), justify: .End, align: .Center, padding_x: 12.0, padding_bottom: 12.0 + pad }) { v =>
+        v.test_id("preview")
+        v.col("sample-box", native.Style { background: bg, radius: 6.0, padding_x: 10.0, padding_y: 4.0 }) { v =>
+            v.text("sample", tr(es,"The quick brown fox jumps over the lazy dog","El veloz murciélago hindú comía feliz cardo y trigo"), native.Style {
+                color: fg, font_size: 15.0 * factor, weight: if p.caption_bold { .Bold } else { .Regular },
+                shadow_color: if s.library.shadow { native.BLACK.fade(0.85) } else { native.CLEAR }, shadow_y: if s.library.shadow { 2.0 } else { 0.0 }, shadow_blur: if s.library.shadow { 4.0 } else { 0.0 } })
+        }
+    }
+}
+
+priv fn location_label(es: bool, pos: u64) -> str {
+    if pos >= 100 { tr(es,"Bottom","Abajo") }
+    else if pos >= 85 { tr(es,"Low","Bajo") }
+    else if pos >= 70 { tr(es,"Middle","Centro") }
+    else { tr(es,"High","Alto") }
+}
+
+priv fn settings_player(s: State, mut v: native.View<Msg>, es: bool) {
+    let p = s.library.prefs
+    let names = [tr(es,"Subtitles","Subtítulos"), "Audio", tr(es,"Control","Control"), tr(es,"Subtitle style","Estilo de subtítulos")]
+    let order = [0u64, 3, 1, 2]
+    v.row("tabs", native.Style { gap: 8.0, wrap: true }) { v =>
+        for i in 0..4u64 {
+            let tab = order[i]
+            button(s, mut v, "ptab$tab", names[tab], .PlayerTab(tab), s.player_tab == tab)
+        }
+    }
+    if s.player_tab == 0 {
+        language_row(s, mut v, 0, tr(es,"Preferred Language","Idioma preferido"))
+        language_row(s, mut v, 1, tr(es,"Secondary Language","Idioma secundario"))
+        toggle(s, mut v, "forced", tr(es,"Use Forced Subtitles","Usar subtítulos forzados"), p.forced)
+        toggle(s, mut v, "preferred_only", tr(es,"Show Only Preferred Languages","Mostrar solo idiomas preferidos"), p.preferred_only)
+        toggle(s, mut v, "whisper", tr(es,"Generate missing subtitles locally","Generar subtítulos locales"), p.whisper)
+        if p.whisper { note(s, mut v, "whisper-info", tr(es,"Desktop only for now: requires FFmpeg, whisper-cli and ggml-base.bin next to the application. This preference is saved for parity but not active on Android.","Solo en escritorio por ahora: requiere FFmpeg, whisper-cli y ggml-base.bin junto a la aplicación. Esta preferencia se guarda por paridad pero aún no está activa en Android.")) }
+        toggle(s, mut v, "discover", tr(es,"Find Subtitles","Buscar subtítulos"), p.discover)
+        note(s, mut v, "privacy", tr(es,"Installed subtitle add-ons may receive the video ID, filename, size and movie hash.","Los complementos de subtítulos pueden recibir el identificador, nombre, tamaño y hash del vídeo."))
+    } else if s.player_tab == 3 {
+        caption_preview(s, mut v)
+        option(s, mut v, "font", tr(es,"Font","Fuente"), CAPTION_FONTS[p.caption_font % CAPTION_FONTS.len()].clone(), .Setting("font"))
+        note(s, mut v, "font-note", tr(es,"Android renders captions with its system sans-serif until the Desktop font families are bundled. Your choice is saved for parity.","Android muestra los subtítulos con su sans-serif del sistema hasta incluir las fuentes de escritorio. La elección se guarda por paridad."))
+        option(s, mut v, "size", tr(es,"Size","Tamaño"), caption_size_label(s, s.library.caption_size), .CaptionSize)
+        toggle(s, mut v, "bold", tr(es,"Bold","Negrita"), p.caption_bold)
+        toggle(s, mut v, "shadow", tr(es,"Shadow","Sombra"), s.library.shadow)
+        option(s, mut v, "color", tr(es,"Text color","Color del texto"), color_name(es, p.caption_color), .Setting("color"))
+        option(s, mut v, "opacity", tr(es,"Text opacity","Opacidad del texto"), "${p.caption_opacity}%", .Setting("opacity"))
+        option(s, mut v, "background", tr(es,"Background color","Color de fondo"), color_name(es, p.caption_background), .Setting("background"))
+        option(s, mut v, "box", tr(es,"Background opacity","Opacidad del fondo"), "${p.caption_background_opacity}%", .Setting("box"))
+        option(s, mut v, "position", tr(es,"Position","Posición"), "${location_label(es, p.caption_position)}  ${p.caption_position}%", .Setting("position"))
+    } else if s.player_tab == 1 {
+        language_row(s, mut v, 2, tr(es,"Preferred Audio Language","Idioma de audio preferido"))
+        language_row(s, mut v, 3, tr(es,"Secondary Audio Language","Idioma de audio secundario"))
+        v.row("volume-row", native.Style { height: 54.0, align: .Center, gap: 10.0, padding_x: 14.0, background: surface(s), radius: 14.0 }) { v =>
+            v.text("label", tr(es,"Volume","Volumen"), native.Style { color: ink(s), weight: .Medium, font_size: 15.0, flex: 1.0 })
+            button(s, mut v, "vol-dn", "−", .VolumeDown)
+            v.text("value", "${p.volume}%", native.Style { color: ink(s), font_size: 15.0, weight: .Semibold, width: 62.0 })
+            button(s, mut v, "vol-up", "+", .VolumeUp)
+        }
+    } else {
+        toggle(s, mut v, "fullscreen", tr(es,"Start in Fullscreen","Iniciar a pantalla completa"), p.fullscreen)
+        toggle(s, mut v, "introdb", tr(es,"IntroDB skip buttons","Botones de salto de IntroDB"), p.introdb)
+        note(s, mut v, "intro-info", tr(es,"Desktop only for now: IntroDB (introdb.app) public timing lists are ODbL 1.0. This preference is saved for parity but skipping is not active on Android.","Solo en escritorio por ahora: las listas públicas de IntroDB (introdb.app) son ODbL 1.0. Esta preferencia se guarda por paridad pero el salto aún no está activo en Android."))
+        v.row("autoplay-row", native.Style { gap: 8.0, wrap: true }) { v =>
+            button(s, mut v, "autoplay", tr(es,"Autoplay next episode","Reproducir siguiente episodio"), .Autoplay, s.library.autoplay)
+        }
+        option(s, mut v, "seek", tr(es,"Seek interval","Intervalo de salto"), "${p.seek} s", .Setting("seek"))
+        option(s, mut v, "buffer", tr(es,"Stream buffer","Búfer de transmisión"), ["12 s","24 s","48 s"][p.buffer % 3].clone(), .Setting("buffer"))
+        option(s, mut v, "bitrate", tr(es,"Max bitrate (0 = auto)","Bitrate máximo (0 = auto)"), if p.bitrate == 0 { tr(es,"Auto","Automático") } else { "${p.bitrate} Mbps" }, .Setting("bitrate"))
+    }
+}
+
+priv fn settings_integrations(s: State, mut v: native.View<Msg>, es: bool) {
+    v.row("tabs", native.Style { gap: 8.0 }) { v =>
+        button(s, mut v, "int-providers", tr(es,"Providers","Proveedores"), .IntegrationTab(0), s.integration_tab == 0)
+        button(s, mut v, "int-trakt", "Trakt", .IntegrationTab(1), s.integration_tab == 1)
+    }
+    if s.integration_tab == 0 {
+        heading(s, mut v, "services-title", tr(es,"Catalog and subtitle services","Servicios de catálogo y subtítulos"))
+        v.col("cinema", native.Style { gap: 8.0, padding: 14.0, radius: 16.0, background: surface(s) }) { v =>
+            v.text("name", "Cinemeta", native.Style { color: ink(s), weight: .Bold, font_size: 16.0 })
+            v.text("about", tr(es,"Movies, series and search · Always installed","Películas, series y búsqueda · Siempre instalado"), native.Style { color: muted(s), font_size: 13.0 })
+        }
+        v.col("kitsu", native.Style { gap: 8.0, padding: 14.0, radius: 16.0, background: surface(s) }) { v =>
+            v.text("name", "Kitsu", native.Style { color: ink(s), weight: .Bold, font_size: 16.0 })
+            v.text("about", tr(es,"Anime catalogs and episode metadata","Catálogos de anime y fichas de episodios"), native.Style { color: muted(s), font_size: 13.0 })
+        }
+        v.col("subs", native.Style { gap: 8.0, padding: 14.0, radius: 16.0, background: surface(s) }) { v =>
+            v.text("name", "OpenSubtitles", native.Style { color: ink(s), weight: .Bold, font_size: 16.0 })
+            v.text("about", if s.library.prefs.opensubtitles { tr(es,"Connected · Subtitle discovery","Conectado · Búsqueda de subtítulos") } else { tr(es,"Not installed","No instalado") }, native.Style { color: muted(s), font_size: 13.0 })
+        }
+        button(s, mut v, "manage-addons", tr(es,"Manage Add-ons","Administrar complementos"), .Go("Addons"), true)
+        heading(s, mut v, "metadata-title", tr(es,"Metadata providers","Proveedores de metadatos"))
+        note(s, mut v, "metadata", tr(es,"TMDB, TheTVDB, OMDb, MDBList, Fanart.tv, RPDB and AniZip keys are configured on Desktop. This Android build uses Cinemeta and Kitsu metadata.","Las claves de TMDB, TheTVDB, OMDb, MDBList, Fanart.tv, RPDB y AniZip se configuran en Escritorio. Esta versión de Android usa metadatos de Cinemeta y Kitsu."))
+    } else {
+        v.col("trakt-card", native.Style { gap: 8.0, padding: 16.0, radius: 16.0, background: surface(s) }) { v =>
+            v.test_id("trakt-card")
+            v.text("title", "Trakt", native.Style { color: ink(s), weight: .Bold, font_size: 17.0 })
+            v.lines("about", tr(es,"Trakt account connection, watchlist sync and scrobbling are not available in this Android build yet. Use Desktop to connect Trakt.","La conexión de cuenta Trakt, la sincronización de listas y el scrobble aún no están disponibles en esta versión de Android. Usa Escritorio para conectar Trakt."),4,native.Style { color: muted(s), font_size: 13.0 })
+        }
+    }
+}
+
+priv fn settings_profiles(s: State, mut v: native.View<Msg>, es: bool) {
+    let active = s.library.active
+    heading(s, mut v, "profiles-title", tr(es,"Profiles","Perfiles"))
+    for i in 0..s.library.people.len() {
+        let person = s.library.people[i]
+        let avatar = person.avatar ?? i
+        v.row("profile-row$i", native.Style { height: 62.0, padding_x: 14.0, gap: 12.0, align: .Center, radius: 16.0, background: surface(s) }) { v =>
+            v.image("avatar", "asset:profile$avatar.png", .Contain, native.Style { width: 40.0, height: 40.0 })
+            v.lines("name", person.name, 1, native.Style { color: ink(s), font_size: 15.0, weight: .Medium, flex: 1.0 })
+            if i == active { v.text("active", tr(es,"Active","Activo"), native.Style { color: RED, font_size: 13.0, weight: .Semibold }) }
+            else { button(s, mut v, "switch$i", tr(es,"Switch","Cambiar"), .Choose(i)) }
+        }
+    }
+    if s.library.people.len() < 8 { button(s, mut v, "add-profile", tr(es,"+ Add profile","+ Añadir perfil"), .Go("New profile")) }
+    heading(s, mut v, "edit-title", tr(es,"Edit current profile","Editar perfil actual"))
+    v.row("edit-actions", native.Style { gap: 8.0, wrap: true }) { v =>
+        button(s, mut v, "rename", tr(es,"Rename","Renombrar"), .Go("Rename"))
+        button(s, mut v, "picture", tr(es,"Change picture","Cambiar imagen"), .Go("Avatar"))
+        button(s, mut v, "manage-avatar", tr(es,"Manage all profiles","Administrar todos"), .Go("profiles"))
+        button(s, mut v, "recommend", tr(es,"Recommendations","Recomendaciones"), .Setting("recommend"), s.library.people[active].recommendations)
+    }
+    if s.library.people.len() > 1 {
+        if s.profile_confirm {
+            note(s, mut v, "delete-warning", tr(es,"Delete this profile, its library and its local history?","¿Eliminar este perfil, su biblioteca y su historial local?"))
+            v.row("delete-actions", native.Style { gap: 8.0, wrap: true }) { v =>
+                button(s, mut v, "delete-cancel", tr(es,"Cancel","Cancelar"), .ProfileConfirm(false))
+                button(s, mut v, "delete-confirm", tr(es,"Confirm delete","Confirmar eliminación"), .DeleteProfile, true)
+            }
+        } else { button(s, mut v, "delete", tr(es,"Delete profile","Eliminar perfil"), .ProfileConfirm(true)) }
+    }
+}
+
+priv fn settings_content(s: State, mut v: native.View<Msg>, page: str) {
+    let es = s.library.es
+    let p = s.library.prefs
+    let person = s.library.people[s.library.active]
+    if page == "Interface" {
+        heading(s, mut v, "language-title", tr(es,"UI Language","Idioma de la interfaz"))
+        v.row("languages", native.Style { gap: 8.0 }) { v =>
+            button(s, mut v, "english", "English", .UiLanguage(false), !es)
+            button(s, mut v, "spanish", "Español", .UiLanguage(true), es)
+        }
+        heading(s, mut v, "start-title", tr(es,"Start page","Página de inicio"))
+        v.row("start-pages", native.Style { gap: 8.0, wrap: true }) { v =>
+            for i in 0..3u64 { button(s, mut v, "start$i", section_name(es, i), .Startup(i), (p.startup % 3) == i) }
+        }
+        toggle(s, mut v, "compact", tr(es,"Compact posters","Pósteres compactos"), p.compact)
+    } else if page == "Theme" {
+        v.row("themes", native.Style { gap: 12.0 }) { v =>
+            for i in 0..2u64 {
+                let dark = i == 1
+                let selected = dark != s.library.light
+                let bg = native.rgb(if dark { 0x07070a } else { 0xf6f6f8 })
+                let fg = native.rgb(if dark { 0xf6f6f8 } else { 0x17171c })
+                v.col(if dark { "theme-dark" } else { "theme-light" }, native.Style { flex: 1.0, height: 150.0, radius: 18.0,
+                    background: bg, border_width: 2.0, border_color: if selected { RED } else { surface(s) }, align: .Center, justify: .Center, gap: 10.0, press_scale: 0.97 }) { v =>
+                    v.label(if dark { tr(es,"Dark","Oscuro") } else { tr(es,"Light","Claro") })
+                    v.test_id(if dark { "theme1" } else { "theme0" })
+                    v.on_press(.ThemeDark(dark))
+                    v.text("mark", "●", native.Style { color: RED, font_size: 34.0 })
+                    v.text("name", if dark { tr(es,"Dark","Oscuro") } else { tr(es,"Light","Claro") }, native.Style { color: fg, font_size: 16.0, weight: .Semibold })
+                    if selected { v.text("picked", tr(es,"Active","Activo"), native.Style { color: RED, font_size: 12.0 }) }
+                }
+            }
+        }
+        note(s, mut v, "theme-note", tr(es,"Blood Red accent on a near-black or light surface.","Acento rojo sangre sobre superficie casi negra o clara."))
+    } else if page == "App icon" { icon_picker(s, mut v) }
+    else if page == "Content" {
+        toggle(s, mut v, "board", tr(es,"Board","Tablero"), p.board)
+        toggle(s, mut v, "spotlight", tr(es,"Home Spotlight","Destacados en inicio"), p.spotlight)
+        let names = [tr(es,"Automatic","Automático"),tr(es,"Movies","Películas"),tr(es,"Series","Series"),"Anime"]
+        option(s, mut v, "source", tr(es,"Spotlight source","Fuente de destacados"), names[p.source%4].clone(), .Setting("source"))
+        toggle(s, mut v, "streams", tr(es,"Search streams","Buscar fuentes"), p.streams)
+        note(s, mut v, "streams-note", tr(es,"Automatically ask installed providers for streams when you open a title or episode.","Solicita fuentes a los proveedores instalados al abrir un título o episodio."))
+        heading(s, mut v, "profile-title", person.name)
+        toggle(s, mut v, "recommend", tr(es,"Recommendations","Recomendaciones"), person.recommendations)
+        toggle(s, mut v, "remember", tr(es,"Remember watch and search history","Guardar historial de reproducción y búsqueda"), person.remember)
+        toggle(s, mut v, "resume", tr(es,"Resume playback","Continuar reproducción"), person.resume)
+        if s.manager.confirm == "clear" {
+            note(s, mut v, "clear-warning", tr(es,"Remove searches, progress, play counts and track choices from this profile? Saved titles will remain.","¿Borrar las búsquedas, el progreso, las reproducciones y las pistas de este perfil? Se conservarán los favoritos."))
+            v.row("clear-actions", native.Style { gap: 8.0 }) { v =>
+                button(s, mut v, "cancel", tr(es,"Cancel","Cancelar"), .Confirm(""))
+                button(s, mut v, "confirm", tr(es,"Confirm clear history","Confirmar borrado"), .Setting("clear"), true)
+            }
+        } else { button(s, mut v, "clear", tr(es,"Clear history","Borrar historial"), .Confirm("clear")) }
+    } else if page == "Addons" || page == "Integrations" {
+        if page == "Addons" { addons(s, mut v) } else { settings_integrations(s, mut v, es) }
+    } else if page == "Player" { settings_player(s, mut v, es) }
+    else if page == "Playback" {
+        option(s, mut v, "speed", tr(es,"Playback speed","Velocidad"), "${rate(s.library.speed)}×", .Speed)
+        toggle(s, mut v, "surround", tr(es,"Surround sound","Sonido envolvente"), p.surround)
+        toggle(s, mut v, "hardware", tr(es,"Hardware-accelerated decoding","Decodificación por hardware"), p.hardware)
+        toggle(s, mut v, "pause", tr(es,"Pause when minimized","Pausar al minimizar"), p.pause)
+        note(s, mut v, "player-note", tr(es,"Playback uses Media3 ExoPlayer on Android with MediaCodec hardware decoders and PiP on mobile.","La reproducción usa Media3 ExoPlayer en Android con decodificadores MediaCodec y PiP en móvil."))
+    } else if page == "Streaming" {
+        option(s, mut v, "buffer", tr(es,"Stream buffer","Búfer de transmisión"), ["12 s","24 s","48 s"][p.buffer % 3].clone(), .Setting("buffer"))
+        button(s, mut v, "providers", section_name(es,3), .Go("Addons"))
+        server_controls(s, mut v)
+    } else if page == "Manage Profiles" { settings_profiles(s, mut v, es) }
+    else if page == "Shortcuts" {
+        let labels = [section_name(es,0), section_name(es,1), section_name(es,2), section_name(es,3), section_name(es,4), section_name(es,5),
+            tr(es,"Back","Volver"), tr(es,"Open file","Abrir archivo"), tr(es,"Open URL","Abrir URL"),
+            tr(es,"Play or pause","Reproducir o pausar"), tr(es,"Seek","Saltar"), tr(es,"Fullscreen","Pantalla completa"),
+            tr(es,"Volume","Volumen"), tr(es,"Mute","Silenciar"), tr(es,"Subtitles","Subtítulos"),
+            tr(es,"Audio track","Pista de audio"), tr(es,"Seek 10 seconds","Saltar 10 segundos"),
+            tr(es,"Previous / next episode","Episodio anterior / siguiente"), tr(es,"Skip intro or credits","Saltar intro o créditos")]
+        let keys = ["Home · 1-6","Search","Library","All","Settings","Profiles","Back / Esc","Document picker","Open HTTPS video","Space / OK","D-pad ← →","F","↑ ↓ / Media keys","M","C","A","Left / Right","P / N","S"]
+        for i in 0..labels.len() {
+            v.row("shortcut$i", native.Style { height: 44.0, align: .Center, gap: 10.0, padding_x: 12.0, radius: 12.0, background: surface(s) }) { v =>
+                v.text("name", labels[i], native.Style { color: ink(s), font_size: 14.0, flex: 1.0 })
+                v.text("key", keys[i], native.Style { color: muted(s), font_size: 13.0, weight: .Semibold })
+            }
+        }
+    } else if page == "Updates" {
+        let version = if s.version.is_empty() { "5.0.0" } else { s.version.clone() }
+        let build = if s.build == 0 { "6" } else { "${s.build}" }
+        v.col("version-card", native.Style { gap: 10.0, padding: 18.0, radius: 18.0, background: surface(s) }) { v =>
+            v.text("build", "Bloodio   ·   Android $version   ·   Build $build", native.Style { color: ink(s), font_size: 17.0, weight: .Bold })
+            v.lines("local", tr(es,"Local build. Install updates manually with ADB.","Versión local. Instala las actualizaciones mediante ADB."),4,native.Style { color: muted(s), font_size: 14.0 })
+            v.lines("updates", tr(es,"Desktop updates are signed and verified in-app. Android release APKs are provided separately and updated manually.","Las actualizaciones de Escritorio están firmadas y verificadas en la aplicación. Los APK de Android se proporcionan aparte y se actualizan manualmente."),4,native.Style { color: muted(s), font_size: 13.0 })
+        }
+    }
+}
+
+priv fn language_screen(s: State, mut v: native.View<Msg>, es: bool, width: f32, height: f32) {
+    let options = language_options(s)
+    let selected = language_selected(s, s.language_slot)
+    v.col("language", native.Style { width, height, gap: 10.0 }) { v =>
+        v.field("input", s.language_filter, native.Field { placeholder: tr(es,"Find a language","Buscar idioma"), autocorrect: false, max_length: 40, placeholder_color: muted(s) },
+            native.Style { height: 48.0, padding_x: 14.0, color: ink(s), background: surface(s), radius: 14.0 }) { move text => .LanguageFilter(move text) }
+        v.label(tr(es,"Find a language","Buscar idioma"))
+        if options.is_empty() { v.text("empty", tr(es,"No matching language.","No se encontró el idioma."), native.Style { color: muted(s), padding: 12.0 }) }
+        else {
+            v.list("languages", options.len(), 48.0, native.Style { flex: 1.0 }) { v, i =>
+                let code = options[i]
+                let active = selected == code
+                v.row("choice$i", native.Style { height: 46.0, padding_x: 14.0, align: .Center, gap: 8.0, radius: 12.0,
+                    background: if active { RED } else { surface(s) }, press_scale: 0.98 }) { v =>
+                    v.label(language_label(es, code))
+                    v.test_id("lang$i")
+                    v.on_press(.PickLanguage(s.language_slot, code.clone()))
+                    v.lines("name", language_label(es, code), 1, native.Style { color: if active { native.WHITE } else { ink(s) }, font_size: 15.0, flex: 1.0 })
+                    if active { v.text("check", "✓", native.Style { color: native.WHITE, font_size: 15.0 }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_shell(s: State, mut v: native.View<Msg>, title: str) {
+    let es = s.library.es
+    let page = if title == "Settings" { "Interface" } else { title.clone() }
+    let wide = v.env.width >= 760.0
+    let body_h = v.env.height - v.env.top - v.env.bottom - 58.0
+    if wide {
+        let content_w = v.env.width - 32.0 - 228.0 - 16.0
+        v.row("settings", native.Style { flex: 1.0, height: body_h, gap: 16.0, padding_x: 16.0, padding_bottom: 12.0 }) { v =>
+            settings_rail(s, mut v, page, false, 228.0, body_h - 12.0)
+            if page == "Language" { language_screen(s, mut v, es, content_w, body_h - 12.0) }
+            else {
+                v.scroll("page-$page", native.Style { width: content_w, height: body_h - 12.0 }) { v =>
+                    v.test_id("static-scroll")
+                    v.col("page-content", native.Style { gap: 11.0, padding_bottom: 20.0 }) { v =>
+                        settings_title(s, mut v, page)
+                        settings_content(s, mut v, page)
+                    }
+                }
+            }
+        }
+    } else {
+        let content_w = v.env.width - 28.0
+        v.col("settings", native.Style { flex: 1.0, height: body_h, gap: 6.0, padding_x: 14.0, padding_bottom: 10.0 }) { v =>
+            settings_rail(s, mut v, page, true, content_w + 4.0, 132.0)
+            if page == "Language" { language_screen(s, mut v, es, content_w, body_h - 132.0) }
+            else {
+                v.scroll("page-$page", native.Style { width: content_w, height: body_h - 132.0 }) { v =>
+                    v.test_id("static-scroll")
+                    v.col("page-content", native.Style { gap: 11.0, padding_bottom: 20.0 }) { v =>
+                        settings_title(s, mut v, page)
+                        settings_content(s, mut v, page)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn server_controls(s: State, mut v: native.View<Msg>) {
+    let es = s.library.es
+    let base = s.library.server_url
+    let server = s.server
+    if !s.server_post.is_empty() {
+        v.call("apply","server","write","[${std.json.encode("$base/settings")},${std.json.encode(s.server_post)}]") { move r => .Posted(r.ok) }
+    } else if server.pending > 0 {
+        for key in ["settings","network-info","device-info"] {
+            if !s.server_done.contains(key) {
+                v.call("read-$key-${server.generation}","server","read",argument("$base/$key")) { move r => .ServerData(key.clone(), move r.body) }
+            }
+        }
+    }
+    v.field("address",s.input,native.Field { placeholder: tr(es,"HTTPS streaming server","Servidor HTTPS"), secure: true, autocorrect: false, max_length: 2048, placeholder_color: muted(s) },
+        native.Style { height: 48.0, padding_x: 14.0, color: ink(s), background: surface(s), radius: 14.0 }) { move value => .Edit(move value) }
+    v.on_submit(.Endpoint)
+    if server.pending > 0 { v.text("busy","…",native.Style { color: ink(s) }); return }
+    button(s,mut v,"check",if s.input.is_empty() && !base.is_empty() { tr(es,"Refresh","Actualizar") } else { tr(es,"Save & check","Guardar y probar") },.Endpoint,true)
+    let .Some(values) = server.values else { return }
+    v.lines("version","Server  ·  ${values.server_version}",1,native.Style { color: muted(s), font_size: 14.0 })
+    for slot in 0..5u64 {
+        let options: Vec<str> = []
+        let disabled = tr(es,"Disabled","Desactivado")
+        let current = disabled.clone()
+        if slot == 0 {
+            current = values.remote_https.clone() ?? disabled.clone()
+            options.push(disabled.clone())
+            for ip in server.interfaces { options.push(ip.clone()) }
+        } else if slot == 1 {
+            current = cache_label(es,values.cache_size)
+            for n in CACHE_GIB { options.push(cache_label(es,.Some(n*1073741824))) }
+            options.push(cache_label(es,.None))
+        } else if slot == 2 {
+            current = values.cache_root.clone()
+            for drive in server.drives { options.push(drive.clone()) }
+        } else if slot == 3 {
+            current = torrent_label(es,4)
+            for i in 0..4u64 {
+                if std.json.encode(values.torrent) == std.json.encode(torrent_settings(i)) { current = torrent_label(es,i) }
+                options.push(torrent_label(es,i))
+            }
+        } else {
+            current = values.transcode_profile.clone() ?? disabled.clone()
+            options.push(disabled.clone())
+            for profile in server.accelerators { options.push(profile.clone()) }
+        }
+        option(s,mut v,"slot$slot",server_label(es,slot),shortened(current,18),.Menu(slot))
+        if s.server_menu != slot { continue }
+        if slot == 2 {
+            v.field("root",server.root,native.Field { max_length: 2048, autocorrect: false },native.Style { height: 46.0, color: ink(s), background: surface(s) }) { move text => .Root(move text) }
+            button(s,mut v,"apply",tr(es,"Apply","Aplicar"),.Apply(2,0))
+        }
+        for i in 0..options.len() {
+            button(s,mut v,"opt$slot-$i",shortened(options[i],60),.Apply(slot,if slot == 2 { i+1 } else { i }),current == options[i])
+        }
+    }
+}

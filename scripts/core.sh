@@ -18,7 +18,7 @@ export BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CPU=generic
 out="$root/.build/desktop"
 mkdir -p "$out"
 cd "$root"
-if [[ -n $exe ]]; then python scripts/runtime.py; else python3 scripts/runtime.py; fi
+if [[ -n $exe ]]; then python scripts/runtime.py "$@"; else python3 scripts/runtime.py "$@"; fi
 for package in Artwork Core; do
   cd "$root/$package"
   if [[ $package == Core && -n $exe ]]; then export PATH="$out:$PATH"; fi
@@ -45,5 +45,6 @@ for package in Artwork Core; do
       patchelf --set-rpath '$ORIGIN' "$out/Bloodio"
       env -u LD_LIBRARY_PATH ldd "$out/Bloodio" | grep 'libwgpu_native.so => .*desktop/libwgpu_native.so'
     fi
+    if [[ ${1:-} == test ]]; then "$out/Bloodio$exe" --peer-check; fi
   fi
 done

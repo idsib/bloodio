@@ -53,6 +53,7 @@ priv fn stream_tags(src: Source) -> StreamTags {
 }
 
 priv fn source_key(src: Source) -> str {
+    if !src.service.is_empty() { return "${src.service}:${src.hash ?? ""}:${src.file ?? 65536}:${if src.hints is .Some(h) { h.filename ?? "" } else { "" }}" }
     if src.url is .Some(url) { return url.clone() }
     if src.external is .Some(url) { return "web:$url" }
     torrent_path(src, DEFAULT_SERVER) ?? ""
@@ -83,7 +84,7 @@ priv fn matches(src: Source, f: StreamFilter) -> bool {
 priv fn filtered(d: Inspector, playing: bool) -> Vec<u64> {
     let rows: Vec<u64> = []
     for i in 0..d.sources.len() {
-        if playing && external(d.sources[i]).is_some() && direct(d.sources[i]).is_none() { continue }
+        if playing && external(d.sources[i]).is_some() && direct(d.sources[i]).is_none() && d.sources[i].hash.is_none() { continue }
         if matches(d.sources[i], d.filters) { rows.push(i) }
     }
     move rows
@@ -120,7 +121,24 @@ priv fn filter_options(items: Vec<Source>, index: u64) -> Vec<str> {
 
 priv fn source_label(text: str) -> str {
     if text.contains("://") { return "—" }
-    shortened(text, 128).replace("\r", " ").replace("\n", " · ")
+    shortened(text, 128).replace("[P2P]", "").replace("P2P", "").replace("\r", " ").replace("\n", " · ").trim()
+}
+
+priv fn torrent_details(item: Source, es: bool) -> str {
+    let details: Vec<str> = []
+    let tags = item.tags
+    for value in [item.provider.clone(), tags.resolution.clone(), tags.range.clone(), tags.codec.clone()] {
+        if !value.is_empty() && !details.contains(value) { details.push(source_label(value)) }
+    }
+    for code in tags.languages { details.push(language_label(es, code)) }
+    if item.hints is .Some(h) {
+        if h.size is .Some(bytes) && bytes > 0 { details.push(cache_label(es, .Some(bytes))) }
+        if h.filename is .Some(file) && !file.is_empty() && !(item.description.clone() ?? item.title.clone() ?? "").contains(file) {
+            details.push(source_label(file))
+        }
+    }
+    if !item.service.is_empty() { details.push(debrid_name(item.service)) }
+    std.text.join(details, "  ·  ")
 }
 
 priv fn stream_filters(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {

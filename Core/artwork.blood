@@ -24,27 +24,210 @@ priv fn texture(art: Art, url: str) -> Option<Texture> {
     .None
 }
 
-priv fn want(mut art: Art, mut queue: Vec<Work>, link: Option<str>, side: u64) {
+priv fn art_viewport(mut s: App, scene: ui.Scene<Msg>) {
+    let scroll = ui.key("window").child("desktop").child("main").child("content${s.section}")
+    let .Some(bounds) = scene.rect_of(scroll) else { return }
+    let body = scroll.child("body")
+    if scene.rect_of(body) is .Some(rect) {
+        let scrolled = rect.y < bounds.y - 1.0
+        if scrolled != s.art.scrolled {
+            s.art.scrolled = scrolled
+            if !hero_bleed(s) || !s.art.spotlight { s.redraw = true }
+        }
+    }
+    let shelves = if hero_bleed(s) { body.child("shelves") } else { body }
+    let rows = visible_rows(s)
+    let first = rows
+    let end = 0u64
+    for i in 0..rows {
+        let .Some(rect) = scene.rect_of(shelves.child("row$i")) else { continue }
+        if rect.y >= bounds.y + bounds.h { break }
+        if rect.y + rect.h <= bounds.y { continue }
+        first = std.num.min(first, i)
+        end = i + 1
+    }
+    if end == 0 { first = 0; end = 1 }
+    let hero = scene.rect_of(body.child("spotlight"))
+    let visible = if hero is .Some(rect) { rect.y + rect.h > bounds.y } else { true }
+    if visible && !s.art.spotlight { s.spotlight.last = s.now }
+    if first != s.art.first || end != s.art.end || visible != s.art.spotlight {
+        s.art.first = first
+        s.art.end = end
+        s.art.spotlight = visible
+        s.redraw = true
+        s.refresh_art = true
+    }
+}
+
+priv fn art_failed(art: Art, url: str) -> bool {
+    for (key, _) in art.failed { if key == url { return true } }
+    false
+}
+
+priv fn want(mut art: Art, mut queue: Vec<Work>, link: Option<str>, side: u64, slot: u64 = 0, rated: str = "") {
     let .Some(url) = link else { return }
-    if art.wanted.contains(url) || address(url).is_none() { return }
+    if art.wanted.len() >= 2 * PAGE_SIZE || art.wanted.contains(url) || art_failed(art, url) { return }
+    if rated.is_empty() && !url.starts_with("https://") { return }
     art.wanted.push(url.clone())
     if texture(art, url).is_some() || art.loading.contains(url) { return }
-    art.loading.push(url.clone())
-    queue.push(Work { job: .Image, request: Request { url: url.clone(), limit: 4194304 }, offset: side })
+    for item in art.ready { if item.url == url { return } }
+    if rated.is_empty() && address(url).is_none() { return }
+    queue.push(Work { job: .Image, request: Request { url: url.clone(), limit: 4194304 }, offset: side, slot, subject: rated.clone() })
+}
+
+// Keep the RPDB key out of texture IDs, catalog cards, saved records and disk slots.
+priv fn rating_poster(s: App, id: str) -> Option<str> {
+    if !s.providers.keys.contains("RPDB") || s.providers.failed.contains("RPDB") || !imdb(id) { return .None }
+    for p in s.p.providers {
+        if p.name == "RPDB" && p.enabled {
+            let key = "rpdb:${p.key}:$id"
+            if !art_failed(s.art, key) { return .Some(move key) }
+        }
+    }
+    .None
+}
+
+priv fn poster_texture(s: App, card: Card) -> Option<Texture> {
+    if rating_poster(s, card.id) is .Some(key) && texture(s.art, key) is .Some(image) { return .Some(image) }
+    if card.poster is .Some(url) { texture(s.art, url) } else { .None }
+}
+
+priv fn image_result(mut s: App, move w: Work, move payload: Payload) {
+    let key = if w.subject.is_empty() { w.request.url } else { w.key }
+    s.art.loading.retain { url => url != key }
+    if !s.art.wanted.contains(key) { return }
+    s.redraw = true
+    if payload is .Failed(status) {
+        if !w.subject.is_empty() && (status == 401 || status == 403 || status == 429) && !s.providers.failed.contains("RPDB") {
+            s.providers.failed.push("RPDB")
+        }
+        if s.art.failed.len() >= 64 { s.art.failed.drop_front(1) }
+        s.art.failed.push((move key, s.now))
+        s.refresh_art = true
+    } else if move payload is .Image(bitmap) {
+        s.art.ready.push(Decoded { url: move key, bitmap: move bitmap })
+    }
+}
+
+priv fn usable_art(art: Art, link: Option<str>) -> bool {
+    link is .Some(url) && !art_failed(art, url) && address(url).is_some()
+}
+
+priv fn title_art(s: App, card: Card) -> ArtLinks {
+    let links = ArtLinks { poster: card.poster.clone(), logo: card.logo.clone(), backdrop: card.background.clone() }
+    for fallback in s.detail.lookup.art {
+        if !usable_art(s.art, links.poster) && usable_art(s.art, fallback.poster) { links.poster = fallback.poster.clone() }
+        if !usable_art(s.art, links.logo) && usable_art(s.art, fallback.logo) { links.logo = fallback.logo.clone() }
+        if !usable_art(s.art, links.backdrop) && usable_art(s.art, fallback.backdrop) { links.backdrop = fallback.backdrop.clone() }
+    }
+    move links
+}
+
+// Saved records never persist provider URLs. Resolve only visible missing covers.
+priv fn library_poster(mut s: App, row: u64, index: u64) {
+    let card = s.rows[row].cards[index]
+    if usable_art(s.art, card.poster) { return }
+    for entry in s.meta_cache {
+        let item = entry.details.item
+        if item.kind == card.kind && item.id == card.id && usable_art(s.art, item.poster) {
+            s.rows[row].cards[index].poster = item.poster.clone()
+            return
+        }
+    }
+    let key = "cover-${meta_key(card)}"
+    if s.art.loading.contains(key) || art_failed(s.art, key) { return }
+    for addon in s.addons {
+        if resource_endpoint(addon, "meta", card.kind, card.id) is .Some(url) {
+            s.queue.push(Work { job: .Poster, key, request: Request { url: move url } })
+            return
+        }
+    }
+}
+
+priv fn library_poster_result(mut s: App, key: str, move payload: Payload) {
+    s.art.loading.retain { value => value != key }
+    if move payload is .Title(info) && key == "cover-${meta_key(info.item)}" && usable_art(s.art, info.item.poster) {
+        for row in mut s.rows {
+            if row.key != "library" && row.key != "continue" { continue }
+            for card in mut row.cards {
+                if card.kind == info.item.kind && card.id == info.item.id {
+                    card.poster = info.item.poster.clone()
+                    s.refresh_art = true
+                }
+            }
+        }
+        return
+    }
+    if s.art.failed.len() >= 64 { s.art.failed.drop_front(1) }
+    s.art.failed.push((key.clone(), s.now))
+}
+
+priv fn posters(mut s: App, r: u64, columns: u64, nearby: bool) {
+    if r >= visible_rows(s) { return }
+    let row = s.rows[r]
+    if !row.loaded { return }
+    let (start, end) = row_range(row)
+    if start == end { return }
+    let limit = std.f32.max(0.0, (end - start).to_f32() - columns.to_f32())
+    let offset = std.f32.min(row.offset, limit)
+    let first = start + offset.to_u64()
+    let last = std.num.min(end, first + columns + if offset > offset.to_u64().to_f32() { 1 } else { 0 })
+    let feed: Option<u64> = if row.addon == CINEMETA && !row.search { public_feed(row.kind, row.id, row.genre) } else { .None }
+    let saved = row.key == "library" || row.key == "continue"
+    let lo = if nearby && first > start { first - 1 } else { first }
+    let hi = if nearby { std.num.min(end, last + 2) } else { last }
+    for i in lo..hi {
+        if nearby && i >= first && i < last { continue }
+        let slot = if feed is .Some(n) && i < POSTERS_PER_FEED { n * POSTERS_PER_FEED + i + 1 } else { 0 }
+        if rating_poster(s, s.rows[r].cards[i].id) is .Some(key) {
+            if !nearby && r >= s.art.first && r < s.art.end {
+                want(mut s.art, mut s.queue, .Some(move key), 360, 0, s.rows[r].cards[i].id)
+            }
+        } else {
+            if !nearby && r >= s.art.first && r < s.art.end && saved {
+                library_poster(mut s, r, i)
+            }
+            want(mut s.art, mut s.queue, s.rows[r].cards[i].poster, 360, slot)
+        }
+    }
+}
+
+priv fn spotlight_art(mut s: App, index: u64) {
+    let sp = s.spotlight
+    let card = sp.cards[index]
+    let feed = public_feed(sp.kind, sp.id)
+    let slot = if sp.addon == CINEMETA && feed.is_some() { index + 1 } else { 0 }
+    want(mut s.art, mut s.queue, card.background, 1600, slot)
+    want(mut s.art, mut s.queue, card.logo, 640, slot)
+    if !usable_art(s.art, card.background) {
+        want(mut s.art, mut s.queue, card.poster, 360, if slot > 0 { (feed ?? 0) * POSTERS_PER_FEED + slot } else { 0 })
+    }
 }
 
 priv fn request_art(mut s: App) {
     s.refresh_art = false
-    for work in s.queue {
-        if work.job == .Image { s.art.loading.retain { url => url != work.request.url } }
-    }
-    s.queue.retain { w => w.job != .Image }
+    s.queue.retain { w => w.job != .Image && w.job != .Poster }
     s.art.wanted.clear()
-    if s.addons.is_empty() { return }
+    s.art.failed.retain { entry =>
+        let (_, at) = entry
+        s.now >= at && s.now - at < 90
+    }
+    if s.compact_window { return }
+    if s.player.active {
+        if s.player.auto && s.player.preloaded && s.player.upcoming is .Some(next) {
+            let sel = s.detail.selection
+            if next.season < sel.seasons.len() && next.episode < sel.seasons[next.season].episodes.len() {
+                want(mut s.art, mut s.queue, sel.seasons[next.season].episodes[next.episode].thumbnail, 384)
+            }
+        }
+        return
+    }
     if s.detail.details is .Some(details) {
-        want(mut s.art, mut s.queue, details.item.background, 1600)
-        want(mut s.art, mut s.queue, details.item.logo, 640)
-        if details.item.background.is_none() { want(mut s.art, mut s.queue, details.item.poster, 560) }
+        let links = title_art(s, details.item)
+        want(mut s.art, mut s.queue, links.backdrop, 1600)
+        want(mut s.art, mut s.queue, links.logo, 640)
+        if !usable_art(s.art, links.backdrop) { want(mut s.art, mut s.queue, links.poster, 560) }
+        s.detail.lookup.chosen = move links
         let sel = s.detail.selection
         if sel.season < sel.seasons.len() {
             let rows = sel.seasons[sel.season].episodes
@@ -54,20 +237,59 @@ priv fn request_art(mut s: App) {
             }
         }
     } else if s.section <= 2 {
-        let start = s.grid_page * GRID
-        for i in start..std.num.min(s.cards.len(), start + GRID) { want(mut s.art, mut s.queue, s.cards[i].poster, 360) }
+        let n = s.spotlight.cards.len()
+        let hero = s.section == 0 && s.p.spotlight && s.art.spotlight && n > 0
+        let at = if hero { std.num.min(s.spotlight.index, n - 1) } else { 0u64 }
+        if hero { spotlight_art(mut s, at) }
+        let (columns, _stride, _width) = row_layout(s)
+        let first = s.art.first
+        let end = std.num.min(visible_rows(s), s.art.end)
+        for r in first..end { posters(mut s, r, columns, false) }
+        for r in first..end { posters(mut s, r, columns, true) }
+        if hero && n > 1 {
+            spotlight_art(mut s, (at + 1) % n)
+            if n > 2 { spotlight_art(mut s, (at + n - 1) % n) }
+        }
+        posters(mut s, end, columns, false)
+        if first > 0 { posters(mut s, first - 1, columns, false) }
+    } else if s.section == 3 {
+        for addon in s.addons {
+            want(mut s.art, mut s.queue, addon.info.logo, 320)
+            want(mut s.art, mut s.queue, addon.info.background, 900)
+        }
+    }
+}
+
+priv fn release_picture(mut sh: ui.Window, mut art: Art, index: u64) -> bool needs { ui.WindowHost } {
+    let .Ok(old) = try art.remote.remove(index) else { return false }
+    art.pixels -= old.texture.width.to_u64() * old.texture.height.to_u64() * 4
+    sh.release_image(old.texture.id)
+    true
+}
+
+// Drop offscreen shelf textures once playback starts. Keep the title and episode artwork.
+priv fn trim_shelves(mut sh: ui.Window, mut art: Art, links: ArtLinks) needs { ui.WindowHost } {
+    let i = art.remote.len()
+    while i > 0 && art.pixels > 8388608 {
+        i -= 1
+        let url = art.remote[i].url
+        if art.wanted.contains(url) || (links.backdrop is .Some(b) && b == url) ||
+            (links.poster is .Some(p) && p == url) || (links.logo is .Some(l) && l == url) { continue }
+        if !release_picture(mut sh, mut art, i) { break }
     }
 }
 
 priv fn upload(mut sh: ui.Window, mut art: Art) needs { ui.WindowHost } {
     for ready in move std.mem.take(mut art.ready) {
         if !art.wanted.contains(ready.url) || texture(art, ready.url).is_some() { continue }
-        while art.remote.len() >= 36 || art.pixels + ready.bitmap.pixels.len() > 33554432 {
-            let remove = 0u64
-            while remove < art.remote.len() && art.wanted.contains(art.remote[remove].url) { remove += 1 }
-            let .Ok(old) = try art.remote.remove(remove) else { break }
-            art.pixels -= old.texture.width.to_u64() * old.texture.height.to_u64() * 4
-            sh.release_image(old.texture.id)
+        while art.remote.len() >= 2 * PAGE_SIZE || art.pixels + ready.bitmap.pixels.len() > 33554432 {
+            let remove = art.remote.len()
+            let lowest = art.wanted.find_index { url => url == ready.url } ?? 0
+            for i in 0..art.remote.len() {
+                let .Some(rank) = art.wanted.find_index({ url => url == art.remote[i].url }) else { remove = i; break }
+                if rank > lowest { remove = i; lowest = rank }
+            }
+            if !release_picture(mut sh, mut art, remove) { break }
         }
         if art.pixels + ready.bitmap.pixels.len() > 33554432 { continue }
         let w = ready.bitmap.w
@@ -88,4 +310,44 @@ priv fn fitted(mut v: ui.View<Msg>, key: str, image: Texture, width: f32, height
     v.col(key, ui.Box { w: .Fixed(width), h: .Fixed(height), align: .Center, justify: .Center, style }) { mut v =>
         picture(mut v, "image", image.id, image.width * scale, image.height * scale)
     }
+}
+
+priv fn feature_texture(art: Art, background: Option<str>, poster: Option<str>) -> Option<Texture> {
+    if background is .Some(url) && texture(art, url) is .Some(img) { return .Some(img) }
+    if poster is .Some(link) { texture(art, link) } else { .None }
+}
+
+priv fn backdrop(mut v: ui.View<Msg>, t: hero.theme.Theme, width: f32, height: f32,
+    image: Option<Texture>, previous: Option<Texture>, opacity: f32) {
+    if previous is .Some(old) && opacity < 1.0 {
+        fitted(mut v, "outgoing", old, width, height, true, 0.0)
+        v.decorative()
+    }
+    if image is .Some(current) {
+        let style = v.style(ui.Style { opacity })
+        v.col("scene", ui.Box { h: .Fill, style }) { mut v =>
+            fitted(mut v, "backdrop", current, width, height, true, 0.0)
+        }
+        v.decorative()
+    } else if previous.is_none() || opacity >= 1.0 { return }
+    let clear = fade_rgb(t.background, 0.0)
+    let shade = fade_rgb(t.background, if t.background.r > 0.5 { 0.82 } else { 0.70 })
+    v.row("scrim-left", ui.Box { w: .Fixed(width * 0.92), h: .Fill }) { mut v =>
+        let left = gradient_style(mut v, fade_rgb(t.background, 0.98), shade, false)
+        v.rect("copy", ui.Box { w: .Fixed(width * 0.4), h: .Fill, style: left })
+        v.rect("fade", ui.Box { w: .Fill, h: .Fill, style: gradient_style(mut v, shade, clear, false) })
+    }
+    v.decorative()
+}
+
+test "library art resolves without a catalog and late covers match only their original title" {
+    let s = App { section: 2 }
+    let movie = record_card(Record { name: "Test", kind: "movie", id: "tt42" })
+    s.rows.push(Row { loaded: true, key: "library", cards: [movie.clone()] })
+    request_art(mut s)
+    assert s.art.wanted.len() == 1 && movie.poster == .Some(s.art.wanted[0].clone())
+    let key = "cover-${meta_key(movie)}"
+    let wrong = metadata(r#"{"meta":{"type":"movie","name":"Other","id":"tt43","poster":"https://art.example/other"}}"#)?
+    library_poster_result(mut s, key, .Title(move wrong))
+    assert s.rows[0].cards[0].poster == movie.poster
 }

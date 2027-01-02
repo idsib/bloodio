@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/env"
+mkdir -p "$ref"
+cd "$ref"
+fetch(){
+    if [[ ! -s $1 ]]; then
+        curl --fail --silent --show-error --location --proto '=https' --retry 2 "$2" -o "$1.part"
+        mv "$1.part" "$1"
+    fi
+    echo "$3  $1" | shasum -a 256 -c -
+}
+source_archive(){
+    fetch "$1.tar.gz" "https://codeload.github.com/$2/tar.gz/$3" "$4"
+    if [[ ! -d $1 ]]; then
+        mkdir "$1.tmp"
+        tar xzf "$1.tar.gz" -C "$1.tmp" --strip-components=1
+        mv "$1.tmp" "$1"
+    fi
+}
+source_archive v30 anomalyco/blood c28f09053cb2fdabfd3bd6ee6aa8222ad3614309 39f95ef60700209a4df1aeeafbdec9ff245df5aa92a552646ff920bee9222ed2
+source_archive blood-native erkamyaman/blood-native a646914a31dc358779a226ef25539e18e63555cb bc9d412380d7056a0407904f9096e9ce440569664b3d9eca620d3f8debc67ece
+fetch gradle.zip https://services.gradle.org/distributions/gradle-8.13-bin.zip 20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78
+[[ -d gradle-8.13 ]] || unzip -q gradle.zip
+case "$(uname -sm)" in
+    "Linux x86_64") os=linux-x86_64; sha=634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab;;
+    "Darwin arm64") os=macos-arm64; sha=302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed;;
+    "Darwin x86_64") test -x vm/share/compiler/blood || { echo 'Use a Linux x86_64 build host'; exit 1; }; exit 0;;
+    *) exit 1;;
+esac
+pkg=blood-0.0.30-$os.tar.gz
+fetch "$pkg" "https://github.com/anomalyco/blood/releases/download/v0.0.30/$pkg" "$sha"
+if [[ ! -d compiler/bin ]]; then
+    mkdir -p compiler/bin
+    tar xzf "$pkg" -C compiler/bin
+fi

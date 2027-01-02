@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' version '8.13.2' }
+
+android {
+    namespace 'dev.bloodnative.tour' // Plasma's JNI symbols bind to this host namespace.
+    compileSdk 36
+    ndkVersion '27.1.12297006'
+    defaultConfig {
+        applicationId 'io.github.idsib.bloodio.plasma'
+        minSdk 28
+        testInstrumentationRunner 'dev.bloodnative.tour.PlaybackTest'
+        targetSdk 36
+        versionCode 6
+        versionName '5.0.0'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    flavorDimensions 'form'
+    productFlavors {
+        tv { dimension 'form'; applicationIdSuffix '.tv'; manifestPlaceholders=[launcher:'LEANBACK_LAUNCHER',leanback:'true',pip:'false',orientation:'landscape'] }
+        mobile { dimension 'form'; applicationIdSuffix '.mobile'; manifestPlaceholders=[launcher:'LAUNCHER',leanback:'false',pip:'true',orientation:'unspecified'] }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'rules.pro'
+        }
+    }
+    buildFeatures { buildConfig true }
+    sourceSets.androidTest.res.srcDir 'build/fixtures'
+    sourceSets.main {
+        java.srcDir 'build/plasma/java'
+        jniLibs.srcDir 'build/plasma/jni'
+        assets.srcDir 'build/plasma/assets'
+        res.srcDir 'build/plasma/res'
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    packaging { jniLibs { useLegacyPackaging true } }
+}
+dependencies {
+    ['exoplayer','exoplayer-hls','exoplayer-dash','session','ui'].each { implementation "androidx.media3:media3-${it}:1.8.0" }
+}

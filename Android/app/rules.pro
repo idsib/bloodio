@@ -1,0 +1,2 @@
+-keep class dev.bloodnative.tour.Engine { *; }
+-keep class dev.bloodnative.tour.BloodLayout { *; }

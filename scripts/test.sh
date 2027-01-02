@@ -5,7 +5,7 @@ bash scripts/core.sh test
 if [[ $(uname -s) == Darwin ]]; then python3 scripts/check-migration.py; fi
 bin=.build/desktop/Bloodio
 case $(uname -s) in MINGW*|MSYS*) bin+=.exe ;; esac
-for scene in home profiles player playing tracks video sources next; do
+for scene in home navigation search-focus carousel shelves recents profiles settings spanish providers trakt player caption-style playing tracks audio captions video sources next; do
   echo "Rendering $scene"
   rm -f ".build/$scene.png"
   "$bin" --snapshot ".build/$scene.png" "$scene"

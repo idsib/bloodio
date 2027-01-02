@@ -1,0 +1,140 @@
+namespace bloodio
+
+@derive(Copy)
+priv struct ShelfDrag {
+    index: u64,
+    start: f32,
+    last: u64,
+    speed: f32 = 0.0,
+    moved: bool = false,
+}
+
+@derive(Copy)
+priv struct ShelfMotion {
+    origin: f32 = 0.0,
+    revision: u64 = 0,
+    pan_at: u64 = 0,
+    drag: Option<ShelfDrag> = .None,
+}
+
+priv fn continuing_pan(last: u64, now: u64) -> bool {
+    last != 0 && now >= last && now - last < 120000000
+}
+
+// BloodUI supplies the platform's momentum deltas in points. Keep the horizontal axis
+// through diagonal noise, but let a new vertical gesture scroll the enclosing page.
+priv fn horizontal_delta(dx: f32, dy: f32, shift: bool, held: bool) -> Option<f32> {
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) || (dx == 0.0 && dy == 0.0) { return .None }
+    let x = std.f32.abs(dx)
+    let y = std.f32.abs(dy)
+    if shift { return .Some(if x > 0.0 { dx } else { dy }) }
+    if (held && (y < 6.0 || x * 3.0 >= y)) || x > y * 1.15 { .Some(dx) } else { .None }
+}
+
+priv fn spotlight_pan(mut s: App, delta: f32, at: u64) {
+    if !continuing_pan(s.spotlight.pan_at, at) { s.spotlight.pan = 0.0 }
+    s.spotlight.pan_at = at
+    s.spotlight.last = s.now
+    // One change per swipe, including its entire native momentum tail.
+    if std.f32.abs(s.spotlight.pan) >= 40.0 { return }
+    s.spotlight.pan += delta
+    if std.f32.abs(s.spotlight.pan) >= 40.0 {
+        let step = if s.spotlight.pan > 0.0 { 1i64 } else { -1i64 }
+        spotlight_step(mut s, step)
+    }
+}
+
+priv fn slide_to(mut s: App, row: u64, position: f32, limit: f32, at: u64) {
+    let prev = s.rows[row].offset
+    let next = std.num.clamp(position, 0.0, limit)
+    if at > 0 {
+        // A fresh spring starts at the displayed position when a hand interrupts an arrow.
+        if s.rows[row].slide.origin != prev { s.rows[row].slide.revision += 1 }
+        s.rows[row].slide.origin = next
+    }
+    s.rows[row].slide.pan_at = at
+    s.rows[row].offset = next
+    if row != s.active_row || prev.to_u64() != next.to_u64() { s.refresh_art = true }
+    s.active_row = row
+}
+
+priv fn drag_poster(mut s: App, row: u64, index: u64, ev: ui.DragEvent, shown: f32, now: u64) {
+    if row >= visible_rows(s) || index >= s.rows[row].cards.len() { return }
+    let (columns, stride, _width) = row_layout(s)
+    let (start, end) = row_range(s.rows[row])
+    let limit = std.f32.max(0.0, (end - start).to_f32() - columns.to_f32())
+    if ev.kind is .Start {
+        slide_to(mut s, row, shown, limit, now)
+        s.rows[row].slide.drag = .Some(ShelfDrag { index, start: shown, last: now })
+        return
+    }
+    let .Some(drag) = s.rows[row].slide.drag.take() else { return }
+    if ev.kind is .Cancel || drag.index != index { return }
+    let elapsed = now - std.num.min(now, drag.last)
+    let next = std.num.clamp(drag.start - ev.dx / stride, 0.0, limit)
+    if std.f32.abs(ev.dx) > 5.0 || std.f32.abs(ev.dy) > 5.0 { drag.moved = true }
+    if ev.kind is .End {
+        if !drag.moved && ev.x >= ev.rect.x && ev.x <= ev.rect.x + ev.rect.w && ev.y >= ev.rect.y && ev.y <= ev.rect.y + ev.rect.h {
+            open_poster(mut s, row, index)
+        } else if drag.moved {
+            let coast = if elapsed < 80000000 { std.num.clamp(drag.speed * 0.1, -3.0, 3.0) } else { 0.0 }
+            slide_to(mut s, row, next + coast, limit, 0)
+        }
+        return
+    }
+    if drag.moved {
+        let seconds = std.num.max(elapsed, 4000000u64).to_f32() / 1000000000.0
+        let speed = (next - s.rows[row].offset) / seconds
+        drag.speed = if elapsed > 80000000 || speed * drag.speed < 0.0 { speed } else { 0.4 * drag.speed + 0.6 * speed }
+        drag.last = now
+        slide_to(mut s, row, next, limit, now)
+    }
+    s.rows[row].slide.drag = .Some(drag)
+}
+
+test "horizontal pans tolerate diagonal jitter and native momentum without hijacking vertical scroll" {
+    assert horizontal_delta(2.0, 9.0, false, false).is_none()
+    assert horizontal_delta(0.0, -40.0, true, false) == .Some(-40.0)
+    assert horizontal_delta(-3.25, 4.0, false, true) == .Some(-3.25)
+    assert horizontal_delta(0.0, 15.0, false, true).is_none()
+    assert horizontal_delta(0.0, 0.0, false, true).is_none()
+    let s = App {}
+    for i in 0..3 { s.spotlight.cards.push(Card { id: "$i", name: "Test", kind: "movie" }) }
+    for i in 1..40u64 { spotlight_pan(mut s, 12.5, i * 8333333) }
+    assert s.spotlight.index == 1
+    spotlight_pan(mut s, -52.0, 600000000)
+    assert s.spotlight.index == 0
+}
+
+test "poster clicks, cancellation and release velocity keep the captured title and direction" {
+    let s = App {}
+    s.rows.push(Row { loaded: true, key: "row", title: "Test" })
+    for i in 0..PAGE_SIZE { s.rows[0].cards.push(Card { id: "tt$i", kind: "movie", name: "Test" }) }
+    let (_columns, stride, _width) = row_layout(s)
+    let ev = ui.DragEvent { kind: .Start, x: 45.0, y: 30.0, start_x: 45.0, start_y: 30.0, dx: 0.0, dy: 0.0,
+        rect: ui.Rect { x: 0.0, y: 0.0, w: 128.0, h: 192.0 } }
+    drag_poster(mut s, 0, 3, ev, 0.0, 1)
+    ev.kind = .Move
+    ev.dx = -2.0 * stride
+    drag_poster(mut s, 0, 3, ev, 0.0, 10000001)
+    assert s.rows[0].offset == 2.0
+    ev.dx = -1.5 * stride
+    drag_poster(mut s, 0, 3, ev, 2.0, 20000001)
+    ev.kind = .End
+    drag_poster(mut s, 0, 3, ev, 1.5, 21000001)
+    assert s.rows[0].offset < 1.5 && s.detail.details.is_none() && s.rows[0].slide.drag.is_none()
+    ev.kind = .Start
+    ev.dx = 0.0
+    drag_poster(mut s, 0, 3, ev, 0.5, 22000001)
+    assert s.rows[0].offset == 0.5 && s.rows[0].slide.origin == 0.5
+    ev.kind = .Cancel
+    drag_poster(mut s, 0, 3, ev, 0.5, 23000001)
+    ev.kind = .End
+    drag_poster(mut s, 0, 3, ev, 0.5, 24000001)
+    assert s.detail.details.is_none() && s.rows[0].slide.drag.is_none()
+    ev.kind = .Start
+    drag_poster(mut s, 0, 3, ev, 0.5, 25000001)
+    ev.kind = .End
+    drag_poster(mut s, 0, 3, ev, 0.5, 26000001)
+    assert s.detail.details is .Some(details) && details.item.id == "tt3"
+}

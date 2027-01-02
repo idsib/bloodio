@@ -126,8 +126,7 @@ priv fn check_server(mut s: App) {
         s.notice = tr(s.p.es, "Use HTTPS or a loopback server without a query or credentials.", "Usa HTTPS o un servidor local sin parámetros ni credenciales.")
         return
     }
-    s.p.server = base.clone()
-    s.dirty = true
+    if s.p.server != base { s.p.server = base.clone(); s.dirty = true }
     s.menu = ""
     s.notice = ""
     s.queue.retain { w => w.job != .Server }
@@ -254,9 +253,10 @@ priv fn server_options(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, values:
             }
             _ => {
                 current = torrent_label(es, 4)
+                let active = std.json.encode(values.torrent)
                 for i in 0..4 {
                     let name = torrent_label(es, i)
-                    if std.json.encode(values.torrent) == std.json.encode(torrent_settings(i)) { current = name.clone() }
+                    if active == std.json.encode(torrent_settings(i)) { current = name.clone() }
                     options.push(move name)
                 }
             }
@@ -287,7 +287,7 @@ priv fn server_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             v.field("url", DEFAULT_SERVER, server.input, field_style(mut v, t)) { move text => .Server(.Address(move text)) }
             v.on_key(.Enter, ui.Mods {}, .Server(.Check))
             if server.pending == 0 {
-                action(mut v, "check", tr(es, "Save & check", "Guardar y probar"), t, true, .Server(.Check))
+                action(mut v, "check", if server.input == s.p.server { tr(es, "Refresh", "Actualizar") } else { tr(es, "Save & check", "Guardar y probar") }, t, true, .Server(.Check))
                 if server.input != DEFAULT_SERVER { action(mut v, "default", tr(es, "Reset", "Restablecer"), t, false, .Server(.Default)) }
             }
         }
@@ -298,27 +298,35 @@ priv fn server_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 else if server.failed { tr(es, "Unavailable", "No disponible") }
                 else if server.values.is_some() { tr(es, "Online", "En línea") }
                 else { tr(es, "Not checked", "Sin comprobar") }
-            hero.chip(mut v, "state", status, t, hero.Chip {})
+            hero.chip(mut v, "state", status, t, hero.Chip { variant: .Secondary })
         }
     }
     settings_group(mut v, "options", t) { mut v =>
         heading(mut v, "title", tr(es, "Server Options", "Opciones del servidor"), t, t.font_lg)
-        if server.pending == 0 && server.values is .Some(values) {
+        if server.pending > 0 {
+            paragraph(mut v, "busy", if server.applying { tr(es, "Saving…", "Guardando…") } else { tr(es, "Loading server options…", "Cargando opciones del servidor…") }, t.muted, t.font_sm)
+        } else if server.values is .Some(values) {
+            line(mut v, "version", tr(es, "Server ${values.server_version}", "Servidor ${values.server_version}"), t.muted, t.font_sm)
+            paragraph(mut v, "scope", tr(es, "Changes apply to all clients of this server.", "Los cambios afectan a todos los clientes de este servidor."), t.muted, t.font_sm)
             if server.partial { paragraph(mut v, "partial", tr(es, "Some server capabilities could not be loaded.", "No se pudieron cargar algunas funciones del servidor."), t.muted, t.font_sm) }
             server_options(s, mut v, t, values)
         } else {
             paragraph(mut v, "help", tr(es, "Check a compatible streaming server to edit its settings. Changes apply to the server and its other clients.", "Comprueba un servidor compatible para editar sus ajustes. Los cambios afectan al servidor y a los demás clientes."), t.muted, t.font_sm)
-            for slot in 0..5 { line(mut v, "option$slot", server_label(es, slot), t.muted, t.font_md) }
+            if server.failed {
+                action(mut v, "retry", tr(es, "Retry connection", "Reintentar conexión"), t, false, .Server(.Check))
+            }
         }
     }
+    debrid_view(s, mut v, t)
 }
 
 test "server options preserve base paths, isolate cache root changes and reject stale replies" {
     assert server_base("https://server.example/path/") == .Some("https://server.example/path")
     assert server_base("http://server.example/").is_none() && server_base("https://server.example/?secret=1").is_none()
     let s = App {}
-    check_server(mut s)
-    assert s.queue.len() == 3 && s.queue[0].request.url == "$DEFAULT_SERVER/settings"
+    change_setting(mut s, .Page(6))
+    change_setting(mut s, .Page(6))
+    assert !s.dirty && s.queue.len() == 3 && s.queue[0].request.url == "$DEFAULT_SERVER/settings"
     let old = s.queue[0].clone()
     server_action(mut s, .Address("https://server.example/path"))
     check_server(mut s)

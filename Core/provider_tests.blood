@@ -1,0 +1,208 @@
+namespace bloodio
+
+test "service defaults merge once without overriding removals or disabled services" {
+    let s = App {}
+    s.p.installed.push(Installation { key: CINEMETA, name: "Cinemeta" })
+    service_defaults(mut s)
+    assert s.p.installed.len() == 2 && s.p.installed[1].key == KITSU && prefs_valid(s.p)
+    assert s.p.providers.len() == 1 && s.p.providers[0].name == "AniZip" && s.p.providers[0].enabled
+    s.p.installed.clear()
+    s.p.providers[0].enabled = false
+    s.p = std.json.decode<Preferences>(std.json.encode(s.p))?
+    service_defaults(mut s)
+    assert s.p.installed.is_empty() && !s.p.providers[0].enabled
+}
+
+test "optional providers keep only scoped credential references in preferences" {
+    let s = App { section: 4, settings: Settings { page: 4 } }
+    let old = std.json.decode<Preferences>(r#"{"profiles":[{"name":"Existing"}]}"#)?
+    assert old.providers.is_empty() && prefs_valid(old)
+    let ref = "2773fa71-5ea9-4ebe-852b-7f07eeae83a8"
+    s.p.providers = [ProviderPref { name: "TMDB", key: ref.clone() }]
+    assert prefs_valid(s.p)
+    assert provider_store("TMDB") != provider_store("OMDb")
+    s.providers.keys.insert("TMDB", "private-fixture")
+    assert !std.json.encode(s.p).contains("private-fixture")
+    assert !provider_key("key&field=1") && !provider_key("../a/key") && !provider_key("key\nheader")
+    assert !providers_valid([ProviderPref { name: "Other", key: ref.clone() }])
+    assert !providers_valid([ProviderPref { name: "TMDB", key: "private-fixture" }])
+    assert !providers_valid([ProviderPref { name: "AniZip", key: ref.clone() }])
+    assert !providers_valid([ProviderPref { name: "TMDB", key: ref.clone() }, ProviderPref { name: "OMDb", key: ref.clone() }])
+    provide { std.sys.Host, Vault } {
+        provider_action(mut s, ProviderChange { name: "TMDB", op: .Toggle }, "")
+        assert !s.p.providers[0].enabled && !s.providers.keys.contains("TMDB")
+        provider_action(mut s, ProviderChange { name: "AniZip", op: .Toggle }, "")
+        assert s.providers.keys.contains("AniZip") && prefs_valid(s.p)
+        provider_action(mut s, ProviderChange { name: "AniZip", op: .Toggle }, "")
+        assert !s.providers.keys.contains("AniZip")
+    }
+}
+
+test "AIOMetadata installation validates a configured addon and preserves the private manifest path" {
+    let w = Work { job: .Install, target: "AIOMetadata", request: Request { url: "https://example.test/config/manifest.json" } }
+    let json = r#"{"id":"aio-metadata","name":"AIOMetadata","version":"1","types":["movie","series"],"resources":["meta"],"idPrefixes":["tt","kitsu:"]}"#
+    let .Addon { info, data } = browse_payload(w, json)? else { assert false; return }
+    let addon = Addon { key: "fixture", url: w.request.url.clone(), data: move data, info: move info }
+    assert resource_endpoint(addon, "meta", "movie", "tt1") == .Some("https://example.test/config/meta/movie/tt1.json")
+    assert resource_endpoint(addon, "meta", "movie", "other:1").is_none()
+    assert browse_payload(w, json.replace("aio-metadata", "other"))? is .Failed(422)
+    assert cache_file("/cache", w).is_empty()
+}
+
+test "provider tickets share in-flight lookups, ignore stale titles, cache and preserve primary details" {
+    let s = App { now: 100 }
+    s.p.search_streams = false
+    let card = Card { id: "tt1", kind: "movie", name: "Movie", description: .Some("Primary") }
+    open_title(mut s, card)
+    assert s.queue.is_empty()
+    s.providers.keys.insert("OMDb", "private-fixture")
+    open_title(mut s, card)
+    let work = s.queue.pop()?
+    assert work.job == .Provider && work.key == "OMDb" && work.request.url.starts_with("https://www.omdbapi.com/?i=tt1&")
+    assert !provider_identity(work).contains("private-fixture") && cache_file("/cache", work).is_empty()
+    let json = r#"{"Response":"True","Type":"movie","imdbID":"tt1","Plot":"Fallback","Director":"A","Actors":"B","Runtime":"98 min","imdbRating":"8.2"}"#
+    let facts = provider_facts(work, json)?
+    assert (try provider_facts(work, json.replace("tt1", "tt2"))).is_err()
+    assert (try provider_facts(work, "$json{}")).is_err()
+    s.reads.push(PendingRead { job: .Provider, url: provider_identity(work), generation: work.generation })
+    open_title(mut s, card)
+    assert s.queue.is_empty() && s.detail.lookup.waiting.contains(work.generation)
+    select_video(mut s, false)
+    let generation = s.detail.generation
+    provider_result(mut s, work, .Enrichment(facts.clone()))
+    assert s.detail.generation == generation && s.detail.details is .Some(d) && d.item.description == .Some("Primary") &&
+        d.item.runtime == .Some("98 min") && d.directors[0] == "A" && d.item.rating == "\"8.2\""
+    open_title(mut s, card)
+    assert s.queue.is_empty() && s.detail.details is .Some(cached) && cached.cast[0] == "B"
+    s.now += META_FRESH
+    open_title(mut s, card)
+    let stale = s.queue.pop()?
+    open_title(mut s, Card { kind: "series", name: "Other", id: "tt2" })
+    provider_result(mut s, stale, .Enrichment(move facts))
+    assert s.detail.details is .Some(other) && other.item.runtime.is_none()
+    let second = s.queue.pop()?
+    provider_result(mut s, second, .Failed(403))
+    assert s.providers.failed.contains("OMDb") && s.queue.is_empty() && !s.notice.contains("private-fixture")
+    open_title(mut s, Card { kind: "movie", name: "Bad", id: "tt1?secret=yes" })
+    assert s.queue.is_empty()
+}
+
+test "TMDB and Fanart use the right external ID and supply validated artwork on primary failure" {
+    let s = App {}
+    s.providers.keys.insert("TMDB", "fixture-key")
+    s.providers.keys.insert("Fanart.tv", "fanart-key")
+    let details = metadata(r#"{"meta":{"id":"tt1","type":"movie","name":"Title","background":"https://primary.test/cover.jpg"}}"#)?
+    s.detail.details = .Some(move details)
+    enrich(mut s)
+    assert s.queue.len() == 1
+    let find = s.queue.pop()?
+    assert find.request.url.contains("/3/find/tt1?external_source=imdb_id")
+    let match_data = provider_facts(find, r#"{"movie_results":[{"id":12}],"tv_results":[{"id":42}]}"#)?
+    provider_result(mut s, find, .Enrichment(move match_data))
+    assert s.queue.len() == 2
+    let fan = s.queue.pop()?
+    let tmdb = s.queue.pop()?
+    assert tmdb.request.url.contains("/movie/12?") && fan.request.url.contains("/v3/movies/12?")
+    let data = r#"{"id":12,"overview":"Plot","poster_path":"/one.jpg","backdrop_path":"/two.jpg","vote_average":7.61,"external_ids":{"imdb_id":"tt1"},"images":{"logos":[{"file_path":"/title.png","iso_639_1":"en"}]}}"#
+    let facts = provider_facts(tmdb, data)?
+    assert facts.art.poster == .Some("https://image.tmdb.org/t/p/w500/one.jpg") && facts.scores == "TMDB  7.6/10"
+    assert (try provider_facts(tmdb, data.replace("tt1", "tt2"))).is_err()
+    provider_result(mut s, tmdb, .Enrichment(move facts))
+    let art = provider_facts(fan, r#"{"tmdb_id":"12","movieposter":[{"url":"http://127.0.0.1/poster"}],"hdmovielogo":[{"url":"https://assets.fanart.tv/fanart/movies/12/clearlogo/a.png"}]}"#)?
+    assert art.art.poster.is_none() && art.art.logo.is_some()
+    provider_result(mut s, fan, .Enrichment(move art))
+    request_art(mut s)
+    assert s.detail.lookup.chosen.backdrop == .Some("https://primary.test/cover.jpg")
+    let first = s.queue.remove(0)?
+    image_result(mut s, move first, .Failed(404))
+    request_art(mut s)
+    assert s.detail.lookup.chosen.backdrop == .Some("https://image.tmdb.org/t/p/w1280/two.jpg")
+    assert s.queue.len() == 2 && s.detail.lookup.chosen.logo == .Some("https://image.tmdb.org/t/p/w500/title.png")
+    assert s.detail.details is .Some(d) && d.item.id == "tt1" && d.item.description == .Some("Plot")
+    let c = metadata(r#"{"meta":{"id":"tt2","type":"series","name":"Title","moviedb_id":21,"tvdb_id":"31"}}"#)?
+    assert c.tvdb == 31 && c.tmdb == 21
+}
+
+test "TheTVDB login, remote ID and translated details use a temporary token and no disk slots" {
+    let s = App { now: 100 }
+    s.p.es = true
+    s.providers.keys.insert("TheTVDB", "fixture-key")
+    open_title(mut s, Card { kind: "series", name: "Show", id: "tt42" })
+    let login = s.queue.pop()?
+    assert login.request.body == r#"{"apikey":"fixture-key"}"# && cache_file("/cache", login).is_empty()
+    let grant = provider_facts(login, r#"{"data":{"token":"temporary.token"}}"#)?
+    provider_result(mut s, login, .Enrichment(move grant))
+    assert s.providers.cache.is_empty()
+    let find = s.queue.pop()?
+    assert find.request.token == "temporary.token" && find.request.url.ends_with("/search/remoteid/tt42")
+    let ids = provider_facts(find, r#"{"data":[{"movie":{"id":12}},{"series":{"id":34}}]}"#)?
+    provider_result(mut s, find, .Enrichment(move ids))
+    let w = s.queue.pop()?
+    assert w.request.url.contains("/series/34/extended") && !provider_identity(w).contains("temporary.token")
+    let result = provider_facts(w, r#"{"data":{"id":34,"overview":"Original","averageRuntime":55,"artworks":[{"type":23,"image":"https://artworks.thetvdb.com/banners/logo.png"}],"translations":{"overviewTranslations":[{"language":"spa","overview":"Traducida"}]}}}"#)?
+    assert result.plot == "Traducida" && result.runtime == "55 min" && result.art.logo.is_some()
+    provider_result(mut s, w, .Failed(401))
+    assert s.providers.token.is_empty() && s.queue.is_empty()
+    open_title(mut s, Card { kind: "series", name: "Other", id: "tt43" })
+    let retry = s.queue.pop()?
+    provider_result(mut s, retry, .Failed(403))
+    open_title(mut s, Card { kind: "series", name: "Another", id: "tt44" })
+    assert s.queue.is_empty()
+    s.now += 60
+    open_title(mut s, Card { kind: "series", name: "Another", id: "tt44" })
+    assert s.queue.len() == 1 && s.queue[0].key == "tvdb-login"
+}
+
+test "AniZip mappings unlock only enabled ratings providers and preserve Kitsu playback IDs" {
+    let s = App {}
+    s.providers.keys.insert("AniZip", "")
+    s.providers.keys.insert("MDBList", "fixture")
+    open_title(mut s, Card { kind: "series", name: "Anime", id: "kitsu:12" })
+    let w = s.queue.pop()?
+    assert w.request.url == "https://api.ani.zip/mappings?kitsu_id=12" && s.queue.is_empty()
+    let data = r#"{"mappings":{"kitsu_id":12,"imdb_id":"tt123","themoviedb_id":"31","thetvdb_id":44},"images":[{"coverType":"Fanart","url":"https://artworks.thetvdb.com/banners/bg.jpg"}]}"#
+    assert (try provider_facts(w, data.replace(":12,", ":13,"))).is_err()
+    let facts = provider_facts(w, data)?
+    assert facts.tmdb == 31 && facts.tvdb == 44 && facts.art.backdrop.is_some()
+    provider_result(mut s, w, .Enrichment(move facts))
+    let ratings = s.queue.pop()?
+    assert ratings.request.url.contains("/imdb/show/tt123?")
+    let result = provider_facts(ratings, r#"{"ratings":[{"source":"imdb","value":8.4},{"source":"tomatoes","value":96},{"source":"metacritic","value":999}]}"#)?
+    assert result.rating == "8.4" && result.scores == "Rotten Tomatoes  96%"
+    provider_result(mut s, ratings, .Enrichment(move result))
+    assert s.detail.video == "kitsu:12" && s.queue.is_empty()
+}
+
+test "RPDB uses opaque identifiers for visible posters and falls back without changing library artwork" {
+    let s = App { now: 100, section: 1 }
+    s.p.providers = [ProviderPref { name: "RPDB", key: "2773fa71-5ea9-4ebe-852b-7f07eeae83a8" }]
+    s.providers.keys.insert("RPDB", "private-fixture")
+    for r in 0..2 {
+        let row = Row { loaded: true }
+        for i in 0..20 {
+            row.cards.push(Card { id: "tt$r$i", kind: "movie", name: "Title", poster: .Some("https://images.metahub.space/poster/small/tt$r$i/img") })
+        }
+        s.rows.push(move row)
+    }
+    request_art(mut s)
+    let (columns, _, _) = row_layout(s)
+    assert s.queue.len() == columns
+    let w = s.queue.remove(0)?
+    assert w.subject == "tt00" && cache_file("/cache", w).is_empty() && !w.request.url.contains("private-fixture")
+    let key = w.request.url.clone()
+    image_result(mut s, Work { key, ..w }, .Failed(404))
+    request_art(mut s)
+    assert s.queue[0].request.url == "https://images.metahub.space/poster/small/tt00/img"
+    assert record_for(mut s.p.profiles[0], s.rows[0].cards[0]).is_some()
+    assert s.p.profiles[0].records[0].metahub && !std.json.encode(s.p).contains("private-fixture")
+    s.now += 89
+    request_art(mut s)
+    assert s.queue[0].subject.is_empty()
+    s.now += 1
+    request_art(mut s)
+    assert s.queue[0].subject == "tt00" && s.art.failed.is_empty()
+    s.art.first = 1
+    s.art.end = 2
+    request_art(mut s)
+    assert s.queue.len() == columns && s.queue[0].subject == "tt10"
+}

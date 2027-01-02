@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/env"
+command=$(basename "$0")
+form=${command##*-}
+if [[ $command == logs || $command == benchmark || $command == test-video ]]; then form=${1:-tv}; fi
+case "$form" in
+    tv) title=Tv; port=5576;;
+    mobile) title=Mobile; port=5578;;
+    release) title=Release;;
+    *) echo "Use tv or mobile"; exit 1;;
+esac
+pkg=io.github.idsib.bloodio.plasma.$form
+activity="$pkg/dev.bloodnative.tour.MainActivity"
+apk="dist/bloodio-$form-debug.apk"
+if [[ -z ${ANDROID_SERIAL:-} && $form != release && $command != build-* ]]; then
+    export ANDROID_SERIAL="emulator-$port"
+fi
+mkdir -p dist
+build(){
+    Android/scripts/native
+    gradle -p Android --console=plain ":app:assemble${title}Debug"
+    cp "Android/app/build/outputs/apk/$form/debug/app-$form-debug.apk" "$apk"
+    apksigner verify "$apk"
+}
+install(){
+    adb install -r "$apk"
+}
+case "$command" in
+    build-release)
+        Android/scripts/native
+        gradle -p Android --console=plain :app:assembleRelease :app:bundleRelease
+        mkdir -p dist/release
+        for variant in tv mobile; do
+            cp "Android/app/build/outputs/apk/$variant/release/app-$variant-release-unsigned.apk" "dist/release/bloodio-$variant.apk"
+            cp "Android/app/build/outputs/bundle/${variant}Release/app-$variant-release.aab" "dist/release/bloodio-$variant.aab"
+        done;;
+    build-*) build;;
+    install-*) install;;
+    run-*) build; install; adb shell am start -W -S -n "$activity";;
+    logs)
+        pid=$(adb shell pidof -s "$pkg"|tr -d '\r')
+        adb logcat --pid="$pid" -v time Bloodio:I '*:S';;
+    test-video)
+        dir=Android/app/build/fixtures/raw
+        mkdir -p "$dir"
+        "${FFMPEG:-ffmpeg}" -v error -y -f lavfi -i testsrc2=size=480x270:rate=24 -t 12 -c:v libx264 -preset fast -crf 26 -pix_fmt yuv420p -movflags faststart "$dir/bars.mp4"
+        gradle -p Android --console=plain ":app:assemble${title}DebugAndroidTest"
+        install
+        adb install -r "Android/app/build/outputs/apk/androidTest/$form/debug/app-$form-debug-androidTest.apk"
+        result=$(adb shell am instrument -w "$pkg.test/dev.bloodnative.tour.PlaybackTest" | grep '^INSTRUMENTATION_RESULT: video=')
+        printf '%s\n' "$result"
+        [[ $result == *video=PASS* ]];;
+    benchmark)
+        if [[ ${2:-} == --warm ]]; then
+            # Recreate the foreground activity, retaining the existing application process.
+            file=Android/measurements/"$form-warm-$(date -u +%Y%m%dT%H%M%SZ).txt"
+            mkdir -p Android/measurements
+            {
+                shasum -a 256 "$apk"
+                adb shell pidof -s "$pkg"
+                adb shell am start -W --activity-clear-top -n "$activity" | grep -E 'Status|LaunchState|Time'
+                adb shell pidof -s "$pkg"
+            } | tee "$file"
+            exit
+        fi
+        file=Android/measurements/"$form-$(date -u +%Y%m%dT%H%M%SZ).txt"
+        mkdir -p Android/measurements
+        {
+            uname -sm
+            wc -c "$apk"
+            shasum -a 256 "$apk"
+            adb shell 'getprop ro.product.model; getprop ro.build.version.sdk; getprop ro.product.cpu.abilist; wm size; wm density; head -1 /proc/meminfo'
+            adb shell am start -W -S -n "$activity" | grep -E 'Status|LaunchState|Time'
+            sleep 3
+            adb shell input keyevent HOME
+            sleep 2
+            echo "Return from Home"
+            adb shell am start -W -n "$activity" | grep -E 'Status|LaunchState|Time'
+            sleep 1
+            adb shell dumpsys gfxinfo "$pkg" reset >/dev/null
+            adb shell 'for i in 1 2 3 4 5; do input keyevent 22; sleep 0.3; input keyevent 21; sleep 0.3; done'
+            adb shell dumpsys gfxinfo "$pkg" framestats | awk '/Total frames rendered|Janky frames|percentile:|^Flags,|^[0-9]+,/{print}'
+            adb shell dumpsys meminfo "$pkg" | grep -E 'TOTAL|Native Heap|Dalvik Heap|Graphics'
+            adb shell top -b -n 2 -d 1 -p "$(adb shell pidof -s "$pkg"|tr -d '\r')" | grep -E 'PID|bloodio'
+        } | tee "$file" | grep -E 'TotalTime|TOTAL|Janky frames|Total frames|percentile:'
+        echo "$file";;
+esac

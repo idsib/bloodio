@@ -3,6 +3,7 @@ namespace bloodio
 priv struct Settings {
     page: u64 = 0,
     player: u64 = 0,
+    trakt: bool = false,
     config: str = "",
     language: str = "",
     name: str = "",
@@ -14,11 +15,15 @@ priv struct Settings {
 priv enum Setting {
     Page { index: u64 }
     Player { index: u64 }
+    Integrations { trakt: bool }
+    Provider(ProviderChange)
     Spanish { enabled: bool }
     Dark { enabled: bool }
     Startup { index: u64 }
     Compact
     Board
+    Spotlight
+    SpotlightSource { value: str }
     Streams
     Autoplay
     Remember
@@ -26,6 +31,8 @@ priv enum Setting {
     Recommend
     Clear
     Discover
+    IntroDB
+    Whisper
     Forced
     Preferred
     Surround
@@ -38,7 +45,7 @@ priv enum Setting {
     Apply
     Seek { seconds: u64 }
     Volume { value: u64 }
-    Size { value: u64 }
+    Caption(CaptionChange)
     Buffer { seconds: u64 }
     Bitrate { value: u64 }
     Filter { text: str }
@@ -53,6 +60,9 @@ priv enum Setting {
 
 priv fn reset_editor(mut s: App) {
     let profile = s.p.profiles[s.p.selected]
+    if s.settings.page == 6 && !s.readonly && s.server.pending == 0 && s.server.input == s.p.server {
+        check_server(mut s)
+    }
     s.settings.name = profile.name.clone()
     s.settings.avatar = profile.avatar
     s.settings.create = false
@@ -63,10 +73,12 @@ priv fn reset_editor(mut s: App) {
 }
 
 priv fn clear_history(mut profile: Profile) {
+    profile.searches.clear()
     profile.records.retain { r => r.saved }
     for r in mut profile.records {
         r.video = .None
         r.last = 0
+        r.dismissed = false
         r.plays = 0
         r.position = 0
         r.duration = 0
@@ -77,13 +89,15 @@ priv fn clear_history(mut profile: Profile) {
 
 priv fn delete_profile(mut s: App, index: u64) needs { std.sys.Process, Vault } {
     if s.readonly || s.p.profiles.len() < 2 || index != s.p.selected { return }
-    let account = s.p.profiles[index].account
-    if !account.is_empty() && secret(.Erase, ACCOUNT_SERVICE, account).is_none() {
+    let profile = s.p.profiles[index]
+    if (!profile.account.is_empty() && secret(.Erase, ACCOUNT_SERVICE, profile.account).is_none()) ||
+        (!profile.debrid.is_empty() && secret(.Erase, debrid_store(profile.debrid), profile.debrid_key).is_none()) {
         s.notice = tr(s.p.es, "Unlock the credential store to remove this profile.", "Desbloquea el almacén de credenciales para eliminar el perfil.")
         return
     }
     if (try s.p.profiles.remove(index)).is_err() { return }
     cancel_trakt(mut s)
+    reset_search(mut s)
     s.p.selected = 0
     reset_editor(mut s)
     s.library_query = ""
@@ -123,17 +137,32 @@ priv fn change_setting(mut s: App, move value: Setting) {
     match move value {
         .Page(page) => {
             if page < 10 {
+                if s.section == 5 && page != 7 { s.section = 4 }
                 s.settings.page = page
                 reset_editor(mut s)
             }
             return
         }
-        .Player(tab) => { if tab < 3 { s.settings.player = tab }; s.menu = ""; return }
+        .Player(tab) => { if tab < 4 { s.settings.player = tab }; s.menu = ""; return }
+        .Integrations(trakt) => { s.settings.trakt = trakt; s.menu = ""; s.notice = ""; return }
+        .Provider(change) => {
+            if s.section == 4 && s.settings.page == 4 && !s.readonly { s.providers.action = .Some(move change) }
+            return
+        }
         .Spanish(es) => s.p.es = es
         .Dark(dark) => s.p.dark = dark
         .Startup(index) => if index < 3 { s.p.startup = index }
         .Compact => s.p.compact = !s.p.compact
         .Board => s.p.board = !s.p.board
+        .Spotlight => {
+            s.p.spotlight = !s.p.spotlight
+            if !s.p.spotlight { clear_spotlight(mut s) }
+        }
+        .SpotlightSource(source) => {
+            s.p.spotlight_source = move source
+            clear_spotlight(mut s)
+            s.menu = ""
+        }
         .Streams => s.p.search_streams = !s.p.search_streams
         .Autoplay => s.p.player.autoplay = !s.p.player.autoplay
         .Remember => s.p.profiles[i].remember = !s.p.profiles[i].remember
@@ -145,6 +174,8 @@ priv fn change_setting(mut s: App, move value: Setting) {
             s.menu = ""
             s.notice = tr(s.p.es, "History cleared. Bookmarks kept.", "Historial borrado. Se conservaron los favoritos.")
         }
+        .IntroDB => s.p.player.introdb = !s.p.player.introdb
+        .Whisper => s.p.player.whisper = !s.p.player.whisper
         .Discover => s.p.player.discover = !s.p.player.discover
         .Forced => s.p.player.forced = !s.p.player.forced
         .Preferred => s.p.player.preferred_only = !s.p.player.preferred_only
@@ -161,11 +192,13 @@ priv fn change_setting(mut s: App, move value: Setting) {
                 return
             }
             s.p.player.config = s.settings.config.trim()
+            import_caption_position(mut s.p.player)
+            s.settings.config = s.p.player.config.clone()
             s.notice = tr(s.p.es, "Configuration saved for the next video.", "Configuración guardada para el próximo vídeo.")
         }
         .Seek(seconds) => s.p.player.seek_seconds = std.num.clamp(seconds, 1, 120)
         .Volume(n) => s.p.player.volume = std.num.min(n, 100)
-        .Size(n) => s.p.player.sub_size = std.num.clamp(n, 12, 96)
+        .Caption(change) => { change_caption(mut s, move change); return }
         .Buffer(n) => s.p.player.buffer = std.num.min(n, 120)
         .Bitrate(n) => s.p.player.bitrate = std.num.min(n, 1000)
         .Filter(text) => { s.settings.language = move text; s.menu_page = 0; return }
@@ -182,7 +215,7 @@ priv fn change_setting(mut s: App, move value: Setting) {
         }
         .Profile(index) => {
             if index >= s.p.profiles.len() { return }
-            if index != i { cancel_trakt(mut s) }
+            if index != i { cancel_trakt(mut s); reset_search(mut s) }
             s.p.selected = index
             s.library_query = ""
             reset_editor(mut s)
@@ -202,7 +235,7 @@ priv fn change_setting(mut s: App, move value: Setting) {
                 s.notice = tr(s.p.es, "Use a unique name between 1 and 30 characters.", "Elige un nombre único de entre 1 y 30 caracteres.")
                 return
             }
-            if s.settings.create { cancel_trakt(mut s); s.library_query = "" }
+            if s.settings.create { cancel_trakt(mut s); reset_search(mut s); s.library_query = "" }
             reset_editor(mut s)
             s.notice = tr(s.p.es, "Profile saved.", "Perfil guardado.")
         }
@@ -237,8 +270,35 @@ priv fn toggle_row(mut v: ui.View<Msg>, key: str, label: str, on: bool, t: hero.
     }
 }
 
+priv fn settings_inner_width(width: f32) -> f32 {
+    // Match the rail, page margins, categories and insets in settings_view and settings_group.
+    let page = std.f32.min(860.0, width - RAIL_WIDTH - (if width < 940.0 { 90.0 } else { 308.0 }))
+    page - 14.0 - 44.0
+}
+
 priv fn settings_group(mut v: ui.View<Msg>, key: str, t: hero.theme.Theme, body: (mut ui.View<Msg>) -> ()) {
-    v.col(key, ui.Box { gap: 14.0, pad: ui.Insets.all(22.0), style: panel(mut v, t.surface, 16.0) }, body)
+    let style = v.style(ui.Style {
+        radius: 20.0, border: .Some(fade_rgb(t.border, 0.65)), border_w: 1.0,
+        gradient: .Some(ui.Gradient {
+            from: fade_rgb(t.surface, 0.98), to: fade_rgb(t.surface_secondary, 0.55), vertical: true, rim_alpha: 0.12,
+        }),
+    })
+    v.col(key, ui.Box { gap: 14.0, pad: ui.Insets.all(22.0), style }, body)
+}
+
+priv const SETTINGS_ORDER: [u64; 10] = [0, 1, 2, 3, 5, 6, 4, 7, 8, 9]
+priv const SETTINGS_GROUPS: [str; 4] = ["Experience", "Playback", "Connections", "System"]
+priv const SETTINGS_GROUP_ES: [str; 4] = ["Experiencia", "Reproducción", "Conexiones", "Sistema"]
+
+priv fn settings_group_label(es: bool, group: u64) -> str {
+    if group < SETTINGS_GROUP_ES.len() { if es { SETTINGS_GROUP_ES[group].clone() } else { SETTINGS_GROUPS[group].clone() } } else { "" }
+}
+
+priv fn settings_title(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, page: u64) {
+    v.row("page-title", ui.Box { align: .Center, gap: 12.0, h: .Fixed(44.0) }) { mut v =>
+        icon(s, mut v, 5 + page, 23.0)
+        heading(mut v, "title", settings_label(s.p.es, page), t, t.font_xl)
+    }
 }
 
 priv fn language_picker(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, slot: u64, label: str, selected: str) {
@@ -290,8 +350,8 @@ priv fn player_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let es = s.p.es
     let p = s.p.player
     v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
-        let names = [tr(es, "Subtitles", "Subtítulos"), "Audio", "Control"]
-        for i in 0..3 { action(mut v, "tab$i", names[i], t, i == s.settings.player, .Set(.Player(i))) }
+        let names = [tr(es, "Subtitles", "Subtítulos"), "Audio", "Control", tr(es, "Subtitle style", "Estilo de subtítulos")]
+        for i in [0u64, 3, 1, 2] { action(mut v, "tab$i", names[i], t, i == s.settings.player, .Set(.Player(i))) }
     }
     settings_group(mut v, "options", t) { mut v =>
         match s.settings.player {
@@ -300,10 +360,14 @@ priv fn player_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 language_picker(s, mut v, t, 1, tr(es, "Secondary Language", "Idioma secundario"), p.subtitle_alt)
                 toggle_row(mut v, "forced", tr(es, "Use Forced Subtitles", "Usar subtítulos forzados"), p.forced, t, .Forced)
                 toggle_row(mut v, "filter", tr(es, "Show Only Preferred Languages", "Mostrar solo idiomas preferidos"), p.preferred_only, t, .Preferred)
+                toggle_row(mut v, "whisper", tr(es, "Generate missing subtitles locally", "Generar subtítulos locales"), p.whisper, t, .Whisper)
+                if p.whisper {
+                    paragraph(mut v, "whisper-info", tr(es, "Local videos only. Requires FFmpeg, whisper-cli and ggml-base.bin in Bloodio’s Application Support folder.", "Solo vídeos locales. Requiere FFmpeg, whisper-cli y ggml-base.bin en la carpeta de soporte de Bloodio."), t.muted, t.font_sm)
+                }
                 toggle_row(mut v, "discover", tr(es, "Find Subtitles", "Buscar subtítulos"), p.discover, t, .Discover)
                 paragraph(mut v, "privacy", tr(es, "Installed subtitle addons may receive the video ID, filename, size and movie hash.", "Los complementos de subtítulos pueden recibir el identificador, nombre, tamaño y hash del vídeo."), t.muted, t.font_sm)
-                hero.slider(mut v, "size", tr(es, "Subtitle size", "Tamaño del subtítulo"), p.sub_size.to_f32(), t, hero.Slider { min: 12.0, max: 96.0, width: 320.0 }) { n => .Set(.Size(n.to_u64())) }
             }
+            3 => caption_editor(s, mut v, t)
             1 => {
                 language_picker(s, mut v, t, 2, tr(es, "Preferred Audio Language", "Idioma de audio preferido"), p.audio)
                 language_picker(s, mut v, t, 3, tr(es, "Secondary Audio Language", "Idioma de audio secundario"), p.audio_alt)
@@ -311,8 +375,10 @@ priv fn player_settings(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             }
             _ => {
                 toggle_row(mut v, "fullscreen", tr(es, "Start in Fullscreen", "Iniciar a pantalla completa"), p.fullscreen, t, .Fullscreen)
+                toggle_row(mut v, "introdb", tr(es, "IntroDB skip buttons", "Botones de salto de IntroDB"), p.introdb, t, .IntroDB)
+                paragraph(mut v, "intro-info", tr(es, "Downloads the public timing list weekly without sending title IDs. IntroDB (introdb.app) · ODbL 1.0", "Descarga semanal sin enviar identificadores. IntroDB (introdb.app) · ODbL 1.0"), t.muted, t.font_sm)
                 toggle_row(mut v, "autoplay", tr(es, "Preload and play next episode", "Precargar y reproducir el siguiente episodio"), p.autoplay, t, .Autoplay)
-                heading(mut v, "seek", tr(es, "Seek interval", "Intervalo de salto"), t, t.font_md)
+                heading(mut v, "seek", tr(es, "Arrow key seek interval", "Intervalo de salto con flechas"), t, t.font_md)
                 v.row("steps", ui.Box { gap: 6.0 }) { mut v =>
                     for n in [5u64, 10, 15, 30] { action(mut v, "seek$n", "$n s", t, n == p.seek_seconds, .Set(.Seek(n))) }
                 }
@@ -356,7 +422,7 @@ priv fn confirm_action(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, key: st
             hero.button(mut v, "confirm", label, t, hero.Button { variant: .Danger, radius: .Md }, move msg)
         }
     } else {
-        hero.button(mut v, key, label, t, hero.Button { variant: .DangerSoft, radius: .Md }, .Menu(key.clone()))
+        hero.button(mut v, key, label, t, hero.Button { variant: .Secondary, color: .Danger, radius: .Md }, .Menu(key.clone()))
     }
 }
 
@@ -372,7 +438,7 @@ priv fn profiles(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 v.decorative()
                 line(mut v, "name", p.name, t.foreground, t.font_md, ui.FACE_MEDIUM)
                 let current = !e.create && i == s.p.selected
-                if current { hero.chip(mut v, "active", tr(es, "Active", "Activo"), t, hero.Chip {}) }
+                if current { hero.chip(mut v, "active", tr(es, "Active", "Activo"), t, hero.Chip { variant: .Secondary }) }
                 else { action(mut v, "select", tr(es, "Switch", "Cambiar"), t, false, .Set(.Profile(i))) }
             }
         }
@@ -382,7 +448,7 @@ priv fn profiles(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         heading(mut v, "title", if e.create { tr(es, "New profile", "Nuevo perfil") } else { tr(es, "Edit profile", "Editar perfil") }, t, t.font_lg)
         v.field("name", tr(es, "Profile name", "Nombre del perfil"), e.name, field_style(mut v, t)) { move text => .Set(.Name(move text)) }
         v.on_key(.Enter, ui.Mods {}, .Set(.Save))
-        let size = std.f32.min(76.0, (v.width() - 456.0) / 6.0)
+        let size = std.f32.min(76.0, (settings_inner_width(v.width()) - 5.0 * 8.0) / 6.0)
         for row in 0..2 {
             v.row_ix(row, ui.Box { gap: 8.0 }) { mut v =>
                 for i in (row * 6)..(row * 6 + 6) {
@@ -443,6 +509,27 @@ priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
         2 => {
             settings_group(mut v, "content", t) { mut v =>
                 toggle_row(mut v, "board", tr(es, "Board", "Tablero"), s.p.board, t, .Board)
+                toggle_row(mut v, "spotlight", tr(es, "Home Spotlight", "Destacados en Inicio"), s.p.spotlight, t, .Spotlight)
+                if s.p.spotlight {
+                    let sources = spotlight_sources(s)
+                    v.row("spotlight_source", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                        line(mut v, "label", tr(es, "Spotlight source", "Fuente de destacados"), t.foreground, t.font_md, ui.FACE_MEDIUM)
+                        action(mut v, "open", "${shortened(spotlight_source_name(s), 42)}  ▾", t, false, .Menu("spotlight_source"))
+                    }
+                    if s.menu == "spotlight_source" {
+                        v.col("sources", ui.Box { gap: 6.0 }) { mut v =>
+                            menu_option(mut v, "auto", tr(es, "Automatic", "Automática"), s.p.spotlight_source.is_empty(), t, .Set(.SpotlightSource { value: "" }))
+                            for i in 0..sources.len() {
+                                let feed = sources[i]
+                                menu_option(mut v, "source$i", shortened(feed_label(es, feed), 52),
+                                    s.p.spotlight_source == spotlight_key(feed), t, .Set(.SpotlightSource { value: spotlight_key(feed) }))
+                            }
+                            if sources.is_empty() {
+                                line(mut v, "none", tr(es, "Install a catalog addon first.", "Instala primero un complemento de catálogo."), t.muted, t.font_sm)
+                            }
+                        }
+                    }
+                }
                 toggle_row(mut v, "search", tr(es, "Search Streams", "Buscar fuentes"), s.p.search_streams, t, .Streams)
                 paragraph(mut v, "streams", tr(es, "Automatically ask installed providers for streams when you open a title or episode.", "Solicita fuentes a los proveedores instalados al abrir un título o episodio."), t.muted, t.font_sm)
             }
@@ -450,14 +537,20 @@ priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
                 let profile = s.p.profiles[s.p.selected]
                 heading(mut v, "profile", profile.name, t, t.font_lg)
                 toggle_row(mut v, "recommend", tr(es, "Recommendations", "Recomendaciones"), profile.recommendations, t, .Recommend)
-                toggle_row(mut v, "remember", tr(es, "Remember watch history", "Guardar historial"), profile.remember, t, .Remember)
+                toggle_row(mut v, "remember", tr(es, "Remember watch and search history", "Guardar historial de reproducción y búsqueda"), profile.remember, t, .Remember)
                 toggle_row(mut v, "resume", tr(es, "Resume playback", "Continuar reproducción"), profile.resume, t, .Resume)
                 confirm_action(s, mut v, t, "clear", tr(es, "Clear history", "Borrar historial"),
-                    tr(es, "Remove progress, play counts and track choices from this profile? Saved titles will remain.", "¿Borrar el progreso, las reproducciones y las pistas de este perfil? Se conservarán los favoritos."), .Set(.Clear))
+                    tr(es, "Remove searches, progress, play counts and track choices from this profile? Saved titles will remain.", "¿Borrar las búsquedas, el progreso, las reproducciones y las pistas de este perfil? Se conservarán los favoritos."), .Set(.Clear))
             }
         }
         3 => player_settings(s, mut v, t)
-        4 => trakt_view(s, mut v, t)
+        4 => {
+            v.row("tabs", ui.Box { gap: 8.0 }) { mut v =>
+                action(mut v, "providers", tr(es, "Providers", "Proveedores"), t, !s.settings.trakt, .Set(.Integrations(false)))
+                action(mut v, "trakt", "Trakt", t, s.settings.trakt, .Set(.Integrations(true)))
+            }
+            if s.settings.trakt { trakt_view(s, mut v, t) } else { providers_view(s, mut v, t) }
+        }
         5 => device_settings(s, mut v, t)
         6 => server_view(s, mut v, t)
         7 => profiles(s, mut v, t)
@@ -467,13 +560,14 @@ priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
             let labels = [section_name(es, 0), section_name(es, 1), section_name(es, 2), section_name(es, 3), section_name(es, 4), section_name(es, 5),
                 tr(es, "Back", "Volver"), tr(es, "Open file", "Abrir archivo"), tr(es, "Open URL", "Abrir URL"),
                 tr(es, "Play or pause", "Reproducir o pausar"), tr(es, "Seek", "Saltar"), tr(es, "Fullscreen", "Pantalla completa"),
-                tr(es, "Volume", "Volumen"), tr(es, "Mute", "Silenciar"), tr(es, "Audio & subtitles", "Audio y subtítulos"),
-                tr(es, "Next episode", "Siguiente episodio"), tr(es, "Skip intro or credits", "Saltar intro o créditos")]
-            let extra = ["Esc", "${mod_key}O", "${mod_key}L", tr(es, "Space", "Espacio"), "← / →", "F", "↑ / ↓", "M", "C", "N", "S"]
+                tr(es, "Volume", "Volumen"), tr(es, "Mute", "Silenciar"), tr(es, "Subtitles", "Subtítulos"),
+                tr(es, "Audio track", "Pista de audio"), tr(es, "Seek 10 seconds", "Saltar 10 segundos"),
+                tr(es, "Previous / next episode", "Episodio anterior / siguiente"), tr(es, "Skip intro or credits", "Saltar intro o créditos")]
+            let extra = ["Esc", "${mod_key}O", "${mod_key}L", tr(es, "Space", "Espacio"), "← / →", "F", "↑ / ↓", "M", "C", "A", "J / L", "P / N", "S"]
             for i in 0..labels.len() {
                 v.row_ix(i, ui.Box { align: .Center }) { mut v =>
                     line(mut v, "name", labels[i], t.foreground, t.font_md)
-                    hero.chip(mut v, "key", if i < 6 { "${mod_key}${i + 1}" } else { extra[i - 6].clone() }, t, hero.Chip {})
+                    hero.chip(mut v, "key", if i < 6 { "${mod_key}${i + 1}" } else { extra[i - 6].clone() }, t, hero.Chip { variant: .Secondary })
                 }
             }
         }
@@ -483,36 +577,51 @@ priv fn settings_body(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
 
 priv fn settings_view(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
     let es = s.p.es
-    v.row("settings", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets.xy(26.0, 24.0) }) { mut v =>
-        v.scroll("categories", ui.Box { w: .Fixed(210.0), h: .Fill }) { mut v =>
-            v.col("list", ui.Box { gap: 4.0, pad: ui.Insets { right: 12.0 } }) { mut v =>
-                heading(mut v, "settings", section_name(es, 4), t, t.font_xl)
-                for i in 0..10 {
-                    let group = match i {
-                        0 => tr(es, "Preferences", "Preferencias")
-                        5 => tr(es, "Device", "Dispositivo")
-                        7 => tr(es, "Account", "Cuenta")
-                        8 => tr(es, "Help", "Ayuda")
-                        _ => ""
+    let compact = v.width() < 940.0
+    v.row("settings", ui.Box { h: .Fill, gap: if compact { 10.0 } else { 26.0 }, pad: ui.Insets.xy(if compact { 12.0 } else { 28.0 }, 24.0) }) { mut v =>
+        v.scroll("categories", ui.Box { w: .Fixed(if compact { 56.0 } else { 226.0 }), h: .Fill }) { mut v =>
+            v.col("list", ui.Box { gap: 3.0, pad: ui.Insets { right: if compact { 6.0 } else { 14.0 }, bottom: 18.0 } }) { mut v =>
+                if !compact {
+                    v.row("head", ui.Box { align: .Center, gap: 10.0, h: .Fixed(46.0), pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        icon(s, mut v, 4, 23.0)
+                        heading(mut v, "settings", section_name(es, 4), t, t.font_xl)
                     }
-                    if !group.is_empty() {
-                        v.spacer("gap$i", .Fill, .Fixed(12.0))
-                        line(mut v, "group$i", group, t.muted, t.font_sm, ui.FACE_BOLD)
+                }
+                for slot in 0..SETTINGS_ORDER.len() {
+                    let i = SETTINGS_ORDER[slot]
+                    let group = match slot {
+                        0 => 0u64
+                        3 => 1u64
+                        6 => 2u64
+                        8 => 3u64
+                        _ => 99u64
+                    }
+                    if !compact && group < 4 {
+                        v.spacer("gap$slot", .Fill, .Fixed(if slot == 0 { 4.0 } else { 14.0 }))
+                        line(mut v, "group$slot", std.text.upper(settings_group_label(es, group)), t.muted, 11.0, ui.FACE_BOLD)
                     }
                     let on = i == s.settings.page
                     let style = v.style(ui.Style {
-                        bg: .Some(if on { ink(t.accent) } else { ui.Color.clear() }), radius: 9.0,
-                        color: .Some(if on { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
-                        hover_bg: .Some(ink(if on { t.accent } else { t.surface_secondary })),
-                        text_trim: .Cap, text_align: .Some(.Left), font: font(t.font_sm, ui.FACE_MEDIUM), pad: ui.Insets.xy(12.0, 8.0),
+                        radius: 11.0, animate: true,
+                        bg: .Some(if on { fade_rgb(t.accent, 0.96) } else { ui.Color.clear() }),
+                        gradient: if on { .Some(ui.Gradient { from: ui.Color.from_rgb(0xe72b48, 1.0), to: ui.Color.from_rgb(0xbd132e, 1.0), vertical: false, rim_alpha: 0.14 }) } else { .None },
+                        hover_bg: .Some(if on { fade_rgb(t.accent, 0.98) } else { fade_rgb(t.surface_secondary, 0.72) }),
+                        text_trim: .Cap, font: font(t.font_sm, ui.FACE_MEDIUM),
+                        pad: ui.Insets.xy(12.0, 0.0),
                     })
-                    v.button_box("page$i", settings_label(es, i), .Fill, .Fixed(36.0), style, .Set(.Page(i)))
+                    v.row_ix(slot, ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, gap: 10.0, style }) { mut v =>
+                        icon(s, mut v, 5 + i, 18.0, on)
+                        let color = if on { hero.core.rgba32(0xffffffff) } else { t.foreground }
+                        if !compact { line(mut v, "label", settings_label(es, i), color, t.font_sm, ui.FACE_MEDIUM) }
+                    }
+                    v.on_click(.Set(.Page(i)))
+                    v.describe_click_label(settings_label(es, i))
                 }
             }
         }
         v.scroll("page${s.settings.page}", ui.Box.fill()) { mut v =>
-            v.col("content", ui.Box { gap: 16.0, max_w: 840.0, pad: ui.Insets { right: 12.0, bottom: 20.0 } }) { mut v =>
-                heading(mut v, "title", settings_label(es, s.settings.page), t, t.font_xl)
+            v.col("content", ui.Box { gap: 16.0, max_w: 860.0, pad: ui.Insets { right: 14.0, bottom: 24.0 } }) { mut v =>
+                settings_title(s, mut v, t, s.settings.page)
                 if s.readonly { paragraph(mut v, "warning", tr(es, "Preferences could not be read. Changes will be temporary.", "No se pudieron leer los ajustes. Los cambios serán temporales."), t.muted, t.font_sm) }
                 if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.foreground, t.font_sm) }
                 settings_body(s, mut v, t)

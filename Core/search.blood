@@ -1,0 +1,162 @@
+namespace bloodio
+
+priv struct SearchHints {
+    names: Vec<str> = [],
+    keys: Vec<str> = [],
+    waiting: Vec<u64> = [],
+    due: u64 = 0,
+    term: str = "",
+}
+
+priv fn search_urls(s: App, query: str, preview: bool) -> Vec<str> {
+    let urls: Vec<str> = []
+    for addon in s.addons {
+        if preview && addon.key != CINEMETA && addon.key != KITSU { continue }
+        for cat in addon.info.catalogs {
+            if !cat.searchable { continue }
+            if catalog_endpoint(addon, cat.kind, cat.id, query) is .Some(url) && !urls.contains(url) {
+                urls.push(move url)
+                if urls.len() >= (if preview { 3u64 } else { 24u64 }) { return move urls }
+            }
+        }
+    }
+    move urls
+}
+
+priv fn title_query(q: str) -> bool {
+    !q.is_empty() && q.len() <= 160 && !q.contains("://") && !q.contains("\n") &&
+        !q.contains("\r") && !q.contains("\0") && !q.starts_with("magnet:")
+}
+
+priv fn add_hint(mut hints: SearchHints, name: str, local: bool) {
+    if hints.names.len() >= 6 || !title_query(name) { return }
+    let key = std.text.lower(name)
+    if (local && !key.contains(hints.term)) || hints.keys.contains(key) { return }
+    hints.names.push(name.clone())
+    hints.keys.push(move key)
+}
+
+priv fn close_search(mut s: App) {
+    s.search_open = false
+    s.search_text = ""
+    if !s.hints.waiting.is_empty() {
+        s.hints.waiting.clear()
+        prune_catalogs(mut s)
+    }
+    s.hints = SearchHints {}
+}
+
+priv fn reset_search(mut s: App) {
+    close_search(mut s)
+    s.browse.query = ""
+}
+
+priv fn search_input(mut s: App, move value: str, now: u64) {
+    let q = value.trim()
+    s.search_text = move value
+    let cancel = !s.hints.waiting.is_empty()
+    s.hints = SearchHints {}
+    if cancel { prune_catalogs(mut s) }
+    if !q.is_empty() && !title_query(q) { return }
+    s.hints.term = std.text.lower(q)
+    let profile = s.p.profiles[s.p.selected]
+    if profile.remember {
+        for name in profile.searches { add_hint(mut s.hints, name, true) }
+    }
+    if q.is_empty() { return }
+    for card in s.spotlight.cards { add_hint(mut s.hints, card.name, true) }
+    for row in s.rows {
+        for card in row.cards {
+            if s.hints.names.len() >= 6 { return }
+            add_hint(mut s.hints, card.name, true)
+        }
+    }
+    if q.len() >= 3 && s.hints.names.len() < 6 { s.hints.due = now + 240000000 }
+}
+
+priv fn suggest_tick(mut s: App, now: u64) {
+    if !s.search_open || !top_search_visible(s) { close_search(mut s); return }
+    if s.hints.due == 0 || now < s.hints.due { return }
+    s.hints.due = 0
+    let urls = search_urls(s, s.search_text.trim(), true)
+    for url in move urls {
+        let ticket = read_once(mut s, .Catalog, move url)
+        s.hints.waiting.push(ticket)
+    }
+}
+
+priv fn submit_search(mut s: App, move q: str) {
+    if q.is_empty() { return }
+    let i = s.p.selected
+    if !s.readonly && s.p.profiles[i].remember && title_query(q) {
+        let key = std.text.lower(q)
+        s.p.profiles[i].searches.retain { name => std.text.lower(name) != key }
+        if (try s.p.profiles[i].searches.insert(0, q.clone())).is_ok() {
+            while s.p.profiles[i].searches.len() > 12 { let _ = try s.p.profiles[i].searches.pop() }
+            s.dirty = true
+        }
+    }
+    s.browse.query = move q
+    close_search(mut s)
+    if s.section != 1 { navigate(mut s, 1) } else { reload_rows(mut s) }
+}
+
+priv fn suggestion_menu(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    if s.hints.names.is_empty() { return }
+    let recent = s.hints.term.is_empty()
+    let es = s.p.es
+    v.col("suggestions", ui.Box { align: .Center, pad: ui.Insets { left: RAIL_WIDTH, top: title_inset() + SEARCH_HEIGHT } }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed(440.0), gap: 2.0, pad: ui.Insets.all(8.0), style: panel(mut v, t.surface, 15.0) }) { mut v =>
+            if recent {
+                v.row("history", ui.Box { align: .Center, pad: ui.Insets.xy(8.0, 2.0) }) { mut v =>
+                    line(mut v, "title", tr(es, "Recent searches", "Búsquedas recientes"), t.muted, 13.0, ui.FACE_SEMIBOLD)
+                    action(mut v, "clear", tr(es, "Clear", "Borrar"), t, false, .ForgetSearch(""))
+                }
+            }
+            for i in 0..s.hints.names.len() {
+                let name = s.hints.names[i]
+                let style = v.style(ui.Style { hover_bg: .Some(ink(t.surface_tertiary)), radius: 9.0 })
+                v.row_ix(i, ui.Box { align: .Center, h: .Fixed(38.0), gap: 8.0, style }) { mut v =>
+                    v.row("pick", ui.Box { h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        icon(s, mut v, 15, 15.0)
+                        line(mut v, "name", name, t.foreground, 14.0, ui.FACE_MEDIUM)
+                    }
+                    v.on_click(.Suggest(name.clone()))
+                    v.describe_click_label(name)
+                    if recent {
+                        sub_button(mut v, "remove", "×", t, .ForgetSearch(name.clone()))
+                        v.describe_click_label(tr(es, "Remove search", "Quitar búsqueda"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "search suggestions ignore stale results and history is bounded per profile" {
+    let s = App { search_open: true }
+    s.rows.push(Row { key: "titles", title: "Movies", cards: [Card { kind: "movie", id: "tt1", name: "Dune" }] })
+    search_input(mut s, "dun", 100)
+    assert s.hints.names == ["Dune"] && s.hints.due == 240000100
+    s.hints.waiting.push(12)
+    search_input(mut s, "alien", 200)
+    catalog_result(mut s, Work { job: .Catalog, generation: 12, request: Request { url: "" } },
+        .Titles(Page { items: [Card { kind: "movie", id: "tt1", name: "Dune" }], received: 1, next_skip: .None }))
+    assert s.hints.names.is_empty()
+    s.hints.waiting.push(13)
+    catalog_result(mut s, Work { job: .Catalog, generation: 13, request: Request { url: "" } },
+        .Titles(Page { items: [Card { kind: "movie", id: "tt2", name: "Alien" }], received: 1, next_skip: .None }))
+    assert s.hints.names == ["Alien"] && s.hints.waiting.is_empty()
+    for i in 0..14 { submit_search(mut s, "Movie $i") }
+    submit_search(mut s, "MOVIE 12")
+    let saved = std.json.decode<Preferences>(std.json.encode(s.p))?
+    assert saved.profiles[0].searches.len() == 12 && saved.profiles[0].searches[0] == "MOVIE 12"
+    s.p.profiles.push(Profile { name: "Guest" })
+    change_setting(mut s, .Profile(1))
+    assert s.browse.query.is_empty() && s.p.profiles[1].searches.is_empty()
+    s.p.profiles[1].remember = false
+    submit_search(mut s, "Private")
+    assert s.p.profiles[1].searches.is_empty()
+    clear_history(mut s.p.profiles[0])
+    assert s.p.profiles[0].searches.is_empty()
+}

@@ -4,6 +4,107 @@ The 0.4.0 embedded player is measured by `scripts/benchmark.py`; the
 sections below preserve earlier 0.1.0–0.3.0 measurements under their own
 versions and workloads.
 
+## Sidebar and search edges · 2027-01-01
+
+[Raw runs](edges-intel-2027-01-01.jsonl) from a MacBookPro15,2 with
+i7-8559U, 8 logical CPUs, 16 GiB and macOS 15.8.5 x86_64. Alternated
+pre-change and rebuilt bundles. Six runs per synthetic snapshot include
+startup and PNG capture with /usr/bin/time -l. Three playback runs per
+mode used scripts/benchmark.py on one silent 1080p24 testsrc2 H.264
+clip for 120 uploads. Medians follow.
+
+| Scene | CPU seconds before → after | Peak MiB before → after | System GPU busy |
+|---|---|---|---|
+| Carousel | 0.285 → 0.280 | 83.4 → 82.8 | Unmeasured |
+| Scrolled shelves | 0.365 → 0.360 | 83.9 → 83.8 | Unmeasured |
+| VideoToolbox copy | 2.304 → 2.316 | 149.4 → 144.1 | 40 → 41% |
+| Software | 2.855 → 2.783 | 135.0 → 142.6 | 28 → 32% |
+
+Short runs, coarse UI timing, background apps including an idle emulator,
+uncontrolled thermals and system-wide GPU counters limit attribution.
+These runs show mixed results and do not establish a general speedup.
+Other architectures and sustained playback remain unmeasured.
+
+## Compact player and bounded torrent reads · 2027-01-01
+
+MacBookPro15,2, Intel Core i7-8559U, 8 logical CPUs, 16 GiB,
+macOS 15.8.5, optimized x86_64. The previous round’s final measurements
+are the baseline for this pass. [Raw runs](compact-intel-2027-01-01.jsonl)
+are grouped by phase. Values below are medians.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Seven seeks (ms) | 46.096 | 26.307 |
+| Torrent payload received (MiB) | 1.875 | 0.828 |
+| VideoToolbox CPU time (s) | 2.540 | 2.240 |
+| VideoToolbox peak RSS (MiB) | 144.809 | 141.301 |
+| VideoToolbox first upload (ms) | 171.523 | 176.021 |
+| VideoToolbox median render and upload (ms) | 5.436 | 6.541 |
+| VideoToolbox p95 render and upload (ms) | 6.880 | 7.994 |
+| VideoToolbox 119 intervals (s) | 4.958 | 4.957 |
+| VideoToolbox device GPU busy (%) | 39.200 | 42.100 |
+| Software CPU time (s) | 3.170 | 2.744 |
+| Software peak RSS (MiB) | 143.020 | 134.809 |
+| Software first upload (ms) | 80.746 | 80.939 |
+| Software median render and upload (ms) | 5.264 | 6.095 |
+| Software p95 render and upload (ms) | 6.666 | 7.205 |
+| Software 119 intervals (s) | 4.957 | 4.956 |
+| Software device GPU busy (%) | 37.222 | 39.667 |
+
+Each of five runs of `Peer/TestSeekRanges` uses a fresh loopback seeder
+and a 24 MiB random file with 64 KiB pieces. Seven HTTP range reads
+at 0, 20, 6, 16, 2, 23 and 0 MiB verify 64 KiB each. Times exclude
+metadata setup. Payload includes speculative reads. This isolates reader
+scheduling and does not measure internet swarm performance or demuxer latency.
+
+Three pairs per phase used `scripts/benchmark.py`, automatic then software.
+Each run uploads 120 frames from a synthetic silent 1080p24 H.264 clip.
+CPU time and peak resident memory cover the app process. GPU utilization
+is the median of per-run means of system-wide samples. Other applications,
+thermals and power state were uncontrolled. Timing covers uploads, not
+presentation or dropped frames. These runs exclude subtitle inference,
+live streams, Apple Silicon and extended leak testing.
+
+## Local playback and torrent seeks · 2027-01-01
+
+MacBookPro15,2, Intel Core i7-8559U, 8 logical CPUs, 16 GiB,
+macOS 15.8.5, optimized x86_64. The baseline includes the existing UI
+changes before this performance pass. [Raw runs](native-intel-2027-01-01.jsonl)
+are grouped by phase. Values below are medians.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Seven seeks (ms) | 435.370 | 46.096 |
+| Torrent payload received (MiB) | 17.094 | 1.875 |
+| VideoToolbox CPU time (s) | 2.716 | 2.540 |
+| VideoToolbox peak RSS (MiB) | 162.637 | 144.809 |
+| VideoToolbox first upload (ms) | 219.448 | 171.523 |
+| VideoToolbox median render and upload (ms) | 5.490 | 5.436 |
+| VideoToolbox p95 render and upload (ms) | 8.428 | 6.880 |
+| VideoToolbox 119 intervals (s) | 6.745 | 4.958 |
+| VideoToolbox device GPU busy (%) | 45.462 | 39.200 |
+| Software CPU time (s) | 3.281 | 3.170 |
+| Software peak RSS (MiB) | 188.855 | 143.020 |
+| Software first upload (ms) | 117.884 | 80.746 |
+| Software median render and upload (ms) | 4.951 | 5.264 |
+| Software p95 render and upload (ms) | 8.824 | 6.666 |
+| Software 119 intervals (s) | 4.954 | 4.957 |
+| Software device GPU busy (%) | 58.273 | 37.222 |
+
+Each of five runs of `Peer/TestSeekRanges` uses a fresh loopback seeder
+and a 24 MiB random file with 64 KiB pieces. Seven HTTP range reads
+at 0, 20, 6, 16, 2, 23 and 0 MiB verify 64 KiB each. Times exclude
+metadata setup. Payload includes speculative reads. This isolates reader
+scheduling and does not measure internet swarm performance or demuxer latency.
+
+Three pairs per phase used `scripts/benchmark.py`, automatic then software.
+Each run uploads 120 frames from a synthetic silent 1080p24 H.264 clip.
+CPU time and peak resident memory cover the app process. GPU utilization
+is the median of per-run means of system-wide samples. Other applications,
+thermals and power state were uncontrolled. Timing covers uploads, not
+presentation or dropped frames. These runs exclude subtitle inference,
+live streams, Apple Silicon and extended leak testing.
+
 ## 0.4.0 build 5 · Embedded libmpv playback (Intel)
 
 Three local runs on 2026-12-29 on a MacBook Pro 15,2, Intel Core i7-8559U at

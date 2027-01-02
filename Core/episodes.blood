@@ -6,15 +6,23 @@ priv struct Upcoming { season: u64, episode: u64 }
 @derive(Copy)
 priv struct SkipPoint { target: f64, credits: bool }
 
-priv fn next_episode(sel: Selection, now: i64) -> Option<Upcoming> {
+priv fn next_episode(sel: Selection, now: i64, previous: bool = false) -> Option<Upcoming> {
     if sel.season >= sel.seasons.len() { return .None }
     let season = sel.seasons[sel.season]
     if sel.episode >= season.episodes.len() || (season.number ?? 0) == 0 { return .None }
-    let next = Upcoming { season: sel.season, episode: sel.episode + 1 }
-    if next.episode == season.episodes.len() {
+    let next = Upcoming { season: sel.season, episode: sel.episode }
+    if previous {
+        if next.episode == 0 {
+            if next.season == 0 { return .None }
+            next.season -= 1
+            next.episode = sel.seasons[next.season].episodes.len()
+            if next.episode == 0 { return .None }
+        }
+        next.episode -= 1
+    } else if next.episode + 1 == season.episodes.len() {
         next.season += 1
         next.episode = 0
-    }
+    } else { next.episode += 1 }
     if next.season >= sel.seasons.len() { return .None }
     let following = sel.seasons[next.season]
     if (following.number ?? 0) == 0 || next.episode >= following.episodes.len() { return .None }
@@ -40,27 +48,27 @@ priv fn skip_point(p: PlayerUi) -> Option<SkipPoint> {
             return .Some(SkipPoint { target: end, credits })
         }
     }
-    .None
+    segment_skip(p)
 }
 
 priv fn preload(mut s: App) {
     s.player.preloaded = true
+    s.refresh_art = true
     let .Some(next) = s.player.upcoming else { return }
     let .Some(i) = s.player.source else { return }
-    if i >= s.detail.sources.len() || s.player.peer || !s.player.auto { return }
+    if i >= s.detail.sources.len() || !s.player.auto { return }
     let current = s.detail.sources[i]
     let video = s.detail.selection.seasons[next.season].episodes[next.episode]
     if current.origin.is_empty() {
         for item in video.streams {
-            if direct(item).is_some() { s.player.prepared.push(item.clone()) }
+            if playable(item) { s.player.prepared.push(item.clone()) }
         }
         return
     }
     let .Some(card) = s.player.card else { return }
-    let query = std.json.encode(Query { resource: "stream", kind: card.kind.clone(), id: video.id.clone() })
     for addon in s.addons {
         if addon.key != current.origin { continue }
-        if endpoint(addon.url, addon.data, query) is .Some(url) {
+        if resource_endpoint(addon, "stream", card.kind, video.id) is .Some(url) {
             s.queue.push(Work { job: .Upcoming, request: Request { url: move url }, key: addon.key.clone(), generation: s.player.sub_gen })
         }
         break
@@ -80,11 +88,13 @@ priv fn upcoming_result(mut s: App, work: Work, move payload: Payload) {
 
 priv fn continuation(src: Source, items: Vec<Source>, filters: StreamFilter) -> Option<u64> {
     let group = if src.hints is .Some(h) { h.group.clone() ?? "" } else { "" }
+    let peer = peer_source(src)
     let best: Option<u64> = .None
     let score = 0u64
     for i in 0..items.len() {
         let item = items[i]
-        if item.origin != src.origin || direct(item).is_none() || !matches(item, filters) { continue }
+        if item.origin != src.origin || item.service != src.service || !matches(item, filters) { continue }
+        if peer != peer_source(item) || (!peer && item.service.is_empty() && direct(item).is_none()) { continue }
         if !group.is_empty() && !(item.hints is .Some(h) && h.group is .Some(g) && g == group) { continue }
         let weight = 1u64
         if src.tags.resolution == item.tags.resolution { weight += 4 }
@@ -95,35 +105,60 @@ priv fn continuation(src: Source, items: Vec<Source>, filters: StreamFilter) -> 
     best
 }
 
-priv fn advance(mut s: App, manual: bool) needs { std.sys.Fs, Media } {
-    let .Some(next) = s.player.upcoming else { return }
+priv fn resume_episode(mut s: App) {
+    let .Some((source, full)) = s.detail.resume_source.take() else { return }
+    if !s.player.changing || s.pending.is_some() { return }
+    if continuation(source, s.detail.sources, s.detail.filters) is .Some(index) {
+        let delivery = s.player.delivery
+        choose_source(mut s, index, false, delivery)
+        if s.pending.take() is .Some(req) {
+            req.fullscreen = .Some(full)
+            s.pending = .Some(move req)
+            return
+        }
+    }
+    s.player.panel = 2
+    s.notice = tr(s.p.es, "Choose a source for this episode.", "Elige una fuente para este episodio.")
+}
+
+priv fn advance(mut s: App, manual: bool, previous: bool = false) needs { std.sys.Fs, Media } {
+    if !manual && !s.player.auto { return }
+    let target = if previous { s.player.previous } else { s.player.upcoming }
+    let .Some(next) = target else { return }
     let .Some(i) = s.player.source else { return }
     if i >= s.detail.sources.len() || next.season >= s.detail.selection.seasons.len() ||
         next.episode >= s.detail.selection.seasons[next.season].episodes.len() { return }
-    let prepared = std.mem.take(mut s.player.prepared)
-    let best = continuation(s.detail.sources[i], prepared, s.detail.filters)
+    let prepared: Vec<Source> = if previous { [] } else { std.mem.take(mut s.player.prepared) }
+    let source = s.detail.sources[i].clone()
     let filters = s.detail.filters.clone()
     let full = s.player.fullscreen
-    player_stop(mut s)
+    let delivery = s.player.delivery
+    let volume = s.player.volume
+    let muted = s.player.muted
+    let speed = s.player.speed
+    player_save(mut s)
+    player_close(mut s)
+    // Keep the player mounted while resolving the next stream, including fullscreen.
+    s.player.active = true
+    s.player.changing = true
+    s.player.fullscreen = full
+    s.player.delivery = delivery
+    s.player.volume = volume
+    s.player.muted = muted
+    s.player.speed = speed
     s.detail.selection.season = next.season
     s.detail.selection.episode = next.episode
     s.detail.season_page = next.season / SEASONS
     s.detail.episode_page = next.episode / EPISODES
-    select_video(mut s, prepared.is_empty() && manual && s.p.search_streams)
+    s.player.label = episode_name(s.detail.selection.seasons[next.season].episodes[next.episode], s.p.es)
+    select_video(mut s, prepared.is_empty() && !source.origin.is_empty(), source.origin)
     if !prepared.is_empty() {
         s.detail.sources = move prepared
         s.detail.searched = true
     }
-    if best is .Some(index) {
-        s.detail.filters = move filters
-        choose_source(mut s, index, false)
-        if s.pending.take() is .Some(req) {
-            req.fullscreen = .Some(full)
-            s.pending = .Some(move req)
-        }
-    } else {
-        s.notice = tr(s.p.es, "Choose a source for the next episode.", "Elige una fuente para el siguiente episodio.")
-    }
+    s.detail.filters = move filters
+    s.detail.resume_source = .Some((move source, full))
+    if s.detail.loading == 0 { resume_episode(mut s) }
 }
 
 // Retry a network stream once, then try one compatible alternative from the same provider.
@@ -159,8 +194,25 @@ priv fn recover(mut s: App) needs { std.sys.Fs, Media } {
             return
         }
     }
+    let error = if !p.error.is_empty() { p.error.clone() }
+        else if p.builtin { peer_error(s.p.es, if p.peer { "stalled" } else { "provider" }) }
+        else if p.peer { tr(s.p.es, "Your streaming server could not play this torrent. Check Settings or choose Play here.", "El servidor no pudo reproducir el torrent. Comprueba Ajustes o elige Ver aquí.") }
+        else { tr(s.p.es, "This video could not be played. Try another source.", "No se pudo reproducir este vídeo. Prueba otra fuente.") }
+    if p.peer && p.source.is_some() && !p.transfer.hash.is_empty() {
+        player_save(mut s)
+        close_mpv(std.mem.replace(mut s.player.mpv, Mpv {}))
+        s.player.image = ui.ImageId.none()
+        s.player.interrupted = true
+        s.player.ready = false
+        s.player.controls = true
+        s.player.panel = 0
+        s.player.cmds.clear()
+        s.player.error = move error
+        s.redraw = true
+        return
+    }
     player_stop(mut s)
-    s.notice = tr(s.p.es, "Playback failed. Check the source or streaming server.", "No se pudo reproducir. Comprueba la fuente o el servidor.")
+    s.notice = move error
 }
 
 test "chapter skips preserve bonus scenes and never guess unmarked intros" {
@@ -209,6 +261,42 @@ test "autoplay preloads only the current provider and rejects stale jobs, specia
     }
 }
 
+test "manual episode controls cross seasons, ignore a prepared next source and keep the provider" {
+    provide { std.sys.Host, Media, Vault } {
+        let rows = r#"[{"id":"a","season":1,"episode":1},{"id":"b","season":2,"episode":1},{"id":"c","season":2,"episode":2}]"#
+        let s = App { now: 1800000000 }
+        let data = r#"{"id":"demo","version":"1","name":"Demo","types":["series"],"resources":["stream"]}"#
+        for key in ["a", "b"] {
+            s.addons.push(Addon { key: key.clone(), url: "https://$key.test/manifest.json", data: data.clone(), info: manifest_info(data)? })
+        }
+        let current = Source { origin: "b", url: .Some("https://b.test/b") }
+        s.detail = Inspector { selection: selection(rows, "b", s.now)?, video: "b", sources: [current.clone()],
+            details: .Some(metadata(r#"{"meta":{"type":"series","name":"Show","id":"tt1"}}"#)?) }
+        s.player = PlayerUi { active: true, ready: true, video: "b", source: .Some(0), fullscreen: true,
+            previous: next_episode(s.detail.selection, s.now, true), upcoming: next_episode(s.detail.selection, s.now),
+            prepared: [Source { origin: "b", url: .Some("https://b.test/c") }] }
+        player_msg(mut s, .Previous)
+        assert s.player.active && s.player.changing && s.player.fullscreen
+        assert s.detail.video == "a" && s.pending.is_none() && s.queue.len() == 1
+        let work = s.queue.pop()?
+        assert work.key == "b" && work.request.url == "https://b.test/stream/series/a.json"
+        receive(mut s, Response { work: move work, payload: .Streams([Source { url: .Some("https://b.test/a") }]) })
+        let .Some(req) = s.pending.take() else { assert false; return }
+        assert req.video == "a" && req.fullscreen == .Some(true) && req.path == "https://b.test/a"
+        assert next_episode(s.detail.selection, s.now, true).is_none()
+        player_start(mut s, move req)
+        assert s.player.previous.is_none() && s.player.upcoming.is_some()
+        player_msg(mut s, .Next)
+        assert s.detail.video == "b" && s.queue.len() == 1
+        let late = s.queue.pop()?
+        select_video(mut s, false)
+        receive(mut s, Response { work: move late, payload: .Streams([current.clone()]) })
+        assert s.pending.is_none() && s.detail.resume_source.is_none()
+        let peer = Source { origin: "b", hash: .Some("0123456789abcdef0123456789abcdef01234567") }
+        assert continuation(current, [move peer], StreamFilter {}).is_none()
+    }
+}
+
 test "recovery is bounded, preserves time and cannot enter a peer or browser source" {
     provide { std.sys.Host, Media } {
         let s = App {}
@@ -226,4 +314,32 @@ test "recovery is bounded, preserves time and cannot enter a peer or browser sou
         recover(mut s)
         assert !s.player.active && s.pending.is_none()
     }
+}
+
+test "peer episode autoplay keeps the player and delivery without converting direct streams to peers" {
+    provide { std.sys.Host, Media } {
+        let s = App { now: 1800000000 }
+        let info = metadata(r#"{"meta":{"type":"series","name":"Fixture","id":"tt1"}}"#)?
+        let sel = selection(r#"[{"id":"a","season":1,"episode":1},{"id":"b","season":1,"episode":2}]"#, "a", s.now)?
+        let peer = Source { origin: "demo", hash: .Some("0123456789abcdef0123456789abcdef01234567") }
+        s.player = PlayerUi { active: true, ready: true, peer: true, builtin: true, delivery: .BuiltIn, source: .Some(0),
+            auto: true, video: "a", fullscreen: true, upcoming: next_episode(sel, s.now), prepared: [peer.clone()] }
+        s.detail = Inspector { selection: sel, details: .Some(move info), video: "a", sources: [move peer] }
+        advance(mut s, false)
+        assert s.player.active && s.player.fullscreen
+        assert s.pending is .Some(req) && req.delivery == .BuiltIn && req.video == "b" && req.peer
+    }
+}
+
+test "autoplay prefetches just the upcoming episode thumbnail and drops it on cancellation" {
+    let rows = r#"[{"id":"a","season":1,"episode":1},{"id":"b","season":2,"episode":1,"thumbnail":"https://art.example/b.jpg"}]"#
+    let s = App {}
+    s.detail.selection = selection(rows, "a", 0)?
+    s.player = PlayerUi { active: true, auto: true, upcoming: next_episode(s.detail.selection, 0) }
+    preload(mut s)
+    request_art(mut s)
+    assert s.queue.len() == 1 && s.queue[0].job == .Image && s.queue[0].offset == 384
+    s.player.auto = false
+    request_art(mut s)
+    assert s.queue.is_empty() && s.art.wanted.is_empty()
 }

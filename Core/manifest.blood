@@ -45,22 +45,22 @@ priv fn permits(f: Filters, search: bool, genre: bool, skip: bool) -> bool {
     true
 }
 
-@derive(std.Json)
 priv struct Catalog {
-    @std.Json(rename: "type") kind: str,
+    kind: str,
     id: str,
     name: Option<str>,
-    genres: Vec<str>,
-    @std.Json(rename: "genreRequired") genre_required: bool,
+    filters: Filters,
     browsable: bool,
     searchable: bool,
-    paged: bool,
 }
 
-@derive(std.Json)
 priv struct Manifest {
     id: str,
     name: str,
+    version: str = "",
+    description: str = "",
+    logo: Option<str> = .None,
+    background: Option<str> = .None,
     configure: bool,
     catalogs: Vec<Catalog>,
 }
@@ -75,7 +75,11 @@ priv fn manifest_info(data: [u8]) -> Manifest fails { std.json.Bad } {
     let .Some(root) = docs.next_doc()? else { fail invalid() }
     let id = root.field("id")?.as_str()?
     let name = root.field("name")?.as_str()?
-    if id.is_empty() || name.is_empty() || id.len() > 256 || name.len() > 256 || root.str_or("version", "")?.is_empty() { fail invalid() }
+    let version = root.str_or("version", "")?
+    if id.is_empty() || name.is_empty() || id.len() > 256 || name.len() > 256 || version.is_empty() || version.len() > 64 { fail invalid() }
+    let description = root.str_or("description", "")?
+    let logo = root.opt_str("logo")?
+    let background = root.opt_str("background")?
     let resources = root.field("resources")?
     let found = false
     loop {
@@ -100,24 +104,32 @@ priv fn manifest_info(data: [u8]) -> Manifest fails { std.json.Bad } {
                 kind: cat.field("type")?.as_str()?,
                 id: cat.field("id")?.as_str()?,
                 name: cat.opt_str("name")?,
-                genre_required: f.required.contains("genre"),
-                browsable, searchable, paged: f.skip, genres: move f.genres,
+                browsable, searchable, filters: move f,
             })
         }
     }
     if !docs.at_end() { fail invalid() }
-    Manifest { id: move id, name: move name, configure, catalogs: move catalogs }
+    Manifest { id: move id, name: move name, version: move version, description: move description, logo: move logo, background: move background, configure, catalogs: move catalogs }
 }
 
 test "browsing and search follow the same required extras as the wire requests" {
     let data = r#"{"id":"a","version":"1","name":"A","resources":["catalog",{"name":"meta"}],"catalogs":[{"type":"movie","id":"year","extra":[{"name":"genre","isRequired":true,"options":["2026"]},{"name":"skip"}]},{"type":"series","id":"top","extraSupported":["search","skip"],"extraRequired":["search"]},{"type":"series","id":"calendar","extra":[{"name":"calendarVideosIds","isRequired":true}]}]}"#
     let m = manifest_info(data)?
     assert m.catalogs.len() == 3
-    assert m.catalogs[0].browsable && m.catalogs[0].genre_required && m.catalogs[0].paged
+    assert m.catalogs[0].browsable && m.catalogs[0].filters.required.contains("genre") && m.catalogs[0].filters.skip
     assert !m.catalogs[0].searchable
     assert !m.catalogs[1].browsable && m.catalogs[1].searchable
     assert !m.catalogs[2].browsable && !m.catalogs[2].searchable
     assert plan(data, r#"{"resource":"catalog","type":"movie","id":"year"}"#)? == ""
     assert plan(data, r#"{"resource":"catalog","type":"movie","id":"year","genre":"2026","skip":"50"}"#)? == "catalog/movie/year/genre=2026&skip=50.json"
     assert plan(data, r#"{"resource":"catalog","type":"series","id":"top","search":"A B"}"#)? == "catalog/series/top/search=A%20B.json"
+}
+
+test "addon manifests retain artwork and description metadata" {
+    let data = r#"{"id":"a","version":"1.2","name":"A","description":"Catalog addon","logo":"https://example.test/logo.png","background":"https://example.test/bg.jpg","resources":["catalog"]}"#
+    let m = manifest_info(data)?
+    assert m.version == "1.2" && m.description == "Catalog addon"
+    assert m.logo == .Some("https://example.test/logo.png") && m.background == .Some("https://example.test/bg.jpg")
+    let plain = manifest_info(r#"{"id":"a","version":"1","name":"A","resources":["meta"]}"#)?
+    assert plain.logo.is_none() && plain.background.is_none() && plain.description.is_empty()
 }

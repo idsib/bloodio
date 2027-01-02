@@ -1,5 +1,8 @@
 namespace bloodio
 
+@derive(Copy, Eq)
+priv enum Delivery { Default, BuiltIn, Server, Debrid }
+
 priv struct PlayRequest {
     source: Source,
     card: Option<Card> = .None,
@@ -11,20 +14,34 @@ priv struct PlayRequest {
     start: u64 = 0,
     index: Option<u64> = .None,
     peer: bool = false,
+    delivery: Delivery = .Default,
     attempts: u64 = 0,
     counted: bool = false,
     fullscreen: Option<bool> = .None,
 }
 
-priv fn choose_source(mut s: App, index: u64, trailer: bool, consent: bool = false) {
+priv fn choose_source(mut s: App, index: u64, trailer: bool, delivery: Delivery = .Default) {
     let .Some(info) = s.detail.details else { return }
     let sources = if trailer { info.trailers } else { s.detail.sources }
     if index >= sources.len() { return }
+    s.detail.resume_source = .None
     let item = sources[index]
-    let peer = !trailer && item.url.is_none() && torrent_path(item, s.p.server).is_some()
-    if peer && !consent { s.detail.consent = .Some(index); return }
-    s.detail.consent = .None
-    let path = if peer { torrent_path(item, s.p.server) } else { direct(item) }
+    let torrent = !trailer && (peer_source(item) || !item.service.is_empty())
+    if delivery != .Default && !torrent { return }
+    let route = if torrent && delivery == .Default {
+        if item.service.is_empty() { Delivery.BuiltIn } else { Delivery.Debrid }
+    } else { delivery }
+    if !item.service.is_empty() && route != .Debrid { return }
+    if route == .Debrid {
+        let profile = s.p.profiles[s.p.selected]
+        if profile.debrid.is_empty() || (!item.service.is_empty() && item.service != profile.debrid) {
+            s.notice = tr(s.p.es, "Connect the required debrid service in Settings → Streaming.", "Conecta el servicio de debrid en Ajustes → Transmisión.")
+            return
+        }
+    }
+    let peer = route == .BuiltIn || route == .Server
+    let path: Option<str> = if route == .Server { torrent_path(item, s.p.server) }
+        else if torrent { .Some("") } else { direct(item) }
     if path is .Some(link) {
         let name = if trailer { tr(s.p.es, "Trailer", "Tráiler") } else { info.item.name.clone() }
         let label = name.clone()
@@ -41,7 +58,7 @@ priv fn choose_source(mut s: App, index: u64, trailer: bool, consent: bool = fal
         s.pending = .Some(PlayRequest {
             source: item.clone(), card: if trailer { .None } else { .Some(info.item.clone()) },
             video: if trailer { "" } else { s.detail.video.clone() }, original: original_language(info.language, info.country),
-            path: link, start, label, peer, index: if trailer { .None } else { .Some(index) },
+            path: link, start, label, peer, delivery: route, index: if trailer { .None } else { .Some(index) },
             counted: switching && s.player.counted,
         })
     } else if external(item) is .Some(url) {
@@ -68,6 +85,10 @@ priv struct Source {
     @std.Json(rename: "behaviorHints") hints: Option<Source.Hints> = .None,
     @std.Json(rename: "infoHash") hash: Option<str> = .None,
     @std.Json(rename: "fileIdx") file: Option<u64> = .None,
+    trackers: Vec<str> = [],
+    include: Vec<str> = [],
+    service: str = "",
+    headers: Option<MediaHeaders> = .None,
     provider: str = "",
     origin: str = "",
     tags: StreamTags = StreamTags {},
@@ -81,15 +102,6 @@ priv struct Source.Hints {
     @std.Json(rename: "bingeGroup") group: Option<str> = .None,
 }
 
-// Only an explicit user choice can send a hash to their configured Stremio server.
-priv fn torrent_path(item: Source, server: str) -> Option<str> {
-    let .Some(hash) = item.hash else { return .None }
-    if hash.len() != 40 || (try std.enc.hex_decode_vec(hash)).is_err() { return .None }
-    let .Some(base) = server_base(server) else { return .None }
-    let index = if item.file is .Some(n) { if n > 65535 { return .None }; "$n" } else { "-1" }
-    .Some("$base/${std.text.ascii_lower_str(hash)}/$index")
-}
-
 priv fn video_link(id: str) -> Option<str> {
     if id.len() != 11 { return .None }
     for i in 0..id.len() {
@@ -99,14 +111,60 @@ priv fn video_link(id: str) -> Option<str> {
     .Some("https://www.youtube.com/watch?v=$id")
 }
 
-/// Never forward addon headers. The host checks the full URL before opening any destination.
+@derive(std.Json)
+priv struct MediaHeaders {
+    @std.Json(rename: "User-Agent") agent: str = "",
+    @std.Json(rename: "Referer") referer: str = "",
+    @std.Json(rename: "Origin") origin: str = "",
+}
+
+// Only presentation headers are allowed on a selected HTTPS stream, never account credentials.
+priv fn media_headers(headers: std.json.Cursor) -> MediaHeaders fails { std.json.Bad } {
+    if headers.opt_field("response")? is .Some(response) && response.kind()? != .Null {
+        let fields = response
+        if fields.next_field()?.is_some() { fail invalid() }
+    }
+    let request = headers.field("request")?
+    let result = MediaHeaders {}
+    while request.next_field()? is .Some(field) {
+        let key = std.text.ascii_lower_str(std.bytes.to_str_ascii(field.key_raw) ?? "")
+        let value = field.value.as_str()?
+        if value.is_empty() || value.len() > 1024 { fail invalid() }
+        for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { fail invalid() } }
+        if key == "user-agent" && result.agent.is_empty() { result.agent = move value; continue }
+        let .Some(url) = address(value) else { fail invalid() }
+        if url.query.is_some() { fail invalid() }
+        if key == "referer" && result.referer.is_empty() { result.referer = move value }
+        else if key == "origin" && result.origin.is_empty() && (url.path.is_empty() || url.path == "/") { result.origin = move value }
+        else { fail invalid() }
+    }
+    if result.agent.is_empty() && result.referer.is_empty() && result.origin.is_empty() { fail invalid() }
+    move result
+}
+
 priv fn source(row: std.json.Cursor) -> Source fails { std.json.Bad } {
     if row.kind()? != .Object { fail invalid() }
     let s = Source {
         name: row.opt_str("name") ?? .None, description: row.opt_str("description") ?? .None,
         title: row.opt_str("title") ?? .None, url: row.opt_str("url") ?? .None,
         external: row.opt_str("externalUrl") ?? .None, youtube: row.opt_str("ytId") ?? .None,
-        hash: row.opt_str("infoHash") ?? .None, file: row.opt_u64("fileIdx")?,
+    }
+    if s.url is .Some(url) {
+        let link = url.trim()
+        s.url = if link.is_empty() { .None } else { .Some(move link) }
+    }
+    let filename: Option<str> = .None
+    if s.url.is_none() || (s.url is .Some(link) && std.text.ascii_lower_str(link).starts_with("magnet:?")) {
+        // A provider-only resolution instruction is never permission to join a swarm.
+        if row.opt_field("clientResolve")? is .Some(resolve) && resolve.kind()? != .Null {
+            if std.text.ascii_lower_str(resolve.str_or("type", "")?) != "debrid" || !resolve.bool_or("isCached", false)? { fail invalid() }
+            s.service = std.text.ascii_lower_str(resolve.str_or("service", "")?)
+            if debrid_name(s.service).is_empty() { fail invalid() }
+            if resolve.opt_str("magnetUri")? is .Some(uri) && !uri.is_empty() { s.url = .Some(move uri) }
+            torrent_fields(mut s, resolve)?
+            if s.hash.is_none() { fail invalid() }
+            filename = resolve.opt_str("filename") ?? .None
+        } else { torrent_fields(mut s, row)? }
     }
     if row.opt_field("behaviorHints")? is .Some(hints) && hints.kind()? == .Object {
         let size = hints.opt_u64("videoSize") ?? .None
@@ -118,9 +176,17 @@ priv fn source(row: std.json.Cursor) -> Source fails { std.json.Bad } {
             size, group: hints.opt_str("bingeGroup") ?? .None,
         })
         if hints.opt_field("proxyHeaders")? is .Some(headers) && headers.kind()? != .Null {
-            s.url = .None
-            s.hash = .None
+            let .Some(url) = s.url else { fail invalid() }
+            let .Some(target) = address(url) else { fail invalid() }
+            if std.text.ascii_lower_str(target.path).ends_with(".m3u8") { fail invalid() }
+            if (try media_headers(headers)) is .Ok(values) { s.headers = .Some(move values) }
+            else { s.url = .None }
         }
+    }
+    if filename.is_some() {
+        let h = s.hints.take() ?? Source.Hints {}
+        h.filename = move filename
+        s.hints = .Some(move h)
     }
     if s.youtube is .Some(id) {
         if s.external.is_none() { s.external = video_link(id) }
@@ -190,7 +256,7 @@ test "only verified HTTPS addresses or confirmed server paths reach the player" 
     s.detail.details = .Some(metadata(r#"{"meta":{"type":"movie","name":"Test","id":"tt1"}}"#)?)
     s.detail.sources = move rows
     choose_source(mut s, 0, false)
-    assert s.detail.consent == .Some(0) && s.pending.is_none()
-    choose_source(mut s, 0, false, true)
+    assert s.pending.take() is .Some(local) && local.peer && local.delivery == .BuiltIn
+    choose_source(mut s, 0, false, .Server)
     assert s.pending is .Some(req) && req.peer && req.path == "$DEFAULT_SERVER/$hash/0"
 }

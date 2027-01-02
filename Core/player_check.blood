@@ -59,23 +59,47 @@ priv fn test_clip(path: str, frames: u64) -> bool needs { std.sys.Fs } {
     (try private_write(path, bytes.view_of())).is_ok()
 }
 
-priv fn player_check() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Media, std.Unsafe } {
+// The generated gradient has neither white nor yellow pixels, nor any solid black regions.
+priv fn caption_visible(m: Mpv, styled: bool = false) -> bool {
+    let left = m.width
+    let right = 0u64
+    let dark = 0u64
+    let pixels = m.pixels.view_of()
+    let start = if styled { 0u64 } else { m.height / 2 }
+    for y in start..start + m.height / 2 {
+        for x in 0..m.width {
+            let i = m.offset + 4 * (y * m.width + x)
+            if pixels[i + 3] != 255 { return false }
+            if pixels[i] < 64 && pixels[i + 1] < 64 && pixels[i + 2] < 64 { dark += 1 }
+            if pixels[i] > 232 && pixels[i + 1] > 232 && (if styled { pixels[i + 2] < 40 } else { pixels[i + 2] > 232 }) {
+                left = std.num.min(left, x)
+                right = std.num.max(right, x)
+            }
+        }
+    }
+    left < right && left + right + 8 >= m.width && left + right <= m.width + 8 && (!styled || dark > 120)
+}
+
+priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Media, std.Unsafe } {
     let .Some(dir) = scratch() else { return 11 }
     defer { let _ = try std.sys.Fs.remove_tree(dir) }
     let path = std.path.join_in(std.path.host_flavor(), dir, "test clip.mkv")
     if !test_clip(path, 48) { return 12 }
-    let .Some(m) = open_mpv(PlayerPrefs { hardware: false, volume: 0 }, true) else { return 13 }
+    let .Some(m) = open_mpv(PlayerPrefs { hardware: false, volume: 0 }, true, "", font_dir) else { return 13 }
     let s = App { player: PlayerUi { active: true, local: true, mpv: move m, last_progress: std.sys.Clock.now() } }
     defer { if s.player.active { player_stop(mut s) } }
     let sub = std.path.join_in(std.path.host_flavor(), dir, "probe.srt")
-    if (try private_write(sub, "1\n00:00:00,000 --> 00:00:01,800\nTest\n")).is_err() { return 14 }
+    if (try private_write(sub, "1\n00:00:00,000 --> 00:00:01,800\nBloodio subtitles\n")).is_err() { return 14 }
     enqueue(mut s, Command { name: "loadfile", first: path, second: "replace", id: 1 })
     let step = 0u8
     let start = std.sys.Clock.now()
     while s.player.active && std.sys.Clock.now() - start < 10000000000 {
         player_step(mut s)
         if !s.player.active { break }
-        if s.player.ready && render_frame(mut s.player.mpv, 320, 180) && step == 0 && s.player.duration > 1.9 && s.player.mpv.frames > 1 {
+        let hidden = s.player.mpv.frames == 0 && !s.player.mpv.skipped
+        let rendered = s.player.ready && render_frame(mut s.player.mpv, 320, 180, hidden, s.player.sid != 0)
+        if hidden && rendered { return 16 }
+        if rendered && step == 0 && s.player.duration > 1.9 && s.player.mpv.frames > 1 {
             let m = s.player.mpv
             let center = m.offset + 4 * (90 * 320 + 160)
             if m.pixels.view_of()[center] < 60 || m.pixels.view_of()[center + 3] != 255 { return 15 }
@@ -85,13 +109,29 @@ priv fn player_check() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std
             player_add_subtitle(mut s, sub)
             enqueue(mut s, Command { name: "seek", first: "1.1", second: "absolute+exact" })
             step = 2
-        } else if step == 2 && s.player.position >= 1.0 && !s.player.subs.is_empty() && s.player.sid != 0 {
-            player_msg(mut s, .Toggle)
+        } else if step == 2 && s.player.position >= 1.0 && !s.player.subs.is_empty() && s.player.sid != 0 && caption_visible(s.player.mpv) {
+            change_caption(mut s, .ShadowIntensity(60))
+            change_caption(mut s, .ShadowBlur(45))
+            step = 6
+        } else if step == 6 && rendered && s.player.paused && caption_visible(s.player.mpv) {
+            change_caption(mut s, .Color(0xffff00))
+            change_caption(mut s, .Font(2))
+            change_caption(mut s, .Position(35))
+            change_caption(mut s, .Size(64))
+            change_caption(mut s, .Bold)
+            change_caption(mut s, .Shadow)
+            change_caption(mut s, .BackgroundOpacity(80))
             step = 3
+        } else if step == 3 && s.player.paused && rendered && caption_visible(s.player.mpv, true) {
+            change_caption(mut s, .Reset)
+            step = 4
+        } else if step == 4 && s.player.paused && rendered && caption_visible(s.player.mpv) {
+            player_msg(mut s, .Toggle)
+            step = 5
         }
         std.time.sleep(std.time.Duration { ns: 8000000 })
     }
-    if step != 3 || s.player.active || !s.notice.starts_with("Finished:") { return 20 + step }
+    if step != 5 || s.player.active || !s.notice.starts_with("Finished:") { return 20 + step }
     0
 }
 

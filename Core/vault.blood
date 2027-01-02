@@ -9,6 +9,8 @@ priv struct Credential {
 }
 
 priv extern service Vault {
+    @target(os: "macos") fn interaction(mut allowed: u8) -> i32 = "SecKeychainGetUserInteractionAllowed";
+    @target(os: "macos") fn allow(allowed: u8) -> i32 = "SecKeychainSetUserInteractionAllowed";
     @target(os: "macos") fn find(chain: u64, sl: u32, @ptr service_name: [u8], kl: u32, @ptr key: [u8],
         mut size: u32, mut data: u64, mut item: u64) -> i32 = "SecKeychainFindGenericPassword";
     @target(os: "macos") fn add(chain: u64, sl: u32, @ptr service_name: [u8], kl: u32, @ptr key: [u8],
@@ -94,6 +96,7 @@ priv fn secret(op: Access, service_name: str, key: str, value: str = "") -> Opti
 
 priv const ADDON_SERVICE: str = "io.github.idsib.bloodio.addon"
 priv const ACCOUNT_SERVICE: str = "io.github.idsib.bloodio.trakt"
+priv const PROVIDER_SERVICE: str = "io.github.idsib.bloodio.provider"
 
 priv fn vault_check() -> u8 needs { std.sys.Random, std.sys.Process, Vault } {
     let .Ok(uuid) = try std.Uuid.v4() else { return 61 }

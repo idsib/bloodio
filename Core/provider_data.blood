@@ -1,0 +1,209 @@
+namespace bloodio
+
+priv fn provider_text(row: std.json.Cursor, key: str, limit: u64 = 512) -> str {
+    let text = (row.str_or(key, "") ?? "").trim()
+    if text == "N/A" || text.contains("\0") || text.contains("://") { return "" }
+    shortened(text, limit)
+}
+
+priv fn provider_image(raw: str, host: str) -> Option<str> {
+    if raw.len() > 1024 || raw.is_empty() || raw.ends_with(".svg") { return .None }
+    let .Some(url) = address(raw) else { return .None }
+    if url.host != host || url.port.is_some() || url.query.is_some() { return .None }
+    .Some(url.text)
+}
+
+priv fn tmdb_image(row: std.json.Cursor, key: str, size: str) -> Option<str> {
+    let path = row.str_or(key, "") ?? ""
+    let file = path.strip_prefix("/") ?? ""
+    if file.len() > 100 || !token_chars(file) || (!file.ends_with(".jpg") && !file.ends_with(".png")) { return .None }
+    .Some("https://image.tmdb.org/t/p/$size$path")
+}
+
+priv fn score(value: f64, max: f64 = 10.0) -> str {
+    if !std.f64.is_finite(value) || value <= 0.0 || value > max { return "" }
+    let n = (value * 10.0 + 0.5).to_u64()
+    if n % 10 == 0 { "${n / 10}" } else { "${n / 10}.${n % 10}" }
+}
+
+priv fn tmdb_facts(w: Work, root: std.json.Cursor) -> Facts fails { std.json.Bad } {
+    let movie = w.target == "movie"
+    let find = w.key == "tmdb-find"
+    let row = if find { root.field(if movie { "movie_results" } else { "tv_results" })?.index(0)? } else { root }
+    let id = numeric_id(row, "id")
+    if id == 0 || (!find && id != w.offset) { fail invalid() }
+    let facts = Facts { tmdb: id, plot: provider_text(row, "overview", 4096), language: provider_text(row, "original_language", 16) }
+    if row.opt_field("external_ids")? is .Some(ids) {
+        facts.imdb = ids.str_or("imdb_id", "")?
+        if !facts.imdb.is_empty() && (!imdb(facts.imdb) || (!w.subject.is_empty() && facts.imdb != w.subject)) { fail invalid() }
+        if !movie { facts.tvdb = numeric_id(ids, "tvdb_id") }
+    }
+    let date = row.str_or(if movie { "release_date" } else { "first_air_date" }, "") ?? ""
+    if date.len() >= 4 && date.is_char_boundary(4) && digits(date[0..4]) { facts.year = date[0..4].clone() }
+    let minutes = numeric_id(row, "runtime")
+    if minutes > 0 && minutes <= 1440 { facts.runtime = "$minutes min" }
+    let rating = score(row.f64_or("vote_average", 0.0) ?? 0.0)
+    if !find && !rating.is_empty() { facts.scores = "TMDB  $rating/10" }
+    facts.art.poster = tmdb_image(row, "poster_path", "w500")
+    facts.art.backdrop = tmdb_image(row, "backdrop_path", "w1280")
+    if row.opt_field("images")? is .Some(images) && images.opt_field("logos")? is .Some(list) {
+        let logos = list
+        for _ in 0..32 {
+            let .Some(logo) = logos.next_elem()? else { break }
+            let .Some(url) = tmdb_image(logo, "file_path", "w500") else { continue }
+            if !url.ends_with(".png") { continue }
+            let preferred = (logo.str_or("iso_639_1", "") ?? "") == if w.slot == 1 { "es" } else { "en" }
+            if preferred || facts.art.logo.is_none() { facts.art.logo = .Some(move url) }
+            if preferred { break }
+        }
+    }
+    move facts
+}
+
+priv fn fanart_image(root: std.json.Cursor, name: str, lang: str) -> Option<str> {
+    let .Ok(rows) = try root.field(name) else { return .None }
+    let fallback: Option<str> = .None
+    for _ in 0..32 {
+        let .Some(row) = rows.next_elem() ?? .None else { break }
+        let .Some(url) = provider_image(row.str_or("url", "") ?? "", "assets.fanart.tv") else { continue }
+        if (row.str_or("lang", "") ?? "") == lang { return .Some(move url) }
+        if fallback.is_none() { fallback = .Some(move url) }
+    }
+    move fallback
+}
+
+priv fn fanart_facts(w: Work, row: std.json.Cursor) -> Facts fails { std.json.Bad } {
+    let movie = w.target == "movie"
+    let lang = if w.slot == 1 { "es" } else { "en" }
+    let id = numeric_id(row, if movie { "tmdb_id" } else { "thetvdb_id" })
+    if id > 0 && id != w.offset { fail invalid() }
+    let art = ArtLinks {
+        backdrop: fanart_image(row, if movie { "moviebackground" } else { "showbackground" }, ""),
+        poster: fanart_image(row, if movie { "movieposter" } else { "tvposter" }, lang),
+        logo: fanart_image(row, if movie { "hdmovielogo" } else { "hdtvlogo" }, lang),
+    }
+    if art.logo.is_none() { art.logo = fanart_image(row, if movie { "movielogo" } else { "clearlogo" }, lang) }
+    if art.poster.is_none() && art.backdrop.is_none() && art.logo.is_none() { fail invalid() }
+    Facts { art: move art }
+}
+
+priv fn anime_facts(w: Work, row: std.json.Cursor) -> Facts fails { std.json.Bad } {
+    let ids = row.field("mappings")?
+    let id = ids.str_or("imdb_id", "") ?? ""
+    if (!id.is_empty() && !imdb(id)) || (w.offset > 0 && numeric_id(ids, "kitsu_id") != w.offset) ||
+        (!w.subject.is_empty() && w.subject != id) { fail invalid() }
+    let facts = Facts { imdb: move id, tmdb: numeric_id(ids, "themoviedb_id"), tvdb: numeric_id(ids, "thetvdb_id") }
+    if row.opt_field("images")? is .Some(list) {
+        let images = list
+        for _ in 0..24 {
+            let .Some(entry) = images.next_elem()? else { break }
+            let .Some(link) = provider_image(entry.str_or("url", "") ?? "", "artworks.thetvdb.com") else { continue }
+            match entry.str_or("coverType", "") ?? "" {
+                "Poster" => facts.art.poster = .Some(move link)
+                "Fanart" => facts.art.backdrop = .Some(move link)
+                "Clearlogo" => facts.art.logo = .Some(move link)
+                _ => {}
+            }
+        }
+    }
+    move facts
+}
+
+priv fn tvdb_facts(w: Work, data: std.json.Cursor) -> Facts fails { std.json.Bad } {
+    if w.key == "tvdb-login" {
+        let token = data.field("token")?.as_str()?
+        if !token_chars(token) { fail invalid() }
+        return Facts { token: move token }
+    }
+    if w.key == "tvdb-find" {
+        let rows = data
+        for _ in 0..16 {
+            let .Some(row) = rows.next_elem()? else { break }
+            if row.opt_field(w.target)? is .Some(item) {
+                let id = numeric_id(item, "id")
+                if id > 0 { return Facts { tvdb: id } }
+            }
+        }
+        fail invalid()
+    }
+    if numeric_id(data, "id") != w.offset || w.offset == 0 { fail invalid() }
+    let movie = w.target == "movie"
+    let facts = Facts { tvdb: w.offset, plot: provider_text(data, "overview", 4096),
+        country: provider_text(data, "originalCountry", 32), language: provider_text(data, "originalLanguage", 16),
+        year: provider_text(data, "year", 8) }
+    let runtime = numeric_id(data, if movie { "runtime" } else { "averageRuntime" })
+    if runtime > 0 && runtime <= 1440 { facts.runtime = "$runtime min" }
+    if data.opt_field("translations")? is .Some(translations) && translations.opt_field("overviewTranslations")? is .Some(list) {
+        let rows = list
+        for _ in 0..64 {
+            let .Some(row) = rows.next_elem()? else { break }
+            if (row.str_or("language", "") ?? "") == if w.slot == 1 { "spa" } else { "eng" } {
+                let plot = provider_text(row, "overview", 4096)
+                if !plot.is_empty() { facts.plot = move plot; break }
+            }
+        }
+    }
+    let host = "artworks.thetvdb.com"
+    facts.art.poster = provider_image(data.str_or("image", "") ?? "", host)
+    if data.opt_field("artworks")? is .Some(list) {
+        let rows = list
+        for _ in 0..128 {
+            let .Some(row) = rows.next_elem()? else { break }
+            let tag = numeric_id(row, "type")
+            let .Some(url) = provider_image(row.str_or("image", "") ?? "", host) else { continue }
+            if facts.art.poster.is_none() && tag == (if movie { 14 } else { 2 }) { facts.art.poster = .Some(move url) }
+            else if facts.art.backdrop.is_none() && tag == (if movie { 15 } else { 3 }) { facts.art.backdrop = .Some(move url) }
+            else if facts.art.logo.is_none() && tag == (if movie { 25 } else { 23 }) { facts.art.logo = .Some(move url) }
+            if facts.art.poster.is_some() && facts.art.logo.is_some() && facts.art.backdrop.is_some() { break }
+        }
+    }
+    move facts
+}
+
+priv fn list_ratings(w: Work, root: std.json.Cursor) -> Facts fails { std.json.Bad } {
+    let row = root.opt_field("data")? ?? root
+    if row.str_or("imdb_id", w.subject)? != w.subject { fail invalid() }
+    let list = row.field("ratings")?
+    let facts = Facts {}
+    let scores: Vec<str> = []
+    for _ in 0..32 {
+        let .Some(entry) = list.next_elem()? else { break }
+        let src = entry.str_or("source", "") ?? ""
+        let n = entry.f64_or("value", 0.0) ?? (std.num.parse_f64(entry.str_or("value", "") ?? "") ?? 0.0)
+        if src == "imdb" { facts.rating = score(n); continue }
+        let label = match src {
+            "tomatoes" => "Rotten Tomatoes"
+            "metacritic" => "Metacritic"
+            "popcorn" => "Popcornmeter"
+            _ => continue
+        }
+        let text = score(n, 100.0)
+        if !text.is_empty() && scores.len() < 3 { scores.push("$label  $text%") }
+    }
+    facts.scores = std.text.join(scores, "   ·   ")
+    move facts
+}
+
+priv fn provider_facts(w: Work, data: [u8]) -> Facts fails { std.json.Bad } {
+    if data.len() > w.request.limit { fail invalid() }
+    let docs = std.json.Cursor.new(data)
+    let .Some(root) = docs.next_doc()? else { fail invalid() }
+    if !docs.at_end() { fail invalid() }
+    match w.key {
+        "tmdb-find" | "TMDB" => tmdb_facts(w, root)?
+        "tvdb-login" | "tvdb-find" | "TheTVDB" => tvdb_facts(w, root.field("data")?)?
+        "Fanart.tv" => fanart_facts(w, root)?
+        "AniZip" => anime_facts(w, root)?
+        "MDBList" => list_ratings(w, root)?
+        "OMDb" => {
+            if root.str_or("Response", "")? != "True" || root.str_or("imdbID", "")? != w.subject ||
+                root.str_or("Type", w.target)? != w.target { fail invalid() }
+            Facts { plot: provider_text(root, "Plot", 4096), year: provider_text(root, "Year", 24),
+                runtime: provider_text(root, "Runtime", 32), directors: provider_text(root, "Director"),
+                cast: provider_text(root, "Actors"), country: provider_text(root, "Country", 80),
+                rating: score(std.num.parse_f64(root.str_or("imdbRating", "") ?? "") ?? 0.0),
+                art: ArtLinks { poster: provider_image(root.str_or("Poster", "") ?? "", "m.media-amazon.com") } }
+        }
+        _ => fail invalid()
+    }
+}

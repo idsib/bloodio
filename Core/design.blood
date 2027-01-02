@@ -6,15 +6,26 @@ priv fn theme(dark: bool) -> hero.theme.Theme {
         accent: .Some(hero.core.rgba32(0xdc1f3aff)), radius: .Some(14.0),
     }.resolve()
     if dark {
-        t.background = hero.core.rgba32(0x09090bff)
-        t.surface = hero.core.rgba32(0x161618ff)
-        t.surface_secondary = hero.core.rgba32(0x29292dff)
-        t.muted = hero.core.rgba32(0xb4b4bcff)
+        t.background = hero.core.rgba32(0x07070aff)
+        t.surface = hero.core.rgba32(0x121216ff)
+        t.surface_secondary = hero.core.rgba32(0x1d1d23ff)
+        t.surface_tertiary = hero.core.rgba32(0x2b2b33ff)
+        t.border = hero.core.rgba32(0x2e2e36ff)
+        t.muted = hero.core.rgba32(0xa4a4b0ff)
     } else {
-        t.background = hero.core.rgba32(0xf5f5f7ff)
+        t.background = hero.core.rgba32(0xf6f6f8ff)
         t.surface = hero.core.rgba32(0xffffffff)
-        t.surface_secondary = hero.core.rgba32(0xe9e9eeff)
+        t.surface_secondary = hero.core.rgba32(0xeeeef2ff)
+        t.surface_tertiary = hero.core.rgba32(0xe1e1e8ff)
+        t.border = hero.core.rgba32(0xd6d6deff)
+        t.foreground = hero.core.rgba32(0x17171cff)
+        t.muted = hero.core.rgba32(0x51515cff)
     }
+    t.font_xs = 12.0
+    t.font_sm = 14.0
+    t.font_md = 16.0
+    t.font_lg = 21.0
+    t.default = t.surface_secondary
     t
 }
 
@@ -22,14 +33,108 @@ priv fn ink(c: hero.core.RgbaColor) -> ui.Color {
     ui.Color { r: c.r, g: c.g, b: c.b, a: c.a }
 }
 
+
+priv fn hero_bleed(s: App) -> bool {
+    s.section == 0 && s.p.spotlight && s.detail.details.is_none() && !s.url_open &&
+        (s.spotlight.cards.len() > 0 || s.spotlight.ticket > 0 || (!s.spotlight.loaded && s.browse.feeds.len() > 0))
+}
+
 priv fn panel(mut v: ui.View<Msg>, color: hero.core.RgbaColor, radius: f32) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ink(color)), radius })
 }
 
+priv fn panel_alpha(mut v: ui.View<Msg>, color: hero.core.RgbaColor, alpha: f32, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(fade_rgb(color, alpha)), radius, border: .Some(fade_rgb(color, 0.28)), border_w: 1.0 })
+}
+
 priv fn font(size: f32, face: u8) -> ui.Font {
-    // CoreText resolves the optical SF Pro system face. Inter is bundled elsewhere.
-    let slot = if std.os.target() is .MacOs || face > ui.FACE_BOLD { face } else { ui.FACE_USER + face }
-    ui.Font { size_pt: size, face: slot, explicit_face: true }
+    let weight = if face == ui.FACE_BOLD && size < 20.0 { ui.FACE_SEMIBOLD }
+        else if face == ui.FACE_REGULAR && size <= 12.0 { ui.FACE_MEDIUM } else { face }
+    let slot = if weight <= ui.FACE_BOLD { ui.FACE_USER + weight } else { weight }
+    let leading = if size >= 28.0 { 1.12 } else if size >= 18.0 { 1.22 } else { 1.36 }
+    ui.Font { size_pt: size, face: slot, explicit_face: true, line_height: size * leading }
+}
+
+priv fn needs_soften(s: ui.Style) -> bool {
+    s.shadow_blur > 0.0 || s.shadow_alpha > 0.0 || s.shadow_dy != 0.0 || (s.frost > 0.0 && s.blocks_input) || s.vibrancy ||
+    s.glass != .Flat || s.glass_rim.is_some()
+}
+
+// Keep subtle translucent fills and gradients; only strip expensive blur, glass and heavy shadows.
+priv fn soften(s: ui.Style) -> ui.Style {
+    ui.Style {
+        glass: .Flat, glass_rim: .None, frost: 0.0, vibrancy: false,
+        shadow_blur: 0.0, shadow_alpha: 0.0, shadow_dy: 0.0,
+        ..s
+    }
+}
+
+priv fn fade_rgb(color: hero.core.RgbaColor, alpha: f32) -> ui.Color {
+    ui.Color { r: color.r, g: color.g, b: color.b, a: alpha }
+}
+
+priv fn gradient_style(mut v: ui.View<Msg>, from: ui.Color, to: ui.Color, vertical: bool) -> ui.StyleId {
+    v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical }) })
+}
+
+// Only artwork reaches the rail. Feather the outer part without sampling the
+// backdrop a second time. Neither strip captures pointer input.
+priv fn edge_style(mut v: ui.View<Msg>, t: hero.theme.Theme, vertical: bool, inner: bool, artwork: bool) -> ui.StyleId {
+    let strong: f32 = if artwork { 0.96 } else { 0.76 }
+    let soft: f32 = if artwork { 0.24 } else { 0.18 }
+    let from = fade_rgb(t.background, if inner { strong } else { soft })
+    let to = fade_rgb(t.background, if inner { soft } else { 0.0 })
+    v.style(ui.Style {
+        overlay: true, blocks_input: false, frost: if artwork && inner { 0.02 } else { 0.0 },
+        gradient: .Some(ui.Gradient { from, to, vertical }),
+    })
+}
+
+priv fn chrome_edges(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let search = top_search_visible(s)
+    let artwork = s.detail.details.is_some() || (s.art.spotlight && hero_bleed(s))
+    if !artwork && !(search && s.art.scrolled) { return }
+    let top = title_inset() + if search { SEARCH_HEIGHT } else { 0.0 }
+    v.stack("edges", ui.Box { h: .Fill, pad: ui.Insets { left: RAIL_WIDTH, top } }) { mut v =>
+        if artwork {
+            v.row("side", ui.Box { h: .Fill }) { mut v =>
+                for inner in [true, false] {
+                    let style = edge_style(mut v, t, false, inner, true)
+                    v.rect(if inner { "rail" } else { "fade" }, ui.Box { w: .Fixed(if inner { 12.0 } else { 18.0 }), h: .Fill, style })
+                    v.decorative()
+                }
+            }
+        }
+        if search {
+            v.col("top", ui.Box {}) { mut v =>
+                for inner in [true, false] {
+                    let style = edge_style(mut v, t, true, inner, artwork)
+                    v.rect(if inner { "bar" } else { "fade" }, ui.Box { h: .Fixed(if inner { 12.0 } else { 16.0 }), style })
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+priv fn feature_edge(mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let style = gradient_style(mut v, fade_rgb(t.background, 0.0), ink(t.background), true)
+    v.col("edge", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.rect("fade", ui.Box { h: .Fixed(186.0), style })
+    }
+}
+
+// Hero controls declare system faces internally. Adapt them to bundled faces and soften expensive effects.
+priv fn style_controls(mut v: ui.View<Msg>) {
+    for i in 0..v.node_count() {
+        if v.decl.text_len[i] > 0 && v.decl.font[i].face <= ui.FACE_BOLD {
+            v.decl.font[i].face = font(v.decl.font[i].size_pt, v.decl.font[i].face).face
+        }
+        let s = v.decl.styles[v.decl.style[i].to_u64()]
+        if needs_soften(s) {
+            v.decl.style[i] = v.decl.intern_style(ui.engine.NO_SLOT, soften(s))
+        }
+    }
 }
 
 priv fn heading(mut v: ui.View<Msg>, key: str, text: str, t: hero.theme.Theme, size: f32) {
@@ -42,27 +147,38 @@ priv fn action(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, p
     let style = v.style(ui.Style {
         bg: .Some(ink(if primary { t.accent } else { t.surface_secondary })),
         color: .Some(if primary { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
-        hover_bg: .Some(if primary { ui.Color.from_rgb(0xf22e48, 1.0) } else { ink(t.foreground).with_alpha(0.19) }),
-        font: font(14.0, ui.FACE_SEMIBOLD), radius: 19.0, pad: ui.Insets.xy(16.0, 9.0),
-        pressed_opacity: .Some(0.72), animate: true,
+        hover_bg: .Some(if primary { ui.Color.from_rgb(0xf22e48, 1.0) } else { ink(t.surface_tertiary) }),
+        pressed_bg: .Some(ink(t.pressed(if primary { .Accent } else { .Default }))),
+        font: font(14.0, ui.FACE_SEMIBOLD), radius: 12.0, pad: ui.Insets.xy(16.0, 9.0),
+        animate: true,
     })
     v.button_styled(key, label, style, move msg)
 }
 
+priv fn menu_option(mut v: ui.View<Msg>, key: str, label: str, active: bool, t: hero.theme.Theme, move msg: Msg) {
+    let style = v.style(ui.Style {
+        radius: 9.0, bg: .Some(ink(if active { t.accent } else { t.surface_secondary })),
+        hover_bg: .Some(if active { ui.Color.from_rgb(0xf22e48, 1.0) } else { ink(t.surface_tertiary) }),
+        color: .Some(if active { ui.Color.from_rgb(0xffffff, 1.0) } else { ink(t.foreground) }),
+        font: font(13.0, ui.FACE_MEDIUM), text_trim: .Cap, pad: ui.Insets.xy(12.0, 8.0),
+    })
+    v.button_box(key, label, .Fill, .Fixed(34.0), style, move msg)
+}
+
 priv fn line(mut v: ui.View<Msg>, key: str, text: str, color: hero.core.RgbaColor, size: f32, face: u8 = ui.FACE_REGULAR) {
     let style = v.style(ui.Style { color: .Some(ink(color)), font: font(size, face), text_trim: .Cap })
-    v.text_box(key, text, .Fill, .Fixed(size + 6.0), style)
+    v.text_box(key, text, .Fill, .Hug, style)
 }
 
 priv fn paragraph(mut v: ui.View<Msg>, key: str, text: str, color: hero.core.RgbaColor, size: f32) {
-    let style = v.style(ui.Style { color: .Some(ink(color)), font: font(size, ui.FACE_REGULAR) })
+    let style = v.style(ui.Style { color: .Some(ink(color)), font: ui.Font { line_height: size * 1.46, ..font(size, ui.FACE_REGULAR) } })
     v.text_box(key, text, .Fill, .Hug, style)
 }
 
 priv fn field_style(mut v: ui.View<Msg>, t: hero.theme.Theme) -> ui.FieldSpec {
     let style = v.style(ui.Style {
         bg: .Some(ink(t.surface_secondary)), color: .Some(ink(t.foreground)), radius: t.corner(.Md),
-        border: .Some(ink(t.muted).with_alpha(0.3)), border_w: 1.0, pad: ui.Insets.xy(12.0, 8.0),
+        border: .Some(ink(t.border)), border_w: 1.0, pad: ui.Insets.xy(12.0, 8.0),
         font: font(t.font_sm, ui.FACE_REGULAR),
     })
     ui.FieldSpec { h: .Fixed(40.0), style }
@@ -70,7 +186,7 @@ priv fn field_style(mut v: ui.View<Msg>, t: hero.theme.Theme) -> ui.FieldSpec {
 
 priv fn empty_panel(mut v: ui.View<Msg>, t: hero.theme.Theme, title: str, detail: str, label: str, move msg: Msg) {
     v.col("empty", ui.Box {
-        gap: 14.0, style: panel(mut v, t.surface, 18.0), pad: ui.Insets.all(30.0),
+        gap: 14.0, style: panel(mut v, t.surface, 20.0), pad: ui.Insets.all(30.0),
     }) { mut v =>
         heading(mut v, "title", title, t, t.font_lg)
         paragraph(mut v, "detail", detail, t.muted, t.font_md)
@@ -97,73 +213,151 @@ priv fn section_name(es: bool, i: u64) -> str {
     }
 }
 
-priv fn rail_width(width: f32, section: u64) -> f32 {
-    if width >= 1120.0 && (section < 4 || width >= 1260.0) { 210.0 } else { 80.0 }
+priv fn top_search_visible(s: App) -> bool {
+    s.section <= 2 && !s.url_open && s.detail.details.is_none() && !s.player.active
 }
 
-priv fn title_strip(mut v: ui.View<Msg>, key: str, height: f32) {
-    v.row(key, ui.Box { w: .Fill, h: .Fixed(height), align: .Center }) { mut v =>
-        v.spacer("grip", .Fill, .Fill)
-    }
-    if std.os.target() is .MacOs {
-        v.on_drag() { ev =>
-            if ev.kind == .Move { .Some(Msg.TitleDrag { dx: ev.dx, dy: ev.dy }) } else { .None }
+priv const SEARCH_HEIGHT: f32 = 52.0
+priv const RAIL_WIDTH: f32 = 82.0
+priv const NAV_SIDE: f32 = 56.0
+priv const NAV_TOP: f32 = 104.0
+priv const NAV_BOTTOM: f32 = 22.0
+priv const NAV_PAIR: f32 = 10.0
+
+priv fn icon(s: App, mut v: ui.View<Msg>, i: u64, size: f32, active: bool = false) {
+    let offset = if active || s.p.dark { 0u64 } else { 16u64 }
+    picture(mut v, "glyph", s.art.icons[i + offset], size, size)
+    v.decorative()
+}
+
+priv fn nav_top(height: f32) -> f32 { if height < 540.0 { 68.0 } else { NAV_TOP } }
+
+priv fn nav_gap(height: f32) -> f32 {
+    let spare = height - title_inset() - nav_top(height) - NAV_BOTTOM - NAV_SIDE * 6.0 - NAV_PAIR
+    std.num.clamp((spare - 28.0) / 3.0, 12.0, 30.0)
+}
+
+priv fn nav_y(height: f32, i: u64) -> f32 {
+    if i < 4 { title_inset() + nav_top(height) + (NAV_SIDE + nav_gap(height)) * i.to_f32() }
+    else { height - NAV_BOTTOM - NAV_SIDE - (NAV_SIDE + NAV_PAIR) * (5 - i).to_f32() }
+}
+
+priv fn top_bar(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let expanded = std.f32.min(440.0, std.f32.max(238.0, v.width() - RAIL_WIDTH - 32.0))
+    let progress = std.num.clamp(v.spring("search-width", if s.search_open { 1.0 } else { 0.0 }, motion.SETTLE), 0.0, 1.0)
+    let width = 238.0 + (expanded - 238.0) * progress
+    v.key(.Char('k'), ui.Mods { cmd: true }, .SearchOpen)
+    v.key(.Char('f'), ui.Mods { cmd: true }, .SearchOpen)
+    v.row("topbar", ui.Box { h: .Fixed(SEARCH_HEIGHT), align: .Center, justify: .Center, pad: ui.Insets.xy(16.0, 6.0), gap: 8.0 }) { mut v =>
+        let results = s.section == 1 && !s.browse.query.is_empty()
+        let style = v.style(ui.Style {
+            radius: 19.0, bg: .Some(fade_rgb(t.surface, 0.78)), hover_bg: .Some(fade_rgb(t.surface_secondary, 0.94)),
+            border: .Some(if s.search_open { ink(t.accent) } else { fade_rgb(t.border, 0.85) }), border_w: 1.0,
+            hover_border: .Some(ink(t.accent)), pressed_bg: .Some(ink(t.surface_tertiary)), animate: true,
+        })
+        v.row("slot", ui.Box {
+            w: .Fixed(width), h: .Fixed(38.0), align: .Center, justify: .Center, gap: 8.0, style,
+            pad: ui.Insets { left: if s.search_open && !results { 14.0 + 58.0 * (1.0 - progress) } else { 14.0 }, right: 14.0 },
+        }) { mut v =>
+            icon(s, mut v, 15, 17.0)
+            if s.search_open {
+                let input = v.style(ui.Style {
+                    bg: .Some(fade_rgb(t.surface, 0.0)), color: .Some(ink(t.foreground)),
+                    font: font(14.0, ui.FACE_MEDIUM), radius: 18.0,
+                })
+                v.field("search", tr(es, "Search titles", "Buscar títulos"), s.search_text, ui.FieldSpec { h: .Fixed(36.0), style: input }) { move value => .TopSearch(move value) }
+                v.on_key(.Enter, ui.Mods {}, .TopSubmit)
+            } else {
+                let text = v.style(ui.Style { color: .Some(ink(t.foreground)), font: font(14.0, ui.FACE_MEDIUM) })
+                v.text("label", if results { shortened(s.browse.query, 16) } else { tr(es, "Search", "Buscar") }, text)
+                let hint = v.style(ui.Style { color: .Some(ink(t.muted)), font: font(12.0, ui.FACE_MEDIUM) })
+                v.text("hint", if std.os.target() is .MacOs { "⌘K" } else { "Ctrl K" }, hint)
+            }
+        }
+        if !s.search_open {
+            v.on_click(.SearchOpen)
+            v.describe_click_label(tr(es, "Search titles", "Buscar títulos"))
+            if results { action(mut v, "clear", tr(es, "Clear", "Borrar"), t, false, .ClearQuery) }
         }
     }
+}
+
+priv fn nav_item(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, i: u64) {
+    let active = s.section == i
+    let hot = v.is_hovered(v.scope_id().index(i))
+    let style = v.style(ui.Style {
+        radius: if i == 5 { NAV_SIDE / 2.0 } else { 17.0 }, squircle: i != 5,
+        bg: .Some(if active { ink(t.accent) } else { ui.Color.clear() }),
+        gradient: if active { .Some(ui.Gradient { from: ui.Color.from_rgb(0xe62a47, 1.0), to: ui.Color.from_rgb(0xb8122c, 1.0), vertical: true }) } else { .None },
+        hover_bg: .Some(if active { ui.Color.from_rgb(0xf22e48, 1.0) } else { fade_rgb(t.surface, 0.72) }),
+        pressed_bg: .Some(ink(t.pressed(if active { .Accent } else { .Default }))),
+        border: if active { .None } else { .Some(fade_rgb(t.border, 0.0)) },
+        scale: if hot { 1.05 } else { 1.0 }, transition: .Curve(motion.SNAP.enter),
+    })
+    v.row_ix(i, ui.Box { w: .Fixed(NAV_SIDE), h: .Fixed(NAV_SIDE), align: .Center, justify: .Center, style }) { mut v =>
+        if i == 5 {
+            picture(mut v, "profile", s.art.avatars[s.p.profiles[s.p.selected].avatar], 46.0, 46.0)
+            v.decorative()
+        } else { icon(s, mut v, i, 26.0, active) }
+    }
+    v.on_click(.Nav(i))
+    v.describe_click_label(section_name(s.p.es, i))
+    v.key(.Char((49 + i).to_u32()), ui.Mods { cmd: true }, .Nav(i))
 }
 
 priv fn nav(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, top: f32) {
-    let width = rail_width(v.width(), s.section)
-    let expanded = width > 80.0
-    let rail = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink(t.surface), to: ink(t.background), vertical: true }) })
     v.col("rail", ui.Box {
-        w: .Fixed(width), h: .Fill, align: .Center, gap: 6.0,
-        pad: ui.Insets { left: 14.0, right: 14.0, top: if top > 0.0 { 0.0 } else { 24.0 }, bottom: 24.0 }, style: rail,
+        w: .Fixed(RAIL_WIDTH), h: .Fill, align: .Center, pad: ui.Insets { top, bottom: NAV_BOTTOM },
     }) { mut v =>
-        if top > 0.0 {
-            title_strip(mut v, "bar", top)
-            v.spacer("gap", .Fill, .Fixed(12.0))
+        v.col("brand", ui.Box { h: .Fixed(nav_top(v.height())), align: .Center, justify: .Center }) { mut v =>
+            picture(mut v, "mark", s.art.mark, 50.0, 50.0)
+            v.decorative()
         }
-        v.row("brand", ui.Box { align: .Center, justify: if expanded { .Start } else { .Center }, gap: 7.0,
-            pad: ui.Insets { left: if expanded { 8.0 } else { 0.0 } } }) { mut v =>
-            picture(mut v, "mark", s.art.mark, 40.0, 40.0)
-            if expanded { heading(mut v, "brand", "Bloodio", t, 23.0) }
-        }
-        v.spacer("head", .Fill, .Fixed(26.0))
+        let gap = nav_gap(v.height())
         for i in 0..6 {
             if i == 4 { v.spacer("space", .Fill, .Fill) }
-            let active = s.section == i
-            let amount = v.spring("active$i", if active { 1.0 } else { 0.0 }, motion.SNAP)
-            let label = section_name(s.p.es, i)
-            let style = v.style(ui.Style {
-                bg: .Some(ink(t.accent).with_alpha(amount)),
-                hover_bg: .Some(ink(if active { t.accent } else { t.surface_secondary })), radius: 16.0,
-                scale: 0.97 + 0.03 * amount, pressed_opacity: .Some(0.78),
-            })
-            v.row_ix(i, ui.Box { h: .Fixed(50.0), align: .Center, justify: if expanded { .Start } else { .Center },
-                pad: ui.Insets { left: if expanded { 16.0 } else { 0.0 } }, gap: 13.0, style }) { mut v =>
-                if i == 5 {
-                    picture(mut v, "profile", s.art.avatars[s.p.profiles[s.p.selected].avatar], 38.0, 38.0)
-                } else {
-                    let offset = if active || s.p.dark { 0u64 } else { 5u64 }
-                    picture(mut v, "glyph", s.art.icons[i + offset], 20.0, 20.0)
-                }
-                v.decorative()
-                if expanded {
-                    let name = if i == 5 { s.p.profiles[s.p.selected].name.clone() } else { label.clone() }
-                    line(mut v, "label", shortened(name, 19), if active { hero.core.rgba32(0xffffffff) } else { t.foreground }, 16.0, ui.FACE_SEMIBOLD)
-                }
-            }
-            v.on_click(.Nav(i))
-            v.describe_click_label(label)
-            v.key(.Char((49 + i).to_u32()), ui.Mods { cmd: true }, .Nav(i))
+            else if i > 0 { v.spacer("gap$i", .Fill, .Fixed(if i == 5 { NAV_PAIR } else { gap })) }
+            nav_item(s, mut v, t, i)
         }
+    }
+}
+
+priv fn nav_tip(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let rail = v.scope_id().child("desktop").child("rail")
+    let hovered = v.hovered()
+    if hovered.is_none() { return }
+    for i in 0..6 {
+        if hovered != rail.index(i) { continue }
+        let y = nav_y(v.height(), i) + (NAV_SIDE - 32.0) / 2.0
+        let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+        let tip = panel(mut v, t.foreground, 9.0)
+        v.col("tip", ui.Box { pad: ui.Insets { left: RAIL_WIDTH + 4.0, top: y }, style: layer }) { mut v =>
+            v.row("label", ui.Box { w: .Hug, h: .Fixed(32.0), pad: ui.Insets.xy(12.0, 0.0), align: .Center, style: tip }) { mut v =>
+                let text = section_name(s.p.es, i)
+                v.text("section", text, v.style(ui.Style { color: .Some(ink(t.background)), font: font(13.0, ui.FACE_MEDIUM) }))
+            }
+        }
+        v.decorative()
+        return
+    }
+}
+
+test "navigation leaves the utility pair at the bottom at all window sizes" {
+    for height in [500.0f32, 580.0f32, 760.0f32, 1080.0f32] {
+        assert nav_gap(height) > NAV_PAIR
+        assert nav_y(height, 3) + NAV_SIDE < nav_y(height, 4)
+        assert nav_y(height, 5) - nav_y(height, 4) == NAV_SIDE + NAV_PAIR
+        assert nav_y(height, 5) + NAV_SIDE + NAV_BOTTOM == height
     }
 }
 
 test "native themes keep the cherry accent" {
     let dark = theme(true)
-    assert dark.background.packed() != theme(false).background.packed()
+    let light = theme(false)
+    assert dark.background.packed() != light.background.packed()
+    assert dark.foreground.r > dark.background.r && light.foreground.r < light.background.r
+    assert light.muted.r < dark.muted.r && dark.muted.r < dark.foreground.r
     assert dark.accent.packed() == 0xdc1f3aff
     assert theme(false).accent.packed() == 0xdc1f3aff
 }

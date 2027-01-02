@@ -1,0 +1,216 @@
+namespace bloodio
+
+priv struct ArtLinks {
+    poster: Option<str> = .None,
+    backdrop: Option<str> = .None,
+    logo: Option<str> = .None,
+}
+
+priv struct Facts {
+    imdb: str = "",
+    tmdb: u64 = 0,
+    tvdb: u64 = 0,
+    token: str = "",
+    art: ArtLinks = ArtLinks {},
+    plot: str = "",
+    year: str = "",
+    runtime: str = "",
+    directors: str = "",
+    cast: str = "",
+    country: str = "",
+    language: str = "",
+    rating: str = "",
+    scores: str = "",
+}
+
+priv struct ProviderHit {
+    key: str,
+    at: i64,
+    facts: Option<Facts>,
+}
+
+// Episode changes invalidate streams, but title-level lookups can still finish.
+priv struct Lookup {
+    asked: Vec<str> = [],
+    waiting: Vec<u64> = [],
+    mapped: str = "",
+    art: Vec<ArtLinks> = [],
+    chosen: ArtLinks = ArtLinks {},
+    scores: Vec<str> = [],
+}
+
+priv fn numeric_id(row: std.json.Cursor, key: str) -> u64 {
+    let .Ok(field) = try row.field(key) else { return 0 }
+    let n = field.as_u64() ?? (std.num.parse_u64(field.as_str() ?? "") ?? 0)
+    if n > 9999999999 { 0 } else { n }
+}
+
+priv fn prefixed_id(id: str, prefix: str) -> u64 {
+    let value = id.strip_prefix(prefix) ?? ""
+    if value.len() > 10 || !digits(value) { return 0 }
+    std.num.parse_u64(value) ?? 0
+}
+
+priv fn service_for(stage: str) -> str {
+    match stage {
+        "tvdb-login" | "tvdb-find" => "TheTVDB"
+        "tmdb-find" => "TMDB"
+        _ => stage.clone()
+    }
+}
+
+priv fn provider_identity(w: Work) -> str {
+    if w.key == "tvdb-login" { return "tvdb-login" }
+    "${w.key}:${w.target}:${w.subject}:${w.offset}:${w.slot}"
+}
+
+priv fn provider_work(s: App, stage: str) -> Option<Work> {
+    let .Some(d) = s.detail.details else { return .None }
+    let .Ok(key) = try s.providers.keys.get(service_for(stage)) else { return .None }
+    let c = d.item
+    let movie = c.kind == "movie" || c.kind == "anime.movie"
+    if !movie && c.kind != "series" && c.kind != "anime" && c.kind != "anime.series" { return .None }
+    let kind = if movie { "movie" } else { "series" }
+    let id = if imdb(c.id) { c.id.clone() } else { s.detail.lookup.mapped.clone() }
+    let tmdb = if d.tmdb != 0 { d.tmdb } else { prefixed_id(c.id, "tmdb:") }
+    let tvdb = if d.tvdb != 0 { d.tvdb } else { prefixed_id(c.id, "tvdb:") }
+    let number = 0u64
+    let req = Request { url: "", limit: 1048576 }
+    let language = if s.p.es { "es" } else { "en" }
+    match stage {
+        "AniZip" => {
+            number = prefixed_id(c.id, "kitsu:")
+            if number > 0 { req.url = "https://api.ani.zip/mappings?kitsu_id=$number" }
+            else if c.anime && imdb(id) { req.url = "https://api.ani.zip/mappings?imdb_id=$id" }
+            else { return .None }
+            req.limit = 4194304
+        }
+        "tmdb-find" => {
+            if tmdb > 0 || !imdb(id) { return .None }
+            req.url = "https://api.themoviedb.org/3/find/$id?external_source=imdb_id&language=$language&api_key=$key"
+        }
+        "TMDB" => {
+            if tmdb == 0 { return .None }
+            number = tmdb
+            let media = if movie { "movie" } else { "tv" }
+            req.url = "https://api.themoviedb.org/3/$media/$number?language=$language&append_to_response=images,external_ids&include_image_language=$language,en,null&api_key=$key"
+            req.limit = 2097152
+        }
+        "tvdb-login" | "tvdb-find" | "TheTVDB" => {
+            if tvdb == 0 && !imdb(id) { return .None }
+            let valid = !s.providers.token.is_empty() && s.now < s.providers.expires
+            if stage == "tvdb-login" {
+                if valid { return .None }
+                req.url = "https://api4.thetvdb.com/v4/login"
+                req.body = "{\"apikey\":${std.json.encode(key)}}"
+                req.limit = 16384
+            } else {
+                if !valid { return .None }
+                req.token = s.providers.token.clone()
+                if stage == "tvdb-find" {
+                    if tvdb > 0 { return .None }
+                    req.url = "https://api4.thetvdb.com/v4/search/remoteid/$id"
+                } else {
+                    if tvdb == 0 { return .None }
+                    number = tvdb
+                    let media = if movie { "movies" } else { "series" }
+                    req.url = "https://api4.thetvdb.com/v4/$media/$number/extended?meta=translations"
+                    req.limit = 4194304
+                }
+            }
+        }
+        "OMDb" => {
+            if !imdb(id) { return .None }
+            req.url = "https://www.omdbapi.com/?i=$id&plot=full&apikey=$key"
+            req.limit = 131072
+        }
+        "MDBList" => {
+            if !imdb(id) { return .None }
+            let media = if movie { "movie" } else { "show" }
+            req.url = "https://api.mdblist.com/imdb/$media/$id?apikey=$key"
+            req.limit = 524288
+        }
+        "Fanart.tv" => {
+            number = if movie { tmdb } else { tvdb }
+            if number == 0 { return .None }
+            let media = if movie { "movies" } else { "tv" }
+            req.url = "https://webservice.fanart.tv/v3/$media/$number?api_key=$key"
+        }
+        _ => return .None
+    }
+    .Some(Work { job: .Provider, request: move req, key: stage.clone(), subject: move id, target: kind,
+        offset: number, slot: if s.p.es { 1 } else { 0 } })
+}
+
+priv fn apply_facts(mut s: App, facts: Facts) {
+    if !facts.token.is_empty() {
+        s.providers.token = facts.token.clone()
+        s.providers.expires = s.now + 86400
+        return
+    }
+    let .Some(d) = s.detail.details.take() else { return }
+    if d.tmdb == 0 { d.tmdb = facts.tmdb }
+    if d.tvdb == 0 { d.tvdb = facts.tvdb }
+    if !imdb(d.item.id) && s.detail.lookup.mapped.is_empty() && imdb(facts.imdb) { s.detail.lookup.mapped = facts.imdb.clone() }
+    if d.item.description.is_none() && !facts.plot.is_empty() { d.item.description = .Some(facts.plot.clone()) }
+    if d.item.runtime.is_none() && !facts.runtime.is_empty() { d.item.runtime = .Some(facts.runtime.clone()) }
+    if d.item.release.is_none() && !facts.year.is_empty() { d.item.release = .Some(facts.year.clone()) }
+    if d.item.rating == "null" && !facts.rating.is_empty() { d.item.rating = std.json.encode(facts.rating) }
+    if d.language.is_empty() { d.language = facts.language.clone() }
+    if d.country.is_empty() { d.country = facts.country.clone() }
+    if d.cast.is_empty() && !facts.cast.is_empty() { d.cast.push(facts.cast.clone()) }
+    if d.directors.is_empty() && !facts.directors.is_empty() { d.directors.push(facts.directors.clone()) }
+    if !facts.scores.is_empty() { s.detail.lookup.scores.push(facts.scores.clone()) }
+    if facts.art.poster.is_some() || facts.art.backdrop.is_some() || facts.art.logo.is_some() {
+        s.detail.lookup.art.push(facts.art.clone())
+        s.refresh_art = true
+    }
+    s.detail.details = .Some(move d)
+}
+
+priv fn enrich(mut s: App) {
+    if s.providers.keys.len() == 0 || s.detail.details.is_none() || s.detail.metadata { return }
+    for stage in ["AniZip", "tmdb-find", "TMDB", "tvdb-login", "tvdb-find", "TheTVDB", "OMDb", "MDBList", "Fanart.tv"] {
+        if s.detail.lookup.asked.contains(stage) { continue }
+        let .Some(work) = provider_work(s, stage) else { continue }
+        s.detail.lookup.asked.push(stage.clone())
+        let key = provider_identity(work)
+        if s.providers.cache.find_index({ hit => hit.key == key && s.now >= hit.at &&
+            s.now - hit.at < if hit.facts.is_some() { META_FRESH } else { 60 } }) is .Some(i) {
+            if s.providers.cache[i].facts.clone() is .Some(facts) { apply_facts(mut s, facts) }
+            continue
+        }
+        if s.reads.find_index({ r => r.job == .Provider && r.url == key }) is .Some(i) {
+            s.detail.lookup.waiting.push(s.reads[i].generation)
+            continue
+        }
+        s.ticket += 1
+        work.generation = s.ticket
+        s.detail.lookup.waiting.push(s.ticket)
+        s.queue.push(move work)
+    }
+}
+
+priv fn provider_result(mut s: App, w: Work, move payload: Payload) {
+    s.reads.retain { r => r.generation != w.generation }
+    if !s.detail.lookup.waiting.contains(w.generation) { return }
+    s.detail.lookup.waiting.retain { id => id != w.generation }
+    let name = service_for(w.key)
+    if !s.providers.keys.contains(name) { return }
+    let value: Option<Facts> = .None
+    if payload is .Failed(status) {
+        if status == 401 && name == "TheTVDB" { s.providers.token = ""; s.providers.expires = 0 }
+        if status != 404 && !s.providers.failed.contains(name) { s.providers.failed.push(name.clone()) }
+    } else if move payload is .Enrichment(facts) {
+        s.providers.failed.retain { service => service != name }
+        apply_facts(mut s, facts)
+        value = .Some(move facts)
+    }
+    if w.key != "tvdb-login" || value.is_none() {
+        let key = provider_identity(w)
+        s.providers.cache.retain { hit => hit.key != key }
+        if s.providers.cache.len() >= 128 { s.providers.cache.drop_front(1) }
+        s.providers.cache.push(ProviderHit { key: move key, at: s.now, facts: move value })
+    }
+    enrich(mut s)
+}

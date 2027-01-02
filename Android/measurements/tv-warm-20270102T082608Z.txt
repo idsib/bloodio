@@ -1,0 +1,7 @@
+e2bd368554d72d0201c59bb07722cc2d1583d143487246ef63501a3d754bc4fc  dist/bloodio-tv-debug.apk
+5236
+Status: ok
+LaunchState: WARM
+TotalTime: 181
+WaitTime: 189
+5236

@@ -1,7 +1,7 @@
 namespace bloodio
 
 @derive(Copy, Eq)
-priv enum Job { Install, Catalog, Metadata, Streams, Upcoming, Subtitles, SubtitleFile, FileHash, Image, Release, Download, Server, Trakt }
+priv enum Job { Install, Catalog, Metadata, Poster, Streams, Provider, IntroDB, Upcoming, Subtitles, SubtitleFile, FileHash, Image, Release, Download, Server, Trakt }
 
 priv struct Work {
     job: Job,
@@ -9,7 +9,32 @@ priv struct Work {
     generation: u64 = 0,
     key: str = "",
     offset: u64 = 0,
+    bytes: u64 = 0,
     path: str = "",
+    slot: u64 = 0,
+    cached_at: i64 = 0,
+    refresh: bool = false,
+    subject: str = "",
+    target: str = "",
+}
+
+priv struct PendingRead {
+    job: Job,
+    url: str,
+    generation: u64,
+}
+
+// Each consumer keeps a ticket, so navigating away and back can rejoin a worker.
+priv fn read_once(mut s: App, job: Job, move url: str, offset: u64 = 0) -> u64 {
+    for w in s.queue {
+        if w.job == job && w.request.url == url { return w.generation }
+    }
+    for w in s.reads {
+        if w.job == job && w.url == url { return w.generation }
+    }
+    s.ticket += 1
+    s.queue.push(Work { job, generation: s.ticket, offset, request: Request { url: move url } })
+    s.ticket
 }
 
 priv enum Payload {
@@ -17,10 +42,12 @@ priv enum Payload {
     Addon { info: Manifest, data: str }
     Titles { result: Page }
     Title { info: Details }
+    Enrichment { facts: Facts }
     Streams { items: Vec<Source> }
     Image { bitmap: image.Image }
     Release { info: Release }
     Subtitles { items: Vec<Subtitle> }
+    Segments { marks: Vec<Segment> }
     Hash { hash: str, size: u64 }
     Verified
     Bytes { data: std.bytes.Bytes }
@@ -43,27 +70,39 @@ priv fn decode_art(bytes: [u8], side: u64) -> image.Image fails { image.Error } 
     image.resize(raw, w.to_u32(), h.to_u32())?
 }
 
+priv fn browse_payload(work: Work, data: [u8]) -> Payload fails { std.json.Bad } {
+    match work.job {
+        .Install => {
+            let info = manifest_info(data)?
+            if info.configure || (work.target == "AIOMetadata" && !is_aio(info.id)) { return .Failed(422) }
+            .Addon { info: move info, data: std.text.from_utf8_slice(data) ?? "" }
+        }
+        .Catalog => .Titles(page(data, work.offset)?)
+        .Image => {
+            let .Ok(bitmap) = try decode_art(data, work.offset) else { return .Failed(415) }
+            .Image(move bitmap)
+        }
+        _ => .Failed(400)
+    }
+}
+
 priv fn decode_reply(work: Work, move reply: Reply) -> Payload needs { std.sys.Fs } fails { std.json.Bad } {
     if reply.status != 200 && !(work.job == .Server && work.key == "apply" && reply.status >= 201 && reply.status < 300) { return .Failed(reply.status) }
     let data = reply.body.view_of()
     match work.job {
-        .Install => {
-            let info = manifest_info(data)?
-            if info.configure { return .Failed(422) }
-            .Addon { info: move info, data: reply.body.to_str() ?? "" }
+        .Install | .Catalog | .Image => {
+            let payload = browse_payload(work, data)?
+            if !(payload is .Failed(_)) { store_public(work, data) }
+            move payload
         }
-        .Catalog => .Titles(page(data, work.offset)?)
-        .Metadata => .Title(metadata(data)?)
+        .Metadata | .Poster => .Title(metadata(data)?)
+        .Provider => .Enrichment(provider_facts(work, data)?)
         .Streams | .Upcoming => .Streams(sources_from_reply(data)?)
         .Subtitles => .Subtitles { items: subtitle_list(data)? }
         .Release => .Release(release_info(data, work.key)?)
         .Download => if stage_update(work, data) { .Verified } else { .Failed(422) }
         .Server | .Trakt | .SubtitleFile => .Bytes(reply.body)
-        .FileHash => .Failed(400)
-        .Image => {
-            let .Ok(bitmap) = try decode_art(data, work.offset) else { return .Failed(415) }
-            .Image(move bitmap)
-        }
+        .FileHash | .IntroDB => .Failed(400)
     }
 }
 
@@ -71,13 +110,19 @@ priv fn worker(input: std.sync.Channel<Work>, output: std.sync.Channel<Response>
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     while !stop.load(.Relaxed) {
         let .Ok(work) = try input.recv() else { break }
-        let payload: Payload = if work.job == .FileHash {
+        let payload: Payload = if work.job == .IntroDB {
+            intro_list(work, curl, stop)
+        } else if work.job == .FileHash {
             match hash_probe(work.request.url, curl, stop) {
                 .Some(file) => .Hash { hash: file.hash.clone(), size: file.size },
                 .None => .Failed(400),
             }
+        } else if !work.path.is_empty() && (work.job == .Catalog || work.job == .Install || work.job == .Image) &&
+            read_public(mut work, std.sys.Clock.wall().ns / 1000000000) is .Some(hit) {
+            move hit
         } else {
             let reply = fetch(work.request, curl, stop)
+            work.bytes = reply.body.len()
             decode_reply(work, move reply) ?? .Failed(400)
         }
         if stop.load(.Relaxed) { break }
@@ -87,18 +132,49 @@ priv fn worker(input: std.sync.Channel<Work>, output: std.sync.Channel<Response>
 
 priv fn pump(mut s: App, input: std.sync.Channel<Work>, output: std.sync.Channel<Response>)
     needs { std.sys.Random, std.sys.Process, std.sys.Fs, Vault } {
-    while output.try_recv() is .Ok(response) {
+    while s.running > 0 && output.try_recv() is .Ok(response) {
         s.running -= 1
+        if response.work.job != .Image { s.redraw = true }
         receive(mut s, move response)
-        s.redraw = true
     }
     if s.refresh_art { request_art(mut s) }
-    while s.running < 4 && !s.queue.is_empty() {
+    while s.running < 6 && !s.queue.is_empty() {
         let next = 0u64
+        let best = 0u8
         for j in 0..s.queue.len() {
-            if s.queue[j].job != .Image { next = j; break }
+            let rank = match s.queue[j].job {
+                .Metadata => 5u8
+                .Streams => 4u8
+                .Install => 3u8
+                .Catalog => if s.queue[j].refresh { 0u8 } else { 3u8 }
+                .Subtitles | .SubtitleFile | .FileHash => 2u8
+                .Image => if s.running < 4 { 1u8 } else { 0u8 }
+                .IntroDB | .Provider | .Poster => 0u8
+                _ => 1u8
+            }
+            if rank > best { next = j; best = rank }
         }
+        // Keep two workers free for navigation and playback during artwork and provider lookups.
+        if best == 0u8 && s.running >= 4 { break }
         let .Ok(work) = try s.queue.remove(next) else { break }
+        if work.job == .Catalog || work.job == .Install || work.job == .Image {
+            work.path = cache_file(s.cache, work)
+        }
+        if work.job == .Image {
+            if !work.subject.is_empty() {
+                let .Ok(key) = try s.providers.keys.get("RPDB") else { continue }
+                if rating_poster(s, work.subject) != .Some(work.request.url.clone()) { continue }
+                work.key = move work.request.url
+                work.request.url = "https://api.ratingposterdb.com/$key/imdb/poster-default/${work.subject}.jpg?fallback=true"
+                s.art.loading.push(work.key.clone())
+            } else { s.art.loading.push(work.request.url.clone()) }
+        }
+        if work.job == .Poster { s.art.loading.push(work.key.clone()) }
+        if work.job == .Metadata || work.job == .Catalog {
+            s.reads.push(PendingRead { job: work.job, url: work.request.url.clone(), generation: work.generation })
+        } else if work.job == .Provider {
+            s.reads.push(PendingRead { job: .Provider, url: provider_identity(work), generation: work.generation })
+        }
         if input.try_send(move work).is_ok() { s.running += 1 }
     }
 }

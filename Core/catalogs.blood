@@ -25,19 +25,22 @@ priv struct Card {
     @std.Json(rename: "behaviorHints") hints: Option<Card.Hints> = .None,
 }
 
+priv fn display_rating(card: Card) -> str {
+    if card.rating == "null" { "" } else { std.json.decode<str>(card.rating) ?? "" }
+}
+
 priv fn read_card(row: std.json.Cursor) -> Card fails { std.json.Bad } {
     let card = row.decode<Card>()?
     let released = row.str_or("released", "") ?? ""
     card.premiere = .None
-    if (try std.time.parse_rfc3339(released)) is .Ok(date) { card.premiere = .Some(date.ns / 1000000000) }
-    let country = row.str_or("country", "") ?? ""
+    if !released.is_empty() && (try std.time.parse_rfc3339(released)) is .Ok(date) { card.premiere = .Some(date.ns / 1000000000) }
     card.anime = card.kind == "anime" || card.id.starts_with("kitsu:") || (card.genres is .Some(tags) &&
-        (tags.contains("Anime") || (tags.contains("Animation") && country.contains("Japan"))))
+        (tags.contains("Anime") || (tags.contains("Animation") && (row.str_or("country", "") ?? "").contains("Japan"))))
     // Keep inline episodes opaque until a title is opened. A grid can hold thousands of them.
     if !card.videos.starts_with("[") { card.videos = "null" }
-    let rating = std.json.Cursor.new(card.rating)
-    if rating.kind()? == .Number { card.rating = std.json.encode(card.rating) }
-    else if rating.kind()? != .Str { card.rating = "null" }
+    let rating = std.json.Cursor.new(card.rating).kind()?
+    if rating == .Number { card.rating = std.json.encode(card.rating) }
+    else if rating != .Str { card.rating = "null" }
     move card
 }
 
@@ -54,6 +57,8 @@ priv struct Details {
     trailers: Vec<Source>,
     language: str,
     country: str,
+    tmdb: u64 = 0,
+    tvdb: u64 = 0,
 }
 
 priv fn credits(meta: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
@@ -71,8 +76,13 @@ priv fn credits(meta: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Ba
 priv fn metadata(data: [u8]) -> Details fails { std.json.Bad } {
     if data.len() > 6291456 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { fail invalid() }
-    let row = root.field("meta")?
+    // next_field validates the envelope once and keeps the large episode list in a bounded cursor.
+    let meta: Option<std.json.Cursor> = .None
+    while docs.next_field()? is .Some(field) {
+        if meta.is_none() && field.key_eq("meta") { meta = .Some(field.value) }
+    }
+    if !docs.at_end() { fail invalid() }
+    let .Some(row) = meta else { fail invalid() }
     let card = read_card(row)?
     if !valid(card) { fail invalid() }
     let trailers: Vec<Source> = []
@@ -83,8 +93,8 @@ priv fn metadata(data: [u8]) -> Details fails { std.json.Bad } {
     let details = Details {
         item: move card, directors: credits(row, "director") ?? [], cast: credits(row, "cast") ?? [],
         trailers: move trailers, language: move language, country: row.str_or("country", "") ?? "",
+        tmdb: numeric_id(row, "moviedb_id"), tvdb: numeric_id(row, "tvdb_id"),
     }
-    if !docs.at_end() { fail invalid() }
     move details
 }
 
@@ -98,9 +108,21 @@ priv struct Page {
 priv fn page(data: [u8], skip: u64) -> Page fails { std.json.Bad } {
     if data.len() > 6291456 { fail invalid() }
     let docs = std.json.Cursor.new(data)
-    let .Some(root) = docs.next_doc()? else { fail invalid() }
-    let rows = root.opt_field("metas")? ?? root.field("metasDetailed")?
-    let more = root.bool_or("hasMore", true)?
+    let metas: Option<std.json.Cursor> = .None
+    let detailed: Option<std.json.Cursor> = .None
+    let has_more: Option<bool> = .None
+    while docs.next_field()? is .Some(field) {
+        if metas.is_none() && field.key_eq("metas") { metas = .Some(field.value) }
+        else if detailed.is_none() && field.key_eq("metasDetailed") { detailed = .Some(field.value) }
+        else if has_more.is_none() && field.key_eq("hasMore") {
+            has_more = .Some(field.value.kind()? == .Null || field.value.as_bool()?)
+        }
+    }
+    if !docs.at_end() { fail invalid() }
+    let rows = if metas is .Some(list) && list.kind()? != .Null { list } else {
+        let .Some(list) = detailed else { fail invalid() }
+        list
+    }
     let items: Vec<Card> = []
     let received = 0u64
     loop {
@@ -112,8 +134,8 @@ priv fn page(data: [u8], skip: u64) -> Page fails { std.json.Bad } {
         if !valid(card) { continue }
         items.push(move card)
     }
-    if !docs.at_end() || (received > 0 && items.is_empty()) || skip > std.u64.MAX - received { fail invalid() }
-    let next: Option<u64> = if more && received > 0 { .Some(skip + received) } else { .None }
+    if (received > 0 && items.is_empty()) || skip > std.u64.MAX - received { fail invalid() }
+    let next: Option<u64> = if (has_more ?? true) && received > 0 { .Some(skip + received) } else { .None }
     Page { items: move items, received, next_skip: next }
 }
 
@@ -160,4 +182,14 @@ test "malformed catalogs cannot masquerade as an empty page" {
         assert (try page(data, 0)).is_err()
     }
     assert page(r#"{"metas":[]}"#, 0)?.items.is_empty()
+}
+
+test "catalog envelopes keep priority, escaped names and strict trailing validation" {
+    let data = r#"{"metasDetailed":[],"hasMore":null,"met\u0061s":[{"type":"movie","id":"a","name":"A"}]}"#
+    assert page(data, 9)?.next_skip == .Some(10)
+    assert page(r#"{"metas":null,"metasDetailed":[]}"#, 0)?.items.is_empty()
+    assert (try page(r#"{"metas":[],"hasMore":2}"#, 0)).is_err()
+    let title = r#"{"meta":{"type":"series","id":"s","name":"S"},"meta":null}"#
+    assert metadata(title)?.item.id == "s"
+    assert (try metadata("$title null")).is_err()
 }

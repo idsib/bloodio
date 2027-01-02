@@ -41,8 +41,9 @@ bash scripts/test.sh --player-check
 
 The first command verifies both package locks and builds the artwork and
 optimized app in `.build/desktop`. The second also checks and lints Blood,
-runs release-mode tests and captures native Home, profile and player
-screens in `.build/`. Use a desktop session with the platform renderer
+runs release-mode tests and captures native Home, profile, Settings and
+player screens in `.build/`. The fixtures exercise shelf scrolling, search
+focus, Recents dismissal and the 10-second seek button. Use a desktop session with the platform renderer
 available. On macOS, a separate fixture checks migration in a temporary home.
 
 - `--player-check` exercises the linked libmpv runtime with a generated
@@ -50,8 +51,9 @@ available. On macOS, a separate fixture checks migration in a temporary home.
   loading and end-of-file handling. No external mpv is used.
 - `--vault-check` writes, reads, changes and deletes an isolated test
   credential in the operating system's credential store.
-- `--live` contacts Cinemeta, Anime Kitsu, OpenSubtitles and a fixed public
-  GitHub fixture for browsing, search, pagination, metadata and byte ranges.
+- `--live` contacts Cinemeta, Anime Kitsu, AniZip, OpenSubtitles and a fixed
+  public GitHub fixture for browsing, search, pagination, ID mapping,
+  metadata and byte ranges.
 
 For focused work, run `blood test -k 'test name'` in `Core/` with the
 matching compiler and native environment. Keep provider art, user profiles
@@ -66,7 +68,7 @@ CI runs it natively on every packaged target.
 
 `scripts/runtime.py` prepares the pinned libmpv 0.42.0 runtime during
 `scripts/core.sh`: a locally linked dylib from pinned upstream MPVKit
-archives on macOS, the upstream LGPL archive on Windows, and Inter 4.1
+archives and zimg 3.0.6 on macOS, the upstream LGPL archive on Windows, and Inter 4.1
 fonts off macOS. Linux links the system `libmpv-dev`. `scripts/package.sh
 --player-check --live` runs checks and creates the native installer and
 archive in `dist/`. See [releasing](docs/releasing.md) for platform

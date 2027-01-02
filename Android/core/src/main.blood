@@ -1,0 +1,698 @@
+namespace app
+
+@derive(std.Json)
+priv struct Recent {
+    card: Card
+    video: str
+    seconds: u64
+}
+
+@derive(std.Json)
+priv struct Profile {
+    remember: bool = true
+    resume: bool = true
+    recommendations: bool = true
+    avatar: Option<u64> = .None
+    recent: Vec<Recent> = []
+    name: str = "Home"
+    saved: Vec<Card> = []
+    searches: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Library {
+    prefs: Preferences = Preferences {}
+    addons: Vec<Installed> = []
+    selected: str = ""
+    server_url: str = ""
+    es: bool = false
+    cinema: bool = true
+    kitsu: bool = true
+    people: Vec<Profile> = [Profile {}]
+    active: u64 = 0
+    light: bool = false
+    autoplay: bool = true
+    speed: u64 = 1
+    caption_size: u64 = 1
+    shadow: bool = false
+}
+
+priv struct Entry {
+    season: Option<u64> = .None
+    episode: Option<u64> = .None
+    released: i64 = 0
+    provider: str = ""
+    label: str
+    value: str
+}
+
+pub struct State {
+    lookup: Lookup = Lookup {}
+    manager: Manager = Manager {}
+    server: Server = Server {}
+    server_menu: u64 = 9
+    server_post: str = ""
+    server_done: Vec<str> = []
+    custom: Vec<Card> = []
+    custom_done: bool = false
+    subtitles_done: bool = false
+    subtitles: Vec<Caption> = []
+    icon: u64 = 9
+    apply: u64 = 9
+    tv: bool = false
+    now: i64 = 0
+    version: str = ""
+    build: u64 = 0
+    clock: OverlayClock = OverlayClock {}
+    clock_ns: u64 = 0
+    spot_ticks: u64 = 0
+    player_tab: u64 = 0
+    language_slot: u64 = 9
+    language_filter: str = ""
+    profile_confirm: bool = false
+    integration_tab: u64 = 0
+    resume_lookup: bool = false
+    upcoming: str = ""
+    following: Vec<Entry> = []
+    provider: str = ""
+    loaded: bool = false
+    library: Library = Library {}
+    screen: str = "profiles"
+    section: str = "Home"
+    input: str = ""
+    query: str = ""
+    movie: Vec<Card> = []
+    series: Vec<Card> = []
+    anime: Vec<Card> = []
+    anime_done: bool = false
+    more: bool = false
+    movie_skip: u64 = 0
+    series_skip: u64 = 0
+    movies_done: bool = false
+    series_done: bool = false
+    detail: Option<Card> = .None
+    episodes: Vec<Entry> = []
+    links: Vec<Entry> = []
+    request: str = ""
+    video: str = ""
+    addon: str = ""
+    error: str = ""
+    hero: u64 = 0
+}
+
+@derive(Eq)
+pub enum Msg {
+    Load(str)
+    Choose(u64)
+    Go(str)
+    Back
+    Theme
+    Data(bool, str)
+    More
+    ClearSearch
+    Avatar(u64)
+    Autoplay
+    Speed
+    CaptionSize
+    Shadow
+    ResumeEpisodes(str)
+    Anime(str)
+    Edit(str)
+    Submit
+    Search(str)
+    Find
+    Endpoint
+    ServerData(str,str)
+    Menu(u64)
+    Root(str)
+    Apply(u64,u64)
+    Posted(bool)
+    Setting(str)
+    Icon(u64)
+    Applied(str)
+    Install(str)
+    Installed(str)
+    Pick(str)
+    Confirm(str)
+    RemoveAddon(str)
+    Custom(str)
+    Captions(str)
+    Type(str)
+    Suggest(str)
+    Matches(bool,str)
+    Dismiss
+    Details(u64, u64)
+    Save
+    Episode(u64)
+    Select(u64)
+    Continue(u64)
+    Remove(u64)
+    Progress(str)
+    Result(str)
+    Queued(str)
+    File
+    Step
+    Retry
+    PlayerTab(u64)
+    VolumeUp
+    VolumeDown
+    LanguageSlot(u64)
+    PickLanguage(u64, str)
+    LanguageFilter(str)
+    ProfileConfirm(bool)
+    DeleteProfile
+    UiLanguage(bool)
+    ThemeDark(bool)
+    Startup(u64)
+    IntegrationTab(u64)
+    ClockTick
+}
+
+priv fn spotlight_count(s: State) -> u64 {
+    if spotlight_group(s) == 1 { s.series.len() } else if spotlight_group(s) == 3 { s.anime.len() } else { s.movie.len() }
+}
+
+// Blood-MP's overlay clock batches time-only redraws; urgent input skips the wait.
+priv fn clock_tick(mut s: State, now_ns: u64) {
+    s.clock_ns = now_ns
+    mark_time_dirty(mut s.clock)
+    if !render_due(s.clock, now_ns) { return }
+    mark_synced(mut s.clock, now_ns)
+    if s.screen != "board" || s.section != "Home" || !s.library.prefs.board || !s.library.prefs.spotlight {
+        s.spot_ticks = 0
+        return
+    }
+    let count = spotlight_count(s)
+    if count < 2 { s.hero = 0; s.spot_ticks = 0; return }
+    s.spot_ticks += 1
+    if s.spot_ticks >= 7 {
+        s.spot_ticks = 0
+        s.hero = (s.hero + 1) % count
+    }
+}
+
+priv fn rate(index: u64) -> str {
+    let rates = ["0.5", "1", "1.25", "1.5", "1.75", "2", "4"]
+    rates[index%7].clone()
+}
+
+priv fn options(s: State) -> str {
+    "${rate(s.library.speed)},${s.library.caption_size%3},${s.library.shadow},${std.json.encode(s.library.prefs)}"
+}
+
+priv fn argument(value: str) -> str { "[${std.json.encode(value)}]" }
+
+priv fn save(s: State, mut cmds: native.Cmds<Msg>) {
+    cmds.save("library", std.json.encode(s.library))
+}
+
+priv fn choose(mut s: State, i: u64) {
+    if i >= s.library.people.len() { return }
+    restore_source(mut s)
+    s.library.active = i
+    s.screen = "board"
+    s.section = section_name(false, s.library.prefs.startup%3)
+    s.input = ""
+    s.error = ""
+    s.detail = .None
+    s.links.clear()
+    s.episodes.clear()
+    if !s.query.is_empty() { reset(mut s, "") }
+}
+
+priv fn reset(mut s: State, move q: str) {
+    s.query = move q
+    s.movie.clear()
+    s.series.clear()
+    s.movies_done = false
+    s.movie_skip = 0
+    s.series_skip = 0
+    s.more = false
+    s.series_done = false
+    s.hero = 0
+}
+
+priv fn catalog_path(kind: str, query: str, skip: u64 = 0) -> str {
+    if query.is_empty() && skip > 0 { return "/top/catalog/$kind/top/skip=$skip.json" }
+    if query.is_empty() { return "/top/catalog/$kind/top.json" }
+    let buf = std.bytes.Bytes.new()
+    encode(mut buf, query, false)
+    let q = buf.to_str() ?? ""
+    "/catalog/$kind/top/search=$q.json"
+}
+
+// Keep only the card fields used by Android. Fetch episode lists on demand.
+priv fn merge_cards(mut cards: Vec<Card>, move rows: Vec<Card>, kind: str, next: u64) -> u64 {
+    let count = cards.len()
+    let ids = std.BTreeSet.new<str>()
+    for card in cards { let _ = ids.insert(card.id.clone()) }
+    for card in move rows {
+        if cards.len() >= 500 { break }
+        if kind == "custom" {
+            if !imdb(card.id) || (card.kind != "series" && card.kind != "movie") { continue }
+        } else if kind == "anime" {
+            if card.id.len() > 24 || !digits(card.id.strip_prefix("kitsu:") ?? "") || (card.kind != "series" && card.kind != "movie") { continue }
+        } else if card.kind != kind || !imdb(card.id) { continue }
+        if !ids.insert(card.id.clone()) { continue }
+        card.videos = "null"
+        card.hints = .None
+        card.logo = .None
+        card.description = if card.description is .Some(text) { .Some(shortened(text, 320)) } else { .None }
+        cards.push(move card)
+    }
+    if cards.len() == count || cards.len() >= 500 { 0 } else { next }
+}
+
+priv fn entries(body: str, series: bool, id: str) -> Vec<Entry> fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    let rows = if series { doc.field("meta")?.field("videos")? } else { doc.field("streams")? }
+    let list: Vec<Entry> = []
+    let seen = std.BTreeSet.new<str>()
+    while list.len() < (if series { 1000u64 } else { 60u64 }) {
+        let .Some(row) = rows.next_elem()? else { break }
+        if series {
+            let video = row.str_or("id", "") ?? ""
+            let fields = video.split(":")
+            if fields.len() != 3 || !digits(fields[1]) || !digits(fields[2]) || video.len() > 64 { continue }
+            let anime = id.starts_with("kitsu:")
+            if anime {
+                if fields[0] != "kitsu" || id != "kitsu:${fields[1]}" { continue }
+            } else if fields[0] != id { continue }
+            let season = if anime { 1u64 } else { std.num.parse_u64(fields[1]) ?? std.u64.MAX }
+            let episode = std.num.parse_u64(fields[2]) ?? std.u64.MAX
+            if season >= 4294967294u64 || episode > 4294967295u64 || !seen.insert(video.clone()) { continue }
+            let date = row.str_or("released", "") ?? ""
+            let released = if (try std.time.parse_rfc3339(date)) is .Ok(t) { t.ns / 1000000000 } else { 0i64 }
+            let title = shortened(row.str_or("title", "") ?? "", 100)
+            list.push(Entry { season: .Some(season), episode: .Some(episode), released, label: "S$season  E${fields[2]}    $title", value: move video })
+        } else {
+            let url = row.str_or("url", "") ?? ""
+            if !url.starts_with("https://") || url.len() > 4096 { continue }
+            let name = row.str_or("name", "Play") ?? "Play"
+            let info = row.str_or("title", "") ?? ""
+            list.push(Entry { provider: name.clone(), label: shortened("$name   $info", 120), value: move url })
+        }
+    }
+    if series { list.sort_by_key { item => sequence(item) } }
+    move list
+}
+
+// Use Desktop season order and never cross into specials or unaired episodes.
+priv fn following_id(rows: Vec<Entry>, id: str, now: i64) -> str {
+    let .Some(i) = rows.find_index { row => row.value == id } else { return "" }
+    if i+1 >= rows.len() || (rows[i].season ?? 0) == 0 { return "" }
+    let next = rows[i+1]
+    if (next.season ?? 0) == 0 || next.released > now { return "" }
+    next.value.clone()
+}
+
+priv fn clear_queue(mut s: State) {
+    s.resume_lookup = false
+    s.upcoming = ""
+    s.following.clear()
+    s.provider = ""
+}
+
+priv fn sources(mut s: State, id: str) {
+    clear_queue(mut s)
+    s.subtitles_done = false
+    s.subtitles.clear()
+    s.video = id.clone()
+    s.links.clear()
+    if !s.library.prefs.streams || s.addon.is_empty() { s.screen = "Addons"; s.input = ""; return }
+    s.request = "streams"
+    s.screen = "streams"
+}
+
+priv fn back(mut s: State) {
+    s.error = ""
+    s.input = ""
+    s.request = ""
+    s.more = false
+    clear_queue(mut s)
+    s.manager = Manager {}
+    if s.screen == "Streaming" { s.server = Server {}; s.server_post = ""; s.server_menu = 9 }
+    if s.screen == "Language" { s.screen = "Player"; s.language_filter = ""; return }
+    if s.screen == "Add-on" { s.screen = "Addons"; return }
+    if s.screen == "Addons" && s.detail.is_some() { s.screen = "detail"; return }
+    if preference_page(s.screen) || s.screen == "Avatar" {
+        if s.screen == "Manage Profiles" { s.profile_confirm = false }
+        s.screen = "Settings"
+        return
+    }
+    if s.screen == "streams" {
+        s.links.clear()
+        s.screen = if s.detail.is_some() { "detail" } else { "board" }
+        if s.detail is .Some(card) && card.kind == "series" && s.episodes.is_empty() { s.request = "episodes" }
+    } else if s.screen == "board" && s.section != "Home" {
+        if !s.query.is_empty() && (s.section == "Movies" || s.section == "Series") { s.section = "Search"; return }
+        s.section = "Home"
+        if !s.query.is_empty() { reset(mut s, "") }
+    } else if s.screen == "board" || s.screen == "New profile" || s.screen == "Rename" {
+        s.screen = "profiles"
+    } else {
+        s.detail = .None
+        s.episodes.clear()
+        s.screen = "board"
+    }
+}
+
+priv fn delete_profile(mut s: State) {
+    if s.library.people.len() <= 1 || !s.profile_confirm { s.profile_confirm = false; return }
+    let i = s.library.active
+    if (try s.library.people.remove(i)).is_err() { s.profile_confirm = false; return }
+    if s.library.active >= s.library.people.len() { s.library.active = s.library.people.len() - 1 }
+    clear_queue(mut s)
+    s.detail = .None
+    s.episodes.clear()
+    s.lookup = Lookup {}
+    s.input = ""
+    s.profile_confirm = false
+    restore_source(mut s)
+}
+
+priv fn progress(mut s: State, seconds: u64) {
+    let .Some(card) = s.detail else { return }
+    let i = s.library.active
+    if !s.library.people[i].remember { return }
+    s.library.people[i].recent.retain { row => row.card.id != card.id }
+    if seconds == 0 { return }
+    if s.library.people[i].recent.len() >= 12 { s.library.people[i].recent.drop_front(1) }
+    let item = card.clone()
+    item.videos = "null"
+    s.library.people[i].recent.push(Recent { card: move item, video: s.video.clone(), seconds })
+}
+
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .Load(payload) => {
+            s.tv = payload.starts_with("tv")
+            let fields = payload.split("\n")
+            if fields.len() != 5 { s.loaded = true; return }
+            s.now = std.num.parse_i64(fields[1]) ?? 0
+            s.version = fields[2].clone()
+            s.build = std.num.parse_u64(fields[3]) ?? 0
+            let body = fields[4]
+            if (try std.json.decode<Library>(body)) is .Ok(lib) && lib.people.len() > 0 && lib.people.len() <= 8 && lib.active < lib.people.len() { s.library = move lib }
+            s.loaded = true
+        }
+        .Choose(i) => { choose(mut s, i); save(s, mut cmds) }
+        .Icon(index) => if index < 3 { s.apply = index }
+        .Applied(value) => {
+            s.icon = std.num.parse_u64(value) ?? 0
+            if s.apply < 3 && s.apply != s.icon { s.error = "Unable to update launcher" }
+            s.apply = 9
+        }
+        .Endpoint => {
+            let url = if s.input.is_empty() { s.library.server_url.clone() } else { s.input.trim() }
+            if !url.starts_with("https://") || url.contains("?") || url.contains("#") || url.contains("@") || url.len() > 2048 {
+                s.error = "Enter an HTTPS server without credentials or query"
+                return
+            }
+            s.library.server_url = url.strip_suffix("/") ?? url.clone()
+            s.input = ""
+            cmds.blur()
+            save(s,mut cmds)
+            refresh(mut s)
+        }
+        .Menu(slot) => s.server_menu = if s.server_menu == slot { 9 } else { slot }
+        .Root(text) => s.server.root = move text
+        .ServerData(key,body) => {
+            if s.server.pending == 0 || s.server_done.contains(key) { return }
+            s.server.pending -= 1
+            if (try parse_server(mut s.server,key,std.bytes.of_str(body))).is_err() {
+                if key == "settings" { s.error = "Could not load server settings" } else { s.server.partial = true }
+            }
+            s.server_done.push(move key)
+        }
+        .Apply(slot,index) => {
+            let .Some(payload) = server_change(s.server,slot,index) else { s.error = "Invalid server option"; return }
+            s.server_menu = 9
+            s.server_post = move payload
+            s.server.pending = 1
+        }
+        .Posted(ok) => {
+            s.server_post = ""
+            s.server.pending = 0
+            if ok { refresh(mut s) } else { s.error = "Server rejected this change" }
+        }
+        .Setting(key) => { setting(mut s,key); save(s,mut cmds) }
+        .PlayerTab(tab) => if tab < 4 { s.player_tab = tab }
+        .VolumeUp => {
+            let p = s.library.prefs.clone()
+            p.volume = std.num.min(p.volume + 10, 100)
+            s.library.prefs = move p
+            save(s, mut cmds)
+        }
+        .VolumeDown => {
+            let p = s.library.prefs.clone()
+            p.volume = if p.volume >= 10 { p.volume - 10 } else { 0 }
+            s.library.prefs = move p
+            save(s, mut cmds)
+        }
+        .LanguageSlot(slot) => if slot < 4 {
+            s.language_slot = slot
+            s.language_filter = ""
+            s.error = ""
+            s.input = ""
+            s.player_tab = if slot < 2 { 0 } else { 1 }
+            s.screen = "Language"
+        }
+        .PickLanguage(slot, code) => {
+            choose_language(mut s, slot, move code)
+            s.screen = "Player"
+            s.language_filter = ""
+            save(s, mut cmds)
+        }
+        .LanguageFilter(text) => s.language_filter = move text
+        .ProfileConfirm(on) => s.profile_confirm = on && s.library.people.len() > 1
+        .DeleteProfile => { delete_profile(mut s); save(s, mut cmds) }
+        .UiLanguage(es) => { s.library.es = es; save(s, mut cmds) }
+        .ThemeDark(dark) => { s.library.light = !dark; save(s, mut cmds) }
+        .Startup(i) => {
+            let p = s.library.prefs.clone()
+            p.startup = i % 3
+            s.library.prefs = move p
+            save(s, mut cmds)
+        }
+        .IntegrationTab(tab) => if tab < 2 { s.integration_tab = tab }
+        .ClockTick => clock_tick(mut s, s.clock_ns + 1000000000)
+        .Install(base) => install(mut s,base)
+        .Installed(body) => { installed(mut s,body); save(s,mut cmds) }
+        .Pick(base) => { select_source(mut s,base); save(s,mut cmds) }
+        .Confirm(key) => s.manager.confirm = move key
+        .RemoveAddon(key) => { uninstall(mut s,key); save(s,mut cmds) }
+        .Captions(body) => {
+            s.subtitles_done = true
+            s.subtitles = captions(body,s.library.prefs) ?? []
+        }
+        .Custom(body) => {
+            if (try page(std.bytes.of_str(body),0)) is .Ok(p) {
+                let _ = merge_cards(mut s.custom,move p.items,"custom",0)
+            }
+            s.custom_done = true
+        }
+        .Go(dest) => {
+            if dest == "Streaming" && !s.library.server_url.is_empty() { refresh(mut s) }
+            if dest != "Manage Profiles" { s.profile_confirm = false }
+            if dest == "Language" { s.language_filter = "" }
+            s.language_filter = ""
+            s.lookup = Lookup {}
+            s.more = false
+            s.error = ""
+            s.input = ""
+            if dest == "Discover" || dest == "Anime" || dest == "Home" || dest == "Movies" || dest == "Series" || dest == "Library" {
+                s.screen = "board"
+                s.section = move dest
+                if !s.query.is_empty() && (s.section == "Home" || s.section == "Library") { reset(mut s, "") }
+            } else { s.screen = move dest }
+        }
+        .Back => {
+            if s.lookup.open && s.screen == "board" { s.lookup = Lookup {}; cmds.call("device","restore","[]") }
+            else { back(mut s) }
+            cmds.blur()
+        }
+        .Dismiss => { s.lookup = Lookup {}; cmds.blur(); cmds.call("device","restore","[]") }
+        .Find => if s.screen == "board" && !s.lookup.open { edit_query(mut s, "", mut cmds) }
+        .Type(text) => if s.lookup.open { edit_query(mut s, move text, mut cmds) }
+        .Suggest(text) => if s.lookup.open && text == s.lookup.text && !s.lookup.submitted { s.lookup.pending = true }
+        .Matches(series, body) => if s.lookup.open { matches(mut s, series, body) }
+        .Theme => { s.library.light = !s.library.light; save(s, mut cmds) }
+        .Avatar(i) => if i < 12 {
+            s.library.people[s.library.active].avatar = .Some(i)
+            save(s, mut cmds)
+        }
+        .Speed => { s.library.speed = (s.library.speed%7 + 1)%7; save(s, mut cmds) }
+        .CaptionSize => { s.library.caption_size = (s.library.caption_size%3 + 1)%3; save(s, mut cmds) }
+        .Shadow => { s.library.shadow = !s.library.shadow; save(s, mut cmds) }
+        .Autoplay => { s.library.autoplay = !s.library.autoplay; save(s, mut cmds) }
+        .Anime(body) => {
+            if (try page(std.bytes.of_str(body), 0)) is .Ok(p) {
+                let _ = merge_cards(mut s.anime, move p.items, "anime", 0)
+            }
+            s.anime_done = true
+        }
+        .ClearSearch => {
+            s.lookup.hints = SearchHints {}
+            s.library.people[s.library.active].searches.clear()
+            save(s, mut cmds)
+        }
+        .More => s.more = true
+        .Data(series, body) => {
+            let append = s.more && s.section == (if series { "Series" } else { "Movies" })
+            let offset = if !append { 0u64 } else if series { s.series_skip } else { s.movie_skip }
+            if append { s.more = false }
+            let next = 0u64
+            let rows: Vec<Card> = []
+            if (try page(std.bytes.of_str(body), offset)) is .Ok(p) {
+                next = p.next_skip ?? 0
+                rows = move p.items
+            } else if append { s.error = "Unable to load more"; return }
+            s.error = ""
+            if series {
+                s.series_skip = merge_cards(mut s.series, move rows, "series", next)
+                s.series_done = true
+            } else {
+                s.movie_skip = merge_cards(mut s.movie, move rows, "movie", next)
+                s.movies_done = true
+            }
+        }
+        .Edit(text) => s.input = move text
+        .Search(q) => search(mut s, q, mut cmds)
+        .Submit => {
+            let value = s.input.trim()
+            if value.is_empty() { return }
+            s.error = ""
+            if s.screen == "New profile" || s.screen == "Rename" {
+                if value.len() > 54 { s.error = "Use a shorter name."; return }
+                for p in s.library.people { if std.text.lower(p.name) == std.text.lower(value) { s.error = "Name already in use"; return } }
+                if s.screen == "Rename" {
+                    s.library.people[s.library.active].name = move value
+                    s.screen = "profiles"
+                } else if s.library.people.len() < 8 {
+                    let i = s.library.people.len()
+                    s.library.people.push(Profile { name: move value })
+                    choose(mut s, i)
+                }
+                save(s, mut cmds)
+            } else if s.screen == "Add-on" {
+                let .Ok(base) = try value.strip_suffix("/manifest.json") else { s.error = "Enter an HTTPS manifest"; return }
+                if !base.starts_with("https://") || base.len() > 4000 || base.contains("?") || base.contains("#") { s.error = "Invalid manifest address"; return }
+                s.screen = "Addons"
+                install(mut s,base)
+            } else if s.screen == "Open" {
+                if !value.starts_with("https://") { s.error = "Enter an HTTPS video"; return }
+                cmds.call("media", "play", "[${std.json.encode(value)},0,${options(s)}]")
+                s.screen = "board"
+            }
+            s.input = ""
+            cmds.blur()
+        }
+        .File => cmds.call("media", "file", "[${options(s)}]")
+        .Details(group, i) => {
+            s.video = ""
+            let cards = if group == 5 { s.custom } else if group == 4 { s.lookup.hits } else if group == 3 { s.anime } else if group == 2 { s.library.people[s.library.active].saved } else if group == 1 { s.series } else { s.movie }
+            if i >= cards.len() { return }
+            s.detail = .Some(cards[i].clone())
+            s.request = if cards[i].kind == "series" { "episodes" } else { "" }
+            s.episodes.clear()
+            s.error = ""
+            s.screen = "detail"
+        }
+        .Save => {
+            let .Some(card) = s.detail else { return }
+            let i = s.library.active
+            let count = s.library.people[i].saved.len()
+            s.library.people[i].saved.retain { c => c.id != card.id }
+            if count == s.library.people[i].saved.len() {
+                if count >= 100 { s.error = "Library full"; return }
+                let item = card.clone()
+                s.library.people[i].saved.push(move item)
+            }
+            save(s, mut cmds)
+        }
+        .Episode(i) => {
+            let .Some(card) = s.detail else { return }
+            let id = if card.kind == "movie" { card.id.clone() } else if i < s.episodes.len() { s.episodes[i].value.clone() } else { return }
+            sources(mut s, id)
+        }
+        .Continue(i) => {
+            let recent = s.library.people[s.library.active].recent
+            if i >= recent.len() { return }
+            let entry = recent[i].clone()
+            s.detail = .Some(move entry.card)
+            sources(mut s, entry.video)
+        }
+        .Remove(i) => {
+            let active = s.library.active
+            if i >= s.library.people[active].recent.len() { return }
+            let id = s.library.people[active].recent[i].card.id.clone()
+            s.library.people[active].recent.retain { row => row.card.id != id }
+            save(s, mut cmds)
+        }
+        .Progress(position) => {
+            if s.screen != "streams" { return }
+            if position == "next" && !s.following.is_empty() {
+                progress(mut s, 0)
+                s.subtitles.clear()
+                s.subtitles_done = false
+                s.video = s.upcoming.clone()
+                s.links = std.mem.replace(mut s.following, [])
+                s.upcoming = following_id(s.episodes, s.video, s.now)
+                save(s, mut cmds)
+                return
+            }
+            clear_queue(mut s)
+            let fields = position.split("/")
+            if fields.len() != 2 || !digits(fields[0]) || !digits(fields[1]) { return }
+            let seconds = std.num.parse_u64(fields[0]) ?? 0
+            let duration = std.num.parse_u64(fields[1]) ?? 0
+            progress(mut s, if completed(seconds, duration) { 0 } else { seconds })
+            save(s, mut cmds)
+        }
+        .Select(i) => if i < s.links.len() {
+            s.provider = s.links[i].provider.clone()
+            s.upcoming = following_id(s.episodes, s.video, s.now)
+            if !s.library.autoplay { s.upcoming = "" }
+            else if s.episodes.is_empty() && s.detail is .Some(card) && card.kind == "series" { s.resume_lookup = true }
+            let start = 0u64
+            for row in s.library.people[s.library.active].recent {
+                if row.video == s.video { start = row.seconds; break }
+            }
+            if !s.library.people[s.library.active].resume { start = 0 }
+            cmds.call("media", "play", "[${std.json.encode(s.links[i].value)},$start,${options(s)},${std.json.encode(s.subtitles)}]")
+        }
+        .ResumeEpisodes(body) => {
+            s.resume_lookup = false
+            let .Some(card) = s.detail else { return }
+            s.episodes = entries(body, true, card.id) ?? []
+            s.upcoming = following_id(s.episodes, s.video, s.now)
+        }
+        .Queued(body) => {
+            if s.upcoming.is_empty() { return }
+            let links = entries(body, false, "") ?? []
+            let .Some(i) = links.find_index { item => item.provider == s.provider } else { s.upcoming = ""; return }
+            let .Some(j) = s.episodes.find_index { row => row.value == s.upcoming } else { return }
+            cmds.call("media", "queue", "[${std.json.encode(links[i].value)},${std.json.encode(s.episodes[j].label)}]")
+            s.following = move links
+        }
+        .Result(body) => {
+            let .Some(card) = s.detail else { return }
+            let series = s.request == "episodes"
+            let rows = entries(body, series, card.id) ?? []
+            if rows.is_empty() { s.error = "No compatible results. Check the provider." }
+            if series { s.episodes = move rows } else { s.links = move rows }
+            s.request = ""
+        }
+        .Step => {
+            let count = spotlight_count(s)
+            if count > 1 { s.hero = (s.hero + 1) % count; s.spot_ticks = 0 }
+        }
+        .Retry => {
+            s.error = ""
+            if s.screen == "detail" { s.request = "episodes" }
+            else if s.screen == "streams" { s.request = "streams" }
+            else { s.custom_done = false; if s.anime.is_empty() { s.anime_done = false }; let q = s.query.clone(); reset(mut s, move q) }
+        }
+    }
+}

@@ -6,6 +6,14 @@ cmp "$contents/Info.plist" Resources/Info.plist
 codesign --verify --deep --strict --verbose=2 "$app"
 file="$contents/MacOS/Bloodio"
 [[ $(lipo -archs "$file") == "$(uname -m)" ]]
+[[ $(lipo -archs "$contents/MacOS/bloodio-peer") == "$(uname -m)" ]]
+cmp "$contents/Resources/Peer.NOTICE" .build/desktop/Peer.NOTICE
+for font in {Inter,OpenSans,Roboto}; do
+  cmp "$contents/Resources/$font.OFL" ".build/desktop/$font.OFL"
+  for weight in Regular Bold; do
+    cmp "$contents/Resources/CaptionFonts/$font-$weight.ttf" ".build/desktop/CaptionFonts/$font-$weight.ttf"
+  done
+done
 [[ $(otool -l "$file" | awk '$1 == "minos" {print $2}') == 15.0 ]]
 lib="$contents/Frameworks/libmpv.dylib"
 [[ $(lipo -archs "$lib") == "$(uname -m)" ]]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the two-color artwork with the macOS command line tools."""
+"""Reproduce the two-color artwork and macOS icon."""
 from pathlib import Path
 from subprocess import run, DEVNULL
 from tempfile import TemporaryDirectory
@@ -52,6 +52,10 @@ def png(name, width, height, path=None):
             assert all(saved.getpixel((x, y))[3] == 0 for x in (0, width - 1) for y in (0, height - 1)), name
 
 
+def mac_icon(path, size, _tile_alpha):
+    png("app-icon", size, size, path)
+
+
 cherry = master("symbol")
 letters = master("wordmark")
 lockup = placed(-4, 1, 0.57, cherry) + placed(150, 30, 1, letters)
@@ -77,9 +81,11 @@ run(["sips", "-s", "dpiHeight", "144", "-s", "dpiWidth", "144", root / "installe
 with TemporaryDirectory() as temp:
     icons = Path(temp) / "Bloodio.iconset"
     icons.mkdir()
+    with Image.open(root / "app-icon.png") as original:
+        alpha = original.getchannel("A")
     for size in (16, 32, 128, 256, 512):
         for scale, suffix in [(1, ""), (2, "@2x")]:
-            png("app-icon", size * scale, size * scale, icons / f"icon_{size}x{size}{suffix}.png")
+            mac_icon(icons / f"icon_{size}x{size}{suffix}.png", size * scale, alpha)
     run(["iconutil", "-c", "icns", icons, "-o", root / "Bloodio.icns"], check=True)
 with Image.open(root / "app-icon.png") as icon:
     icon.convert("RGBA").save(root.parents[1] / "Core/Bloodio.ico", sizes=[(i, i) for i in (16, 24, 32, 48, 64, 128, 256)])

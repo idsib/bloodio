@@ -1,0 +1,66 @@
+namespace bloodio
+
+// Adapted from abeb021/blood-mp src/player.blood at 08d24bdcb4bc8a3198e5d5d892e4c266d68c34e1.
+// Copyright (c) 2026 Albert (abeb021), MIT. See docs/licenses/blood-mp.LICENSE.
+// BloodUI presents video independently of the overlay clock.
+priv const TIME_RENDER_INTERVAL_NS: u64 = 125000000
+
+priv struct OverlayClock {
+    last_render_ns: u64 = 0,
+    has_rendered: bool = false,
+    render_dirty: bool = false,
+    render_urgent: bool = false,
+}
+
+priv fn mark_dirty(mut s: OverlayClock) {
+    s.render_dirty = true
+    s.render_urgent = true
+}
+
+/// Mark a time-only progress change dirty; it may be coalesced with other
+/// time updates instead of forcing an immediate redraw.
+priv fn mark_time_dirty(mut s: OverlayClock) {
+    s.render_dirty = true
+}
+
+/// Record that the overlay was synchronized at `now_ns` (or that nothing
+/// needed drawing/clearing because the controller is hidden).
+priv fn mark_synced(mut s: OverlayClock, now_ns: u64) {
+    s.last_render_ns = now_ns
+    s.has_rendered = true
+    s.render_dirty = false
+    s.render_urgent = false
+}
+
+/// True when a render is allowed at `now_ns`: urgent changes draw immediately,
+/// time-only changes wait at least `TIME_RENDER_INTERVAL_NS` between frames.
+priv fn render_due(s: OverlayClock, now_ns: u64) -> bool {
+    if !s.render_dirty { return false }
+    if s.render_urgent || !s.has_rendered { return true }
+    let since = if now_ns >= s.last_render_ns { now_ns - s.last_render_ns } else { 0 }
+    since >= TIME_RENDER_INTERVAL_NS
+}
+
+// Adapt blood-mp's two-stage observation to Bloodio's numeric and NODE properties.
+// Position, tracks, buffering and video geometry must be available during startup.
+priv fn install_deferred_observes(mut m: Mpv) needs { Media } {
+    if !m.observes_pending { return }
+    m.observes_pending = false
+    let ctx = m.ctx
+    let _ = Media.observe(ctx, 10, c"chapter-list", 6)
+    let _ = Media.observe(ctx, 11, c"hwdec-current", 1)
+    let _ = Media.observe(ctx, 12, c"demuxer-cache-duration", 5)
+    let _ = Media.observe(ctx, 15, c"cache-buffering-state", 4)
+}
+
+test "blood-mp overlay batches timeline changes but seek and input remain immediate" {
+    let c = OverlayClock {}
+    mark_time_dirty(mut c)
+    assert render_due(c, 100)
+    mark_synced(mut c, 100)
+    assert !render_due(c, 500000000)
+    mark_time_dirty(mut c)
+    assert !render_due(c, 99) && !render_due(c, 100000000) && render_due(c, 125000100)
+    mark_dirty(mut c)
+    assert render_due(c, 101)
+}

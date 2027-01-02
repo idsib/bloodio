@@ -1,5 +1,10 @@
 namespace bloodio
 
+priv const SPEED_PANEL: u64 = 5
+priv const INFO_PANEL: u64 = 6
+priv const STATS_PANEL: u64 = 7
+priv const SPEEDS: [str; 7] = ["0.5", "1", "1.25", "1.5", "1.75", "2", "4"]
+
 @derive(Copy)
 priv enum PlayerMsg {
     Stop
@@ -8,13 +13,18 @@ priv enum PlayerMsg {
     Scrub { ratio: f32, commit: bool }
     Wake
     Panel(u64)
+    Speed(u64)
+    RetryPeer
     Delay(i64)
+    AudioDelay(i64)
     Size(i64)
     Mute
     Skip
+    Previous
     Next
     CancelNext
     Volume(i64)
+    Level(f32)
     Audio(u64)
     Subtitle(u64)
     ProviderSubtitle(u64)
@@ -41,9 +51,20 @@ priv struct PlayerUi {
     start: u64 = 0,
     local: bool = false,
     peer: bool = false,
+    builtin: bool = false,
+    peer_input: str = "",
+    peer_output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    peer_poll: u64 = 0,
+    peers: u64 = 0,
+    transfer: Transfer = Transfer {},
+    interrupted: bool = false,
+    changing: bool = false,
+    delivery: Delivery = .Default,
+    speed: u64 = 1,
     source: Option<u64> = .None,
     attempts: u64 = 0,
     upcoming: Option<Upcoming> = .None,
+    previous: Option<Upcoming> = .None,
     auto: bool = false,
     preloaded: bool = false,
     prepared: Vec<Source> = [],
@@ -51,6 +72,8 @@ priv struct PlayerUi {
     mpv: Mpv = Mpv {},
     cmds: Vec<Command> = [],
     chapters: Vec<Chapter> = [],
+    segments: Vec<Segment> = [],
+    speech: Speech = Speech {},
     decoder: str = "",
     buffered: f64 = 0.0,
     image: ui.ImageId = ui.ImageId.none(),
@@ -58,7 +81,12 @@ priv struct PlayerUi {
     controls: bool = true,
     last_input: u64 = 0,
     preview: Option<f64> = .None,
+    seek_target: Option<f64> = .None,
+    seek_started: u64 = 0,
+    hud_position: f64 = 0.0,
+    overlay: OverlayClock = OverlayClock {},
     delay: i64 = 0,
+    audio_delay: i64 = 0,
     muted: bool = false,
     paused: bool = false,
     position: f64 = 0.0,
@@ -68,6 +96,7 @@ priv struct PlayerUi {
     minimized: bool = false,
     paused_min: bool = false,
     cache: bool = false,
+    cache_percent: u64 = 0,
     seekable: bool = false,
     aid: u64 = 0,
     sid: u64 = 0,
@@ -77,6 +106,7 @@ priv struct PlayerUi {
     audio: Vec<Track> = [],
     subs: Vec<Track> = [],
     last_save: u64 = 0,
+    saved_progress: Option<(u64, u64)> = .None,
     last_progress: u64 = 0,
     error: str = "",
     file_name: str = "",
@@ -99,6 +129,24 @@ priv struct PlayerUi {
 }
 
 priv fn enqueue(mut s: App, move cmd: Command) {
+    // Keep the latest value when several slider or keyboard events arrive in one step.
+    let n = s.player.cmds.len()
+    if n > 0 && cmd.name == "seek" && s.player.cmds[n - 1].name == "seek" {
+        let last = s.player.cmds[n - 1]
+        if cmd.second == "absolute+exact" {
+            s.player.cmds[n - 1] = move cmd
+            return
+        }
+        if cmd.second == "relative+exact" && last.second == cmd.second {
+            let delta = (std.num.parse_i64(last.first) ?? 0) + (std.num.parse_i64(cmd.first) ?? 0)
+            s.player.cmds[n - 1].first = "$delta"
+            return
+        }
+    }
+    if cmd.name == "set" && n > 0 && s.player.cmds[n - 1].name == "set" && s.player.cmds[n - 1].first == cmd.first {
+        s.player.cmds[n - 1] = move cmd
+        return
+    }
     if s.player.cmds.len() < 64 { s.player.cmds.push(move cmd) }
 }
 
@@ -283,6 +331,7 @@ priv fn player_query_subtitles(mut s: App) {
 priv fn player_discover(mut s: App) {
     if s.player.sub_discovered || !s.player.active { return }
     s.player.sub_discovered = true
+    request_segments(mut s)
     if !s.player.inline.is_empty() {
         s.player.slots.push(ProviderSlot { order: 0, items: s.player.inline.clone(), done: true })
         rebuild_providers(mut s)
@@ -292,7 +341,7 @@ priv fn player_discover(mut s: App) {
         apply_tracks(mut s)
         return
     }
-    if !s.player.peer && s.player.video_hash.is_empty() && has_subtitle_addon(s) {
+    if !s.player.peer && !s.player.builtin && s.player.video_hash.is_empty() && has_subtitle_addon(s) {
         s.player.sub_hash = true
         s.player.sub_loading = 1
         s.queue.push(Work {
@@ -326,22 +375,44 @@ priv fn cancel_subtitle(mut s: App) {
     s.player.sub_message = ""
 }
 
+priv fn set_volume(mut s: App, value: f64) {
+    if s.player.muted { s.player.muted = false; enqueue(mut s, mpv_property("mute", "no")) }
+    let level = std.f64.clamp(value, 0.0, 100.0)
+    if level == s.player.volume { return }
+    s.player.volume = level
+    enqueue(mut s, mpv_property("volume", "$level"))
+}
+
 priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, Media } {
     if !s.player.active { return }
-    s.player.controls = true
     s.player.last_input = 0
+    if msg is .Wake && s.player.controls { return }
+    s.player.controls = true
     s.redraw = true
     match move msg {
         .Stop => player_stop(mut s)
         .Wake => {}
+        .RetryPeer => if s.player.interrupted && s.player.source is .Some(i) && i < s.detail.sources.len() &&
+            s.detail.sources[i].hash is .Some(hash) && hash == s.player.transfer.hash {
+            let delivery: Delivery = if s.player.builtin { .BuiltIn } else { .Server }
+            choose_source(mut s, i, false, delivery)
+        }
+        .Speed(i) => if i < SPEEDS.len() {
+            if s.player.speed != i {
+                s.player.speed = i
+                enqueue(mut s, mpv_property("speed", SPEEDS[i]))
+            }
+            s.player.panel = 0
+        }
         .Panel(n) => {
-            s.detail.consent = .None
             s.menu = ""
             s.player.panel = if s.player.panel == n { 0 } else { n }
         }
+        .Previous => advance(mut s, true, true)
         .Next => advance(mut s, true)
         .CancelNext => {
             s.player.auto = false
+            s.refresh_art = true
             s.player.prepared.clear()
             s.queue.retain { w => w.job != .Upcoming }
         }
@@ -352,11 +423,11 @@ priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, Media } 
             } else { enqueue(mut s, Command { name: "seek", first: "${mark.target}", second: "absolute+exact" }) }
         }
         .Scrub { ratio, commit } => {
-            if !s.player.seekable || s.player.duration <= 0.0 { return }
-            if ratio < 0.0 { s.player.preview = .None; return }
+            if !s.player.seekable || s.player.duration <= 0.0 || ratio < 0.0 { s.player.preview = .None; return }
             let target = std.f64.clamp(ratio.to_f64(), 0.0, 1.0) * s.player.duration
             if commit {
                 s.player.preview = .None
+                s.player.seek_target = .Some(target)
                 enqueue(mut s, Command { name: "seek", first: "$target", second: "absolute+exact" })
             } else { s.player.preview = .Some(target) }
         }
@@ -369,23 +440,28 @@ priv fn player_msg(mut s: App, move msg: PlayerMsg) needs { std.sys.Fs, Media } 
             s.player.delay = ms
             enqueue(mut s, mpv_property("sub-delay", "${ms.to_f64() / 1000.0}"))
         }
+        .AudioDelay(delta) => {
+            let ms = std.num.clamp(s.player.audio_delay + delta, -10000i64, 10000i64)
+            s.player.audio_delay = ms
+            enqueue(mut s, mpv_property("audio-delay", "${ms.to_f64() / 1000.0}"))
+        }
         .Size(delta) => {
             let size = std.num.clamp(s.p.player.sub_size.to_i64() + delta, 12i64, 96i64).to_u64()
-            s.p.player.sub_size = size
-            s.dirty = true
-            enqueue(mut s, mpv_property("sub-font-size", "$size"))
+            change_caption(mut s, .Size(size))
         }
         .Toggle => {
             s.player.paused = !s.player.paused
             enqueue(mut s, mpv_property("pause", if s.player.paused { "yes" } else { "no" }))
         }
-        .SeekRel(delta) => enqueue(mut s, Command { name: "seek", first: "$delta", second: "relative+exact" })
-        .Volume(delta) => {
-            if s.player.muted { s.player.muted = false; enqueue(mut s, mpv_property("mute", "no")) }
-            let value = std.f64.clamp(s.player.volume + delta.to_f64(), 0.0, 100.0)
-            s.player.volume = value
-            enqueue(mut s, mpv_property("volume", "$value"))
+        .SeekRel(delta) => if s.player.seekable {
+            if s.player.duration > 0.0 {
+                let target = (s.player.seek_target ?? s.player.position) + delta.to_f64()
+                s.player.seek_target = .Some(std.f64.clamp(target, 0.0, s.player.duration))
+            }
+            enqueue(mut s, Command { name: "seek", first: "$delta", second: "relative+exact" })
         }
+        .Volume(delta) => set_volume(mut s, s.player.volume + delta.to_f64())
+        .Level(value) => set_volume(mut s, value.to_f64())
         .Audio(id) => {
             if track_index(s.player.audio, id).is_none() { return }
             let changed = s.player.aid != id
@@ -486,51 +562,54 @@ priv fn player_save(mut s: App) {
     let p = s.player
     if p.counted || p.position <= 0.0 || p.duration <= 0.0 { return }
     let .Some(card) = p.card else { return }
-    if p.video.is_empty() || p.video.contains("://") || p.duration <= 0.0 { return }
+    if p.video.is_empty() || p.video.contains("://") || card.kind == "tv" { return }
     let i = s.p.selected
     if !s.p.profiles[i].remember { return }
     let pos = std.f64.max(p.position, 0.0).to_u64()
     let dur = std.f64.max(p.duration, 1.0).to_u64()
+    if pos == 0 || p.saved_progress == .Some((pos, dur)) { return }
     s.player.counted = progress(mut s.p.profiles[i], card, p.video, pos, dur, std.num.max(0i64, s.now).to_u64() * 1000)
+    s.player.saved_progress = .Some((pos, dur))
     s.dirty = true
 }
 
 priv fn player_close(mut s: App) needs { std.sys.Fs, Media } {
     let old = std.mem.replace(mut s.player.mpv, Mpv {})
     close_mpv(move old)
-    s.player = PlayerUi { sub_gen: s.player.sub_gen + 1, sub_file_gen: s.player.sub_file_gen + 1 }
-    s.queue.retain { w => w.job != .Upcoming && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
+    s.player = PlayerUi { fullscreen: s.restore_full, sub_gen: s.player.sub_gen + 1, sub_file_gen: s.player.sub_file_gen + 1 }
+    s.queue.retain { w => w.job != .Upcoming && w.job != .IntroDB && w.job != .Subtitles && w.job != .SubtitleFile && w.job != .FileHash }
     s.menu = ""
-    s.detail.consent = .None
     s.redraw = true
 }
 
 priv fn player_stop(mut s: App) needs { std.sys.Fs, Media } {
     if !s.player.active { return }
+    s.detail.resume_source = .None
     player_save(mut s)
     player_close(mut s)
     refresh_cards(mut s)
 }
 
 priv fn player_start(mut s: App, move req: PlayRequest)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, Media } {
-    let switching = s.player.active && req.index.is_some() && s.player.video == req.video
-    let fullscreen = req.fullscreen ?? if switching { s.player.fullscreen } else { s.p.player.fullscreen }
-    let paused = switching && s.player.paused
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, Vault, Media } {
+    let switching = s.player.active && req.index.is_some() && (s.player.changing || s.player.video == req.video)
+    if !s.player.active { s.restore_full = s.full }
+    let fullscreen = req.fullscreen ?? if switching { s.player.fullscreen } else { s.full || s.p.player.fullscreen }
+    let paused = switching && !s.player.changing && s.player.paused
     let volume = if switching { s.player.volume } else { s.p.player.volume.to_f64() }
     let muted = switching && s.player.muted
-    if s.player.active {
-        if switching { player_save(mut s); req.counted = s.player.counted }
-        player_stop(mut s)
+    let speed = if switching { s.player.speed } else { 1u64 }
+    if s.player.active && !s.player.changing {
+        player_save(mut s)
+        if switching { req.counted = s.player.counted }
+        player_close(mut s)
+        refresh_cards(mut s)
     }
-    let path = if req.local { req.path.clone() } else if req.peer { torrent_path(req.source, s.p.server) ?? "" } else { direct(req.source) ?? "" }
-    if path.is_empty() || path.len() > 16384 || path.contains("\0") {
+    let path = if req.local { req.path.clone() } else if req.delivery == .Server { torrent_path(req.source, s.p.server) ?? "" } else { direct(req.source) ?? "" }
+    let torrent = req.delivery == .BuiltIn || req.delivery == .Debrid
+    if (torrent && (req.source.hash.is_none() || (req.delivery == .BuiltIn && !peer_source(req.source)))) ||
+        (!torrent && path.is_empty()) || path.len() > 16384 || path.contains("\0") {
         s.notice = tr(s.p.es, "This source has no playable address.", "Esta fuente no tiene una dirección reproducible.")
-        s.redraw = true
-        return
-    }
-    let .Some(mpv) = open_mpv(s.p.player, false, path) else {
-        s.notice = tr(s.p.es, "Could not start the player.", "No se pudo iniciar el reproductor.")
         s.redraw = true
         return
     }
@@ -545,21 +624,40 @@ priv fn player_start(mut s: App, move req: PlayRequest)
     s.player = PlayerUi {
         active: true, fullscreen, label: req.label.clone(), card: req.card.clone(),
         video: req.video.clone(), original: req.original.clone(), start: req.start, local: req.local,
-        peer: req.peer, source: req.index, attempts: req.attempts, counted: req.counted, position: req.start.to_f64(),
-        path: move path, mpv: move mpv, volume, muted,
+        peer: req.peer, delivery: req.delivery, source: req.index, attempts: req.attempts, counted: req.counted, position: req.start.to_f64(),
+        path: move path, volume, muted, paused, speed,
         last_save: std.sys.Clock.now(), file_name, video_hash, video_size, inline,
         sub_gen: list_gen, sub_file_gen: file_gen, last_progress: std.sys.Clock.now(),
     }
-    if req.index.is_some() && !req.peer {
+    if req.peer && req.source.hash is .Some(hash) { s.player.transfer.hash = info_hash(hash) ?? "" }
+    if torrent {
+        s.player.builtin = true
+        s.player.path = ""
+        if req.delivery == .Debrid {
+            let profile = s.p.profiles[s.p.selected]
+            let token = if !profile.debrid.is_empty() && (req.source.service.is_empty() || req.source.service == profile.debrid) {
+                secret(.Read, debrid_store(profile.debrid), profile.debrid_key) ?? ""
+            } else { "" }
+            if token.is_empty() { s.player.error = peer_error(s.p.es, "failed_access") }
+            else { s.player.peer_input = peer_request(req.source, s.detail.selection, s.player.file_name, profile.debrid, token) }
+        } else { s.player.peer_input = peer_request(req.source, s.detail.selection, s.player.file_name) }
+    } else if !req.local && !req.peer && address(s.player.path) is .Some(url) &&
+        (req.source.headers.is_some() || url.path.contains("/resolve/") || url.path.contains("/videos/") && url.path.ends_with(".mp4")) {
+        s.player.builtin = true
+        let media = MediaRequest { url: std.mem.take(mut s.player.path), headers: req.source.headers }
+        s.player.peer_input = "${std.json.encode(media)}\n"
+    }
+    if req.index.is_some() {
+        s.player.previous = next_episode(s.detail.selection, s.now, true)
         s.player.upcoming = next_episode(s.detail.selection, s.now)
         s.player.auto = s.p.player.autoplay
     }
+    if speed != 1 { enqueue(mut s, mpv_property("speed", SPEEDS[speed])) }
     if paused { enqueue(mut s, mpv_property("pause", "yes")) }
     if muted { enqueue(mut s, mpv_property("mute", "yes")) }
     if switching { enqueue(mut s, mpv_property("volume", "$volume")) }
     if req.start > 0 { enqueue(mut s, mpv_property("start", "${req.start}")) }
-    let file = s.player.path.clone()
-    enqueue(mut s, Command { name: "loadfile", first: file, second: "replace", id: 1 })
+    s.refresh_art = true
     s.notice = ""
     s.redraw = true
 }
@@ -567,6 +665,11 @@ priv fn player_start(mut s: App, move req: PlayRequest)
 priv fn player_visibility(mut s: App, hidden: bool) needs { std.sys.Fs, Media } {
     if !s.player.active || hidden == s.player.minimized { return }
     s.player.minimized = hidden
+    // The last presentation lives in the UI texture. libmpv borrows the
+    // conversion buffer only during render, so it can be reclaimed here.
+    if hidden && s.player.mpv.pixels.len() > 32 {
+        s.player.mpv.pixels = std.bytes.Bytes.new()
+    }
     if hidden && s.p.player.pause_minimized && !s.player.paused {
         s.player.paused_min = true
         player_msg(mut s, .Toggle)
@@ -589,8 +692,66 @@ priv fn command_result(mut s: App, request: u64, ok: bool) {
         } else {
             subtitle_failed(mut s, id, tr(s.p.es, "Could not load that subtitle.", "No se pudo cargar ese subtítulo."))
         }
-    }
+    } else { return }
     s.redraw = true
+}
+
+priv fn buffer_progress(mut p: PlayerUi, percent: u64, now: u64) {
+    if !p.cache || percent > 100 { return }
+    if percent > p.cache_percent { p.last_progress = now }
+    p.cache_percent = percent
+}
+
+priv const COUNTDOWN: f64 = 15.0
+
+priv fn nearing_end(p: PlayerUi, at: f64) -> bool {
+    p.auto && p.upcoming.is_some() && p.duration > 0.0 && p.duration - at <= COUNTDOWN
+}
+
+// Update the timeline on a video frame, never on a second presentation between frames.
+priv fn timeline_changed(p: PlayerUi) -> bool {
+    if p.panel != 0 { return false }
+    let next = nearing_end(p, p.position)
+    if next != nearing_end(p, p.hud_position) { return true }
+    if (p.controls || next) && std.f64.abs(p.position - p.hud_position) >= 0.05 { return true }
+    if p.chapters.is_empty() && p.segments.is_empty() { return false }
+    // Hidden controls only change at a chapter boundary, including backward seeks.
+    let lo = std.f64.min(p.position, p.hud_position)
+    let hi = std.f64.max(p.position, p.hud_position)
+    for segment in p.segments {
+        if (segment.start > lo && segment.start <= hi) || (segment.end > lo && segment.end <= hi) { return true }
+    }
+    for chapter in p.chapters {
+        if chapter.time > hi { break }
+        if chapter.time > lo { return true }
+    }
+    false
+}
+
+test "video frames reuse the layout between visible timeline changes" {
+    let p = PlayerUi { position: 1.02, hud_position: 1.0 }
+    assert !timeline_changed(p)
+    p.position = 1.1
+    assert timeline_changed(p)
+    p.controls = false
+    p.position = 2.0
+    assert !timeline_changed(p)
+    p.chapters = [Chapter { title: "Intro", time: 3.0 }]
+    assert !timeline_changed(p)
+    p.position = 3.0
+    assert timeline_changed(p)
+    p.chapters.clear()
+    p.auto = true
+    p.upcoming = .Some(Upcoming { season: 0, episode: 1 })
+    p.duration = 100.0
+    assert !timeline_changed(p)
+    p.position = 85.0
+    assert timeline_changed(p)
+    p.hud_position = 85.0
+    p.position = 85.1
+    assert timeline_changed(p)
+    p.panel = 4
+    assert !timeline_changed(p)
 }
 
 priv fn property_change(mut s: App, event: MediaEvent, now: u64) needs { std.Unsafe } {
@@ -600,8 +761,15 @@ priv fn property_change(mut s: App, event: MediaEvent, now: u64) needs { std.Uns
     if prop.format == 3 && data != 0 {
         let value = std.ffi.Ptr.from_raw<i32>(data).read() != 0
         if event.id == 1 { s.player.paused = value; s.player.last_progress = now }
-        if event.id == 8 { s.player.seekable = value }
-        if event.id == 9 { s.player.cache = value }
+        if event.id == 8 {
+            s.player.seekable = value
+            if !value { s.player.preview = .None; s.player.seek_target = .None }
+        }
+        if event.id == 9 && value != s.player.cache {
+            s.player.cache = value
+            s.player.cache_percent = 0
+            s.player.last_progress = now
+        }
     } else if prop.format == 5 && data != 0 {
         let value = std.ffi.Ptr.from_raw<f64>(data).read()
         if !(value >= 0.0 && value <= 31536000.0) { return }
@@ -617,7 +785,20 @@ priv fn property_change(mut s: App, event: MediaEvent, now: u64) needs { std.Uns
         if event.id == 5 { s.player.aid = id } else { s.player.sid = id }
     } else if prop.format == 6 && data != 0 {
         read_list(mut s.player, std.ffi.Ptr.from_raw<Node>(data).read(), event.id == 10)
-        if event.id == 4 && s.player.ready { apply_tracks(mut s) }
+        if event.id == 4 && s.player.ready {
+            // Hidden external tracks otherwise retain their decoder and cues until EOF.
+            // Wait for mpv to confirm a replacement before retiring the previous one.
+            if (s.player.subs.find_index { item => item.selected }).is_some() {
+                for i in 0..s.player.subs.len() {
+                    let item = s.player.subs[i]
+                    if item.external && !item.selected {
+                        let id = item.id
+                        enqueue(mut s, Command { name: "sub-remove", first: "$id", second: "" })
+                    }
+                }
+            }
+            apply_tracks(mut s)
+        }
     } else if event.id == 11 && prop.format == 1 && data != 0 {
         s.player.decoder = native_text(std.ffi.Ptr.from_raw<u64>(data).read(), 64)
     } else if prop.format == 4 && data != 0 {
@@ -625,18 +806,59 @@ priv fn property_change(mut s: App, event: MediaEvent, now: u64) needs { std.Uns
         if value > 65536 { return }
         if event.id == 13 { s.player.mpv.display_w = value }
         if event.id == 14 { s.player.mpv.display_h = value }
+        if event.id == 15 {
+            if !s.player.cache { return }
+            buffer_progress(mut s.player, value, now)
+        }
     }
-    s.redraw = true
+    // Buffer reports can arrive while paused and do not require a separate frame.
+    if event.id != 11 && event.id != 12 && (event.id != 2 || s.player.paused) { s.redraw = true }
 }
 
-priv fn player_step(mut s: App) needs { std.sys.Fs, std.sys.Clock, Media, std.Unsafe } {
-    if !s.player.active || s.player.mpv.ctx == 0 { return }
+priv fn controls_visible(p: PlayerUi, now: u64) -> bool {
+    !p.ready || p.cache || !p.error.is_empty() || p.panel != 0 || p.preview.is_some() ||
+        now <= p.last_input || now - p.last_input < 2500000000
+}
+
+// A dropped range request is not a completed movie. Reopen only this session's
+// private stream, preserving its helper, piece cache, consent and playback position.
+priv fn resume_peer(mut s: App, now: u64) -> bool {
+    if !s.player.peer || !s.player.builtin || s.player.path.is_empty() ||
+        !s.player.error.is_empty() || s.player.attempts >= 2 { return false }
+    s.player.attempts += 1
+    s.player.ready = false
+    s.player.cache = false
+    s.player.buffered = 0.0
+    s.player.last_progress = now
+    let pos = s.player.seek_target ?? s.player.position
+    enqueue(mut s, mpv_property("start", "$pos"))
+    enqueue(mut s, Command { name: "loadfile", first: s.player.path.clone(), second: "replace", id: 1 })
+    s.redraw = true
+    true
+}
+
+priv fn player_step(mut s: App) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, Media, std.Unsafe } {
+    if !s.player.active || s.player.interrupted || s.player.changing { return }
     let now = std.sys.Clock.now()
+    if s.player.mpv.ctx == 0 {
+        if s.player.path.is_empty() && now - s.player.last_progress > 95000000000 {
+            s.player.error = peer_error(s.p.es, if s.player.peer { "stalled" } else { "provider" })
+        }
+        if !s.player.error.is_empty() { recover(mut s); return }
+        if s.player.path.is_empty() { return }
+        let .Some(mpv) = open_mpv(s.p.player, false, s.player.path, s.font_dir) else {
+            player_stop(mut s)
+            s.notice = tr(s.p.es, "Could not start the player.", "No se pudo iniciar el reproductor.")
+            return
+        }
+        s.player.mpv = move mpv
+        s.player.last_progress = now
+        let file = s.player.path.clone()
+        enqueue(mut s, Command { name: "loadfile", first: file, second: "replace", id: 1 })
+    }
     if s.player.last_input == 0 { s.player.last_input = now }
-    let show = !s.player.ready || s.player.paused || s.player.cache || !s.player.error.is_empty() ||
-        s.player.panel != 0 || s.player.preview.is_some() || now - s.player.last_input < 3000000000
-    if show != s.player.controls { s.player.controls = show; s.redraw = true }
     for cmd in s.player.cmds {
+        if cmd.name == "seek" { s.player.seek_started = now }
         if !send_mpv(s.player.mpv, cmd) {
             s.player.error = tr(s.p.es, "Playback command failed.", "Falló el control de reproducción.")
             break
@@ -648,12 +870,17 @@ priv fn player_step(mut s: App) needs { std.sys.Fs, std.sys.Clock, Media, std.Un
             let event = Media.wait(s.player.mpv.ctx, 0.0).read()
             match event.kind {
                 0 => break
-                1 => { player_stop(mut s); return }
+                1 => { if s.player.peer { recover(mut s) } else { player_stop(mut s) }; return }
                 5 => command_result(mut s, event.id, event.error >= 0)
                 7 => {
                     if event.data == 0 { continue }
                     let reason = std.ffi.Ptr.from_raw<i32>(event.data).read()
                     if reason == 5 { continue }
+                    if s.player.peer && s.player.builtin && (reason == 4 ||
+                        (reason == 0 && s.player.duration > s.player.position + 3.0)) {
+                        if !resume_peer(mut s, now) { recover(mut s) }
+                        return
+                    }
                     if reason == 0 {
                         if s.player.duration > 0.0 { s.player.position = s.player.duration }
                         if s.player.auto && s.player.upcoming.is_some() { advance(mut s, false); return }
@@ -666,9 +893,20 @@ priv fn player_step(mut s: App) needs { std.sys.Fs, std.sys.Clock, Media, std.Un
                     return
                 }
                 8 => {
+                    install_deferred_observes(mut s.player.mpv)
                     s.player.ready = true
+                    s.player.last_input = now
                     s.player.last_progress = now
                     player_discover(mut s)
+                    s.redraw = true
+                }
+                20 => {
+                    s.player.buffered = 0.0
+                    s.player.cache_percent = 0
+                    s.player.last_progress = now
+                }
+                21 => if s.player.seek_target.is_some() {
+                    s.player.seek_target = .None
                     s.redraw = true
                 }
                 22 => property_change(mut s, event, now)
@@ -676,8 +914,17 @@ priv fn player_step(mut s: App) needs { std.sys.Fs, std.sys.Clock, Media, std.Un
             }
         }
     }
+    // Slow piece acquisition can outlive the HUD timeout. Keep the requested position for recovery.
+    if s.player.seek_target.is_some() && now - s.player.seek_started > 2000000000 &&
+        !(s.player.peer && s.player.builtin && s.player.cache) {
+        s.player.seek_target = .None
+        s.redraw = true
+    }
+    let show = controls_visible(s.player, now)
+    if show != s.player.controls { s.player.controls = show; s.redraw = true }
+    let timeout = if s.player.peer { 120000000000u64 } else { 20000000000u64 }
     if !s.player.error.is_empty() || (!s.player.paused && (!s.player.ready || s.player.cache || s.player.duration > 0.0) &&
-        now > s.player.last_progress && now - s.player.last_progress > 20000000000) {
+        now > s.player.last_progress && now - s.player.last_progress > timeout) {
         recover(mut s)
         return
     }
@@ -729,88 +976,137 @@ priv fn track_name(item: Track, es: bool) -> str {
     if item.provider.is_empty() { base } else { shortened("$base · ${item.provider}", 64) }
 }
 
-priv fn track_buttons(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, audio: bool) {
-    let p = s.player
-    let es = s.p.es
-    let prefs = s.p.player
-    let preferred = targets(prefs.subtitle, prefs.subtitle_alt, s.device, p.original)
-    let rows: Vec<(bool, u64)> = []
-    if audio {
-        for i in 0..p.audio.len() { rows.push((false, i)) }
-    } else {
-        for i in 0..p.subs.len() {
-            let item = p.subs[i]
-            if !item.external && visible_track(item, item.id == p.sid, prefs.preferred_only, preferred) { rows.push((false, i)) }
-        }
-        for i in 0..p.providers.len() {
-            let item = p.providers[i]
-            let active = p.sub_selected == .Some(item.id) || p.sub_pending == .Some(item.id)
-            if !item.failed && visible_track(item, active, prefs.preferred_only, preferred) { rows.push((true, i)) }
-        }
-    }
-    if rows.is_empty() { return }
-    let key = if audio { "audio" } else { "subs" }
-    let page = std.num.min(if audio { p.audio_page } else { p.sub_page }, (rows.len() - 1) / 16)
-    let first = page * 16
-    let end = std.num.min(first + 16, rows.len())
-    if rows.len() > 16 {
-        v.row("$key-pages", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            if page > 0 { action(mut v, "prev", tr(es, "Previous", "Anterior"), t, false, .Player(.Tracks { audio, page: page - 1 })) }
-            line(mut v, "range", "${first + 1}–$end / ${rows.len()}", t.muted, t.font_sm)
-            if end < rows.len() { action(mut v, "next", tr(es, "Next", "Siguiente"), t, false, .Player(.Tracks { audio, page: page + 1 })) }
-        }
-    }
-    let start = first
-    while start < end {
-        v.row("$key-$start", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            for n in start..std.num.min(start + 2, end) {
-                let (provider, i) = rows[n]
-                let item = if audio { p.audio[i] } else if provider { p.providers[i] } else { p.subs[i] }
-                let selected = if audio { item.id == p.aid } else if provider { p.sub_selected == .Some(item.id) }
-                    else { p.sub_selected.is_none() && item.id == p.sid }
-                let msg: PlayerMsg = if audio { .Audio(item.id) } else if provider { .ProviderSubtitle(item.id) } else { .Subtitle(item.id) }
-                hero.button(mut v, "$provider-${item.id}", track_name(item, es), t, hero.Button {
-                    variant: if selected { .Primary } else { .Tertiary }, radius: .Md, full_width: true,
-                    pending: provider && p.sub_pending == .Some(item.id),
-                }, .Player(move msg))
-            }
-        }
-        start += 2
-    }
+priv struct TrackPage {
+    rows: Vec<(bool, u64)> = [],
+    total: u64 = 0,
+    page: u64 = 0,
+    columns: u64 = 1,
 }
 
-priv fn track_panel(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+priv fn track_page(s: App, width: f32) -> TrackPage {
+    let p = s.player
+    let audio = p.panel == 4
+    let wanted = if audio { p.audio_page } else { p.sub_page }
+    let page = TrackPage { columns: if audio || width < 460.0 { 1 } else { 2 } }
+    let prefs = s.p.player
+    let preferred: Vec<str> = if audio || !prefs.preferred_only { [] }
+        else { targets(prefs.subtitle, prefs.subtitle_alt, s.device, p.original) }
+    // Count filtered matches, retaining only the requested page or the last valid one.
+    for provider in [false, true] {
+        if audio && provider { break }
+        let items = if audio { p.audio } else if provider { p.providers } else { p.subs }
+        for i in 0..items.len() {
+            let item = items[i]
+            if !audio {
+                if (provider && item.failed) || (!provider && item.external) { continue }
+                let active = if provider { p.sub_selected == .Some(item.id) || p.sub_pending == .Some(item.id) } else { item.id == p.sid }
+                if !visible_track(item, active, prefs.preferred_only, preferred) { continue }
+            }
+            let at = page.total / 16
+            page.total += 1
+            if at > wanted { continue }
+            if at != page.page { page.rows.clear(); page.page = at }
+            page.rows.push((provider, i))
+        }
+    }
+    move page
+}
+
+priv fn track_height(page: TrackPage, height: f32, message: bool, narrow: bool) -> f32 {
+    let lines = (page.rows.len() + page.columns - 1) / page.columns
+    let extra = (if message { 24.0f32 } else { 0.0 }) + (if narrow { 34.0f32 } else { 0.0 })
+    std.f32.min(height - 36.0, 94.0 + extra + 34.0 * std.num.min(lines, 3).to_f32())
+}
+
+test "track menu retains one filtered page and fits the available space" {
+    let s = App { player: PlayerUi { panel: 1, subs: [track(1, "en", ""), track(2, "es", "")] } }
+    let pair = track_page(s, 480.0)
+    assert pair.columns == 2 && track_height(pair, 720.0, false, false) == 128.0
+    assert track_height(track_page(s, 400.0), 200.0, true, true) == 164.0
+    for i in 0..500 { s.player.providers.push(track(i + 3, "en", "")) }
+    s.player.sub_page = 31
+    let last = track_page(s, 480.0)
+    assert last.total == 502 && last.rows.len() == 6 && last.rows[0] == (true, 494u64)
+    s.player.providers[0].failed = true
+    s.player.sub_page = 99
+    let filtered = track_page(s, 480.0)
+    assert filtered.page == 31 && filtered.rows.len() == 5
+    s.player.sub_page = 0
+    assert track_page(s, 480.0).rows.len() == 16
+}
+
+priv fn sub_button(mut v: ui.View<Msg>, key: str, label: str, t: hero.theme.Theme, move msg: Msg, active: bool = false) {
+    hero.button(mut v, key, label, t, hero.Button { size: .Sm, variant: if active { .Primary } else { .Tertiary }, radius: .Md }, move msg)
+}
+
+priv fn subtitle_actions(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    sub_button(mut v, "style", tr(es, "Style", "Estilo"), t, .Player(.Panel(3)))
+    sub_button(mut v, "sub-off", tr(es, "Off", "Apagar"), t, .Player(.Subtitle(0)), s.player.sid == 0 && s.player.sub_selected.is_none())
+    sub_button(mut v, "sub-file", tr(es, "Open file…", "Abrir…"), t, .PickFile(true))
+}
+
+priv fn track_panel(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme, page: TrackPage, narrow: bool) {
     let es = s.p.es
     let p = s.player
-    v.scroll("tracks", ui.Box.fill()) { mut v =>
-        v.col("page", ui.Box { gap: 15.0, pad: ui.Insets.all(24.0) }) { mut v =>
-            v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
-                line(mut v, "title", tr(es, "Audio & subtitles", "Audio y subtítulos"), t.foreground, 22.0, ui.FACE_BOLD)
-                action(mut v, "close", tr(es, "Done", "Listo"), t, false, .Player(.Panel(0)))
+    let audio = p.panel == 4
+    let delay = if audio { p.audio_delay } else { p.delay }
+    let title = if audio { tr(es, "Audio", "Audio") } else { tr(es, "Subtitles", "Subtítulos") }
+    v.col("tracks", ui.Box { h: .Fill, gap: 5.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            line(mut v, "title", title, t.foreground, 17.0, ui.FACE_SEMIBOLD)
+            if !audio && !narrow { subtitle_actions(s, mut v, t) }
+            panel_close(s, mut v)
+        }
+        if narrow { v.row("options", ui.Box { gap: 5.0 }) { mut v => subtitle_actions(s, mut v, t) } }
+        if !s.notice.is_empty() { line(mut v, "notice", s.notice, t.muted, 13.0) }
+        else if !audio && p.sub_loading > 0 {
+            line(mut v, "finding", tr(es, "Finding subtitles… (${p.sub_loading})", "Buscando subtítulos… (${p.sub_loading})"), t.muted, 13.0)
+        } else if !audio && !p.sub_message.is_empty() { line(mut v, "message", p.sub_message, t.muted, 13.0) }
+        if !page.rows.is_empty() {
+            v.scroll("choices${p.panel}-${page.page}", ui.Box.fill()) { mut v =>
+                v.col("list", ui.Box { gap: 4.0 }) { mut v =>
+                    let start = 0u64
+                    while start < page.rows.len() {
+                        v.row_ix(start, ui.Box { gap: 5.0 }) { mut v =>
+                            for n in start..std.num.min(start + page.columns, page.rows.len()) {
+                                let (provider, i) = page.rows[n]
+                                let item = if audio { p.audio[i] } else if provider { p.providers[i] } else { p.subs[i] }
+                                let selected = if audio { item.id == p.aid } else if provider { p.sub_selected == .Some(item.id) }
+                                    else { p.sub_selected.is_none() && item.id == p.sid }
+                                let msg: PlayerMsg = if audio { .Audio(item.id) } else if provider { .ProviderSubtitle(item.id) } else { .Subtitle(item.id) }
+                                let label = track_name(item, es)
+                                let pending = provider && p.sub_pending == .Some(item.id)
+                                let style = v.style(ui.Style { radius: 7.0, bg: .Some(fade_rgb(t.foreground, if selected { 0.16 } else { 0.045 })),
+                                    hover_bg: .Some(fade_rgb(t.foreground, 0.20)), pressed_bg: .Some(ink(t.accent)) })
+                                v.row("$provider-${item.id}", ui.Box { h: .Fixed(30.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), style }) { mut v =>
+                                    if selected || pending { v.text("state", if pending { "…" } else { "✓" }, v.style(ui.Style { color: .Some(ink(t.foreground)), font: font(14.0, ui.FACE_BOLD) })) }
+                                    line(mut v, "track", label, t.foreground, 13.0, if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                                }
+                                v.on_click(.Player(move msg))
+                                v.describe_click_label(label)
+                                v.describe_radio(selected)
+                            }
+                        }
+                        start += page.columns
+                    }
+                }
             }
-            if !s.notice.is_empty() { paragraph(mut v, "notice", s.notice, t.muted, t.font_sm) }
-            if !p.audio.is_empty() {
-                heading(mut v, "audio-title", tr(es, "Audio", "Audio"), t, t.font_md)
-                track_buttons(s, mut v, t, true)
+        }
+        v.row("tools", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            if page.total > 16 {
+                if page.page > 0 { sub_button(mut v, "prev", "‹", t, .Player(.Tracks { audio, page: page.page - 1 })) }
+                v.text("page", "${page.page + 1}/${(page.total + 15) / 16}", v.style(ui.Style { color: .Some(ink(t.muted)), font: font(12.0, ui.FACE_MEDIUM) }))
+                if (page.page + 1) * 16 < page.total { sub_button(mut v, "next", "›", t, .Player(.Tracks { audio, page: page.page + 1 })) }
             }
-            heading(mut v, "subs-title", tr(es, "Subtitles", "Subtítulos"), t, t.font_md)
-            v.row("sub-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                action(mut v, "sub-off", tr(es, "Off", "Desactivados"), t, p.sid == 0 && p.sub_selected.is_none(), .Player(.Subtitle(0)))
-                action(mut v, "sub-file", tr(es, "Open subtitle file…", "Abrir archivo de subtítulos…"), t, false, .PickFile(true))
+            line(mut v, "value", "${tr(es, "Sync", "Ajuste")}  $delay ms", t.muted, 13.0)
+            sub_button(mut v, "earlier", if audio { "−50" } else { "−100" }, t, .Player(if audio { .AudioDelay(-50) } else { .Delay(-100) }))
+            sub_button(mut v, "later", if audio { "+50" } else { "+100" }, t, .Player(if audio { .AudioDelay(50) } else { .Delay(100) }))
+            if delay != 0 { sub_button(mut v, "reset", "↺", t, .Player(if audio { .AudioDelay(-delay) } else { .Delay(-delay) })) }
+            if !audio {
+                sub_button(mut v, "smaller", "A−", t, .Player(.Size(-2)))
+                sub_button(mut v, "bigger", "A+", t, .Player(.Size(2)))
             }
-            v.row("sync", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                line(mut v, "value", "${tr(es, "Sync", "Sincronía")}   ${p.delay} ms", t.foreground, 14.0)
-                action(mut v, "earlier", "−100", t, false, .Player(.Delay(-100)))
-                action(mut v, "later", "+100", t, false, .Player(.Delay(100)))
-                action(mut v, "smaller", "A−", t, false, .Player(.Size(-2)))
-                action(mut v, "bigger", "A+", t, false, .Player(.Size(2)))
-            }
-            if p.sub_loading > 0 {
-                line(mut v, "sub-loading", tr(es, "Finding subtitles… (${p.sub_loading})", "Buscando subtítulos… (${p.sub_loading})"), t.muted, t.font_sm)
-            } else if !p.sub_message.is_empty() {
-                line(mut v, "sub-message", p.sub_message, t.muted, t.font_sm)
-            }
-            track_buttons(s, mut v, t, false)
         }
     }
 }
@@ -939,6 +1235,19 @@ test "only current mpv acknowledgements select provider tracks and a completed p
     }
 }
 
+test "only new buffering progress extends the playback stall deadline" {
+    let p = PlayerUi { cache: true }
+    buffer_progress(mut p, 17, 100)
+    buffer_progress(mut p, 17, 110)
+    buffer_progress(mut p, 101, 120)
+    assert p.cache_percent == 17 && p.last_progress == 100
+    buffer_progress(mut p, 60, 130)
+    assert p.cache_percent == 60 && p.last_progress == 130
+    p.cache = false
+    buffer_progress(mut p, 80, 140)
+    assert p.last_progress == 130
+}
+
 test "timeline scrubbing previews, clamps and commits only seekable media" {
     provide { std.sys.Host, Media } {
         let s = App { player: PlayerUi { active: true, seekable: true, duration: 100.0 } }
@@ -950,10 +1259,58 @@ test "timeline scrubbing previews, clamps and commits only seekable media" {
         assert s.player.preview.is_none() && s.player.cmds.len() == 1
         let cmd = s.player.cmds.pop()?
         assert cmd.name == "seek" && cmd.second == "absolute+exact"
+        for delta in [-10i64, 10] {
+            player_msg(mut s, .SeekRel(delta))
+            let step = s.player.cmds.pop()?
+            assert step.name == "seek" && step.first == "$delta" && step.second == "relative+exact"
+        }
         s.player.seekable = false
         s.player.cmds.clear()
         player_msg(mut s, .Scrub { ratio: 0.5, commit: true })
+        player_msg(mut s, .SeekRel(10))
         assert s.player.cmds.is_empty() && s.player.preview.is_none()
+    }
+}
+
+test "seek bursts coalesce and show the destination without changing saved playback time" {
+    provide { std.sys.Host, Media } {
+        let s = App { player: PlayerUi { active: true, seekable: true, duration: 100.0, position: 15.0 } }
+        player_msg(mut s, .SeekRel(10))
+        player_msg(mut s, .SeekRel(10))
+        assert display_time(s.player) == 35.0 && s.player.position == 15.0
+        assert s.player.cmds.len() == 1 && s.player.cmds[0].first == "20"
+        player_msg(mut s, .Scrub { ratio: 0.5, commit: true })
+        assert display_time(s.player) == 50.0 && s.player.cmds.len() == 1
+        assert s.player.cmds[0].second == "absolute+exact"
+        s.redraw = false
+        command_result(mut s, 0, true)
+        assert !s.redraw
+    }
+}
+
+test "volume drags unmute, coalesce and clamp without changing the saved default" {
+    provide { std.sys.Host, Media } {
+        let s = App { player: PlayerUi { active: true, muted: true, volume: 25.0 } }
+        let original = s.p.player.volume
+        for i in 0..110u64 { player_msg(mut s, .Level(i.to_f32())) }
+        assert !s.player.muted && s.player.volume == 100.0 && s.player.cmds.len() == 2
+        assert s.player.cmds[0].first == "mute" && s.player.cmds[1].first == "volume"
+        player_msg(mut s, .Volume(-5))
+        assert s.player.volume == 95.0 && s.p.player.volume == original
+    }
+}
+
+test "audio and subtitle delay are independent, bounded and resettable" {
+    provide { std.sys.Host, Media } {
+        let s = App { player: PlayerUi { active: true } }
+        player_msg(mut s, .Delay(100))
+        player_msg(mut s, .AudioDelay(-50))
+        assert s.player.audio_delay == -50 && s.player.delay == 100
+        assert s.player.cmds[1].first == "audio-delay" && s.player.cmds[1].second.contains("-0.05")
+        player_msg(mut s, .AudioDelay(12000))
+        assert s.player.audio_delay == 10000
+        player_msg(mut s, .AudioDelay(-10000))
+        assert s.player.audio_delay == 0 && s.player.delay == 100
     }
 }
 
@@ -987,7 +1344,9 @@ test "subtitle delay and size stay bounded and update mpv" {
 test "minimizing pauses only when configured and resume keeps manual pauses" {
     provide { std.sys.Host, Media } {
         let s = App { player: PlayerUi { active: true } }
+        s.player.mpv.pixels = std.bytes.Bytes.zeroed(4096)
         player_visibility(mut s, true)
+        assert s.player.mpv.pixels.is_empty()
         assert s.player.minimized && s.player.paused_min && s.player.paused
         s.player.cmds.clear()
         player_visibility(mut s, false)
@@ -1039,5 +1398,41 @@ test "leaving playback saves unfinished progress once" {
         assert !s.player.counted && s.dirty
         let record = s.p.profiles[0].records[0]
         assert record.position == 42 && record.duration == 100 && record.plays == 0 && record.last == 500000
+        s.dirty = false
+        s.now += 16
+        player_save(mut s)
+        assert !s.dirty && s.p.profiles[0].records[0].last == 500000
+        s.player.position = 43.1
+        player_save(mut s)
+        assert s.dirty && s.p.profiles[0].records[0].position == 43
+    }
+}
+
+test "paused controls fade and input restores them while speed choices stay bounded" {
+    provide { std.sys.Host, Media } {
+        let s = App { player: PlayerUi { active: true, ready: true, paused: true, controls: false, last_input: 1 } }
+        assert controls_visible(s.player, 2400000000) && !controls_visible(s.player, 2600000000)
+        player_msg(mut s, .Wake)
+        assert s.player.controls
+        for i in 0..SPEEDS.len() {
+            player_msg(mut s, .Speed(i))
+            assert s.player.speed == i && s.player.panel == 0
+        }
+        player_msg(mut s, .Speed(99))
+        assert s.player.cmds.len() == 1 && s.player.cmds[0].first == "speed" && s.player.cmds[0].second == "4"
+    }
+}
+
+test "torrent retries keep the original session and interruption does not mark playback complete" {
+    provide { std.sys.Host, Media } {
+        let s = App { player: PlayerUi { active: true, builtin: true, peer: true, ready: true, source: .Some(0),
+            position: 15.0, duration: 100.0, path: "fixture", transfer: Transfer { hash: "0123456789abcdef0123456789abcdef01234567" } } }
+        assert resume_peer(mut s, 1)
+        assert s.player.cmds.len() == 2 && s.player.cmds[1].name == "loadfile"
+        assert resume_peer(mut s, 2) && !resume_peer(mut s, 3)
+        recover(mut s)
+        assert s.player.active && s.player.interrupted && s.player.position == 15.0 && s.player.cmds.is_empty()
+        player_stop(mut s)
+        assert !s.player.active
     }
 }

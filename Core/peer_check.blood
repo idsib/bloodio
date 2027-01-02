@@ -1,0 +1,55 @@
+namespace bloodio
+
+// The test-only seeder and downloader are confined to loopback.
+priv fn peer_check() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, Media, Vault, std.Unsafe } {
+        let .Some(dir) = scratch() else { return 11 }
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let flavor = std.path.host_flavor()
+        if !test_clip(std.path.join_in(flavor, dir, "fixture.mkv"), 192) { return 12 }
+        let folder = std.path.parent_in(flavor, std.sys.Process.self_path() ?? "") ?? ""
+        if !std.path.is_abs_in(flavor, folder) { return 13 }
+        let exe = if std.os.target() is .Windows { "peer-fixture.exe" } else { "peer-fixture" }
+        let cmd = std.sys.command(std.path.join_in(flavor, folder, exe))
+        cmd.args = ["-test.run=^TestEmbedded$", "-test.timeout=30s"]
+        std.sys.in_dir(mut cmd, dir)
+        let .Ok(child) = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) else { return 14 }
+        let bytes = std.bytes.Bytes.new()
+        while bytes.len() < 41 {
+            if (child.read_stdout_within(mut bytes, 8000000000) ?? 0) == 0 { child.abort(); return 15 }
+        }
+        let hash = (bytes.to_str() ?? "").trim()
+        let s = App {}
+        s.detail.details = (try metadata(r#"{"meta":{"type":"movie","name":"Fixture","id":"tt1"}}"#)).ok()
+        s.detail.video = "tt1"
+        s.detail.sources = sources_from_reply("{\"streams\":[{\"infoHash\":\"$hash\",\"fileIdx\":\"1\"}]}") ?? []
+        choose_source(mut s, 0, false)
+        let .Some(req) = s.pending.take() else { child.abort(); return 17 }
+        player_start(mut s, move req)
+        defer { if s.player.active { player_stop(mut s) } }
+        let input = std.mem.take(mut s.player.peer_input)
+        if !s.player.builtin || input.is_empty() || (try child.write_all(input)).is_err() { child.abort(); return 18 }
+        let engine: Option<std.sys.IoChild> = .Some(move child)
+        defer peer_close(move engine)
+        let start = std.sys.Clock.now()
+        let seeked = false
+        while s.player.active && std.sys.Clock.now() - start < 15000000000 {
+            peer_step(mut s, mut engine, "")
+            player_step(mut s)
+            if s.player.ready && render_frame(mut s.player.mpv, 320, 180) && s.player.mpv.frames > 1 {
+                if !seeked && s.player.seekable {
+                    if s.player.mpv.height != 180 || s.player.duration < 7.9 { return 19 }
+                    player_msg(mut s, .Scrub { ratio: 0.75, commit: true })
+                    seeked = true
+                } else if seeked && s.player.position >= 5.9 {
+                    if s.player.transfer.size == 0 || s.player.transfer.hash != hash { return 22 }
+                    player_stop(mut s)
+                    peer_step(mut s, mut engine, "")
+                    if engine.is_some() || !s.player.transfer.hash.is_empty() { return 23 }
+                    return 0
+                }
+            }
+            std.time.sleep(std.time.Duration { ns: 8000000 })
+        }
+        if seeked { 21 } else { 20 }
+}

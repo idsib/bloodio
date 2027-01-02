@@ -1,0 +1,86 @@
+namespace bloodio
+
+priv fn transfer_rate(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B/s" }
+    if bytes < 1048576 { return "${bytes / 1024} KiB/s" }
+    "${bytes / 1048576}.${(bytes % 1048576) * 10 / 1048576} MiB/s"
+}
+
+priv fn transfer_view(p: PlayerUi, mut v: ui.View<Msg>, t: hero.theme.Theme, es: bool) {
+    let data = p.transfer
+    if p.builtin {
+        let percent = if data.size == 0 { "…" } else { "${(data.completed.to_f64() / data.size.to_f64() * 100.0).to_u64()}%" }
+        let labels = [tr(es, "Peers", "Pares"), tr(es, "Download", "Descarga"), tr(es, "Upload", "Subida"), tr(es, "File cached", "Archivo en caché")]
+        let values = ["${p.peers}", transfer_rate(data.down), transfer_rate(data.up), percent]
+        for i in 0..labels.len() {
+            v.row_ix(i, ui.Box { align: .Center }) { mut v =>
+                line(mut v, "label", labels[i], t.muted, 14.0)
+                v.text("value", values[i], v.style(ui.Style { color: .Some(ink(t.foreground)), font: ui.Font { tabular_digits: true, ..font(14.0, ui.FACE_SEMIBOLD) } }))
+            }
+        }
+    } else {
+        paragraph(mut v, "server", tr(es, "Transfer statistics are unavailable from this server.", "Este servidor no ofrece estadísticas de transferencia."), t.muted, 14.0)
+    }
+    line(mut v, "hash-label", "Info hash", t.muted, 13.0)
+    paragraph(mut v, "hash", data.hash, t.foreground, 13.0)
+}
+
+priv fn playing_info(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let es = s.p.es
+    let p = s.player
+    paragraph(mut v, "name", shortened(p.label, 150), t.foreground, 17.0)
+    if p.card is .Some(card) {
+        let meta = details_line(card)
+        if !meta.is_empty() { paragraph(mut v, "meta", meta, t.muted, 14.0) }
+        if card.description is .Some(plot) && !plot.is_empty() {
+            paragraph(mut v, "plot", shortened(plot, 480), t.foreground, 14.0)
+        }
+    } else if p.duration > 0.0 {
+        line(mut v, "duration", clock_text(p.duration.to_u64()), t.muted, 14.0)
+    }
+    let sel = s.detail.selection
+    if p.source.is_none() || sel.season >= sel.seasons.len() { return }
+    let shown = 0u64
+    for i in sel.season..sel.seasons.len() {
+        let season = sel.seasons[i]
+        let start = if i == sel.season { sel.episode + 1 } else { 0u64 }
+        for j in start..season.episodes.len() {
+            let ep = season.episodes[j]
+            if ep.episode.is_none() { continue }
+            if shown == 0 { heading(mut v, "upcoming", tr(es, "Up next", "A continuación"), t, 16.0) }
+            let date = episode_date(ep, es, s.now)
+            let label = shortened(episode_name(ep, es), 60)
+            paragraph(mut v, "ep$shown", if date.is_empty() { label } else { "$label  ·  $date" }, t.muted, 14.0)
+            shown += 1
+            if shown == 3 { return }
+        }
+    }
+}
+
+priv fn playback_panel(s: App, mut v: ui.View<Msg>, t: hero.theme.Theme) {
+    let p = s.player
+    let es = s.p.es
+    let title = if p.panel == SPEED_PANEL { tr(es, "Playback speed", "Velocidad") }
+        else if p.panel == INFO_PANEL { tr(es, "Now playing", "Reproduciendo") }
+        else { tr(es, "Torrent statistics", "Estadísticas del torrent") }
+    v.scroll("playback", ui.Box.fill()) { mut v =>
+        v.col("body${p.panel}", ui.Box { pad: ui.Insets.all(12.0), gap: 7.0 }) { mut v =>
+            v.row("head", ui.Box { align: .Center }) { mut v =>
+                line(mut v, "title", title, t.foreground, 18.0, ui.FACE_SEMIBOLD)
+                panel_close(s, mut v)
+            }
+            if p.panel == SPEED_PANEL {
+                for row in 0..2u64 {
+                    v.row_ix(row, ui.Box { gap: 6.0 }) { mut v =>
+                        for i in row * 4..std.num.min(SPEEDS.len(), row * 4 + 4) {
+                            hero.button(mut v, "rate$i", "${SPEEDS[i]}×", t, hero.Button {
+                                variant: if p.speed == i { .Primary } else { .Tertiary }, size: .Sm, radius: .Sm, full_width: true,
+                            }, .Player(.Speed(i)))
+                        }
+                    }
+                }
+            } else if p.panel == STATS_PANEL { transfer_view(p, mut v, t, es) }
+            else { playing_info(s, mut v, t) }
+        }
+    }
+}

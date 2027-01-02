@@ -29,13 +29,23 @@ pair selection with shape, text or an accessibility state. Keep at least one
 `o` counter of clear space around the lockup. Below 120 pt of width, prefer
 the symbol. Do not recolor, skew, outline, add effects or
 set substitute type over the lettering. The README uses the transparent
-PNG directly, with no background, border or shadow.
+PNG directly, with no background, border or shadow. The macOS ICNS keeps
+the plain black tile with no rim highlight or reflection. The cherry and
+the outer mask stay unchanged.
 
 The desktop resolves BloodHeroUI's Blood Red preset for each appearance.
 `Core/design.blood` supplies the type scale and component states.
-`Artwork/main.blood` uses BloodUI to rasterize the mark and five solid
-navigation glyphs in two palettes. `Core/Bloodio.ico` lives in the Blood
+`Artwork/main.blood` rasterizes the mark and the selected
+[Lucide 0.468.0](https://www.npmjs.com/package/lucide-static/v/0.468.0)
+SVGs in `assets/lucide/` at build time. Navigation and Settings have two
+palettes. Playback controls use white glyphs. Include the
+[Lucide](licenses/Lucide.LICENSE) and [Feather](licenses/Feather.LICENSE)
+licenses with the rendered artwork. `Core/Bloodio.ico` lives in the Blood
 package so the compiler can embed it in the Windows executable.
+
+For private macOS builds `BLOODIO_UI_FONTS` can point to licensed local
+`JetBrainsSans-{Regular,Medium,SemiBold,Bold}.ttf` files. Leave it unset
+for public packages. These files are excluded from the repository.
 
 The [profile picker](screenshots/profiles.png) uses twelve circular
 192 × 192 RGBA images in `assets/profiles/`. IDs 0–5 retain the squirrels.

@@ -1,5 +1,124 @@
 # Changelog
 
+## 5.0.0 — 2027-01-02
+
+- Android now keeps search inline with live suggestions and restores catalog
+  focus. Added launcher icon and TV banner previews, adaptive and monochrome
+  icon resources, settings groups, encrypted profile storage, manifest
+  validation, add-on management and HTTPS streaming server controls.
+
+- Android previews now defer offscreen artwork, skip static shelf scroll
+  messages, and use an immediate focus ring on devices with up to 2 GiB.
+  Added Anime Kitsu, paginated Cinemeta grids, eight profiles, twelve
+  avatars, search history clearing, playback speed and subtitle preferences.
+  Compatible series can queue the next episode in the same Media3 player.
+
+- Added separate Android TV and mobile previews in `Android/` with a shared
+  Blood UI adapter for Plasma, profiles, catalog browsing, saved titles,
+  per-profile search and progress, and Media3 playback. Added local builds,
+  playback tests and emulator measurements. Desktop and the earlier TV
+  preview remain separate.
+
+- Centered desktop playback times and improved seek accuracy at both ends
+  of the timeline. Widened the vertical pointer target.
+- Added local profiles and watchlists to Android TV, with the official
+  wordmark, centered search icon and animated remote focus.
+
+- Restored the volume slider beside mute whenever the desktop playback controls are visible.
+
+- Added an Android TV preview with D-pad navigation, catalog search, a
+  local watchlist, direct HTTPS and file playback, and emulator tests.
+
+- Softened artwork edges around the sidebar and search bar. Skipped blur
+  on padded pages and deferred poster controls for distant shelves.
+- Reused the video conversion buffer during resize and released it when
+  minimizing the player while retaining the last displayed frame.
+
+- Added live title suggestions and recent searches for each profile.
+- Supported macOS windows down to 740 × 500 with compact settings and
+  stacked title details.
+- Integrated blood-mp's progress redraw scheduler and deferred nonessential
+  libmpv property observations until the file loads.
+
+- Limited torrent prefetch for bounded range requests. Reduced offscreen
+  rendering and released unused shelf textures during playback.
+- Simplified player popups with a compact track list and fixed controls.
+  Moved server selection out of catalog rows into the in-player source menu.
+
+- Adapted verified torrent read-ahead to probes, seeks and continuous play.
+- Reduced redundant video conversions, timeline updates and peer polling.
+  Retired replaced external subtitle tracks during playback.
+- Compacted subtitle controls and added persistent glyph shadow intensity
+  and blur. Added optional local Whisper transcription and IntroDB skip buttons.
+
+- Refined heading weights, text sizes and line spacing across Bloodio.
+- Added an episode preview with artwork, countdown, progress and Play now.
+- Streaming loads Server Options automatically from the saved server.
+- Enabled Cinemeta, Anime Kitsu and AniZip by default with artwork fallback.
+  Services that require keys still need configuration.
+
+- Fixed startup restoration for saved stream providers and missing Library
+  covers. Centered the Continue Watching removal icon.
+- Torrent names and Play now start local playback directly. Playback Options
+  show more file details and keep server and debrid actions available.
+- Kept episode transitions in the player, including peer playback. Removed
+  the player logo and tightened subtitle controls.
+
+- Added playback speed, current title and episode information, and live
+  torrent statistics. Volume expands on hover and paused controls fade.
+  Updated the subtitle layout and filled play and pause icons.
+- Kept the local torrent session alive across interrupted range requests
+  and added an in-player retry for stalled peer streams.
+
+- Blended the sidebar and search bar into the content and refreshed the
+  playback controls. Audio tracks (A) and subtitles (C) have compact panels.
+  Episode controls moved to the bottom bar alongside volume. Circular
+  ten-second jumps flank play and pause.
+- Removed the initial network buffer wait, combined rapid seeks and reused
+  the player layout for video frames with unchanged geometry.
+
+- Added horizontal catalog shelves, a rotating Home Spotlight with a
+  selectable source, and keyboard search with Command/Ctrl + K or F.
+- Fixed diagonal trackpad swipes, momentum and interrupted shelf animations.
+  Drag posters or use Shift with the scroll wheel to browse horizontally.
+- Spotlight artwork scrolls away with its title. Added a grid-and-plus
+  Add-ons icon and subtle blur along the sidebar and search bar.
+- Smoothed Spotlight fades and interrupted shelf movement. Discarded
+  artwork no longer triggers redraws. Search now expands in place
+  with Return to submit and Escape to dismiss.
+- Added Spotlight and title artwork, transparent logos,
+  soft gradients and Lucide icons throughout navigation, Settings and the
+  player. Player controls fade over video and the scrubber expands on hover.
+  Removed the macOS app icon rim. Local builds can supply JetBrains Sans.
+- Grouped Settings by task. Integrations now manages Cinemeta, Anime Kitsu,
+  AIOMetadata, Trakt and optional TMDB, TheTVDB, OMDb, MDBList, Fanart.tv,
+  RPDB and AniZip lookups. Keys and configured manifests use the system
+  credential store. Additional services are off by default.
+- Restored local recommendations on Home, kept Discover searches separate
+  and fixed artwork loading as shelves scroll into view.
+- Matched the sidebar to the app background in both appearances and
+  stopped redrawing idle screens every second.
+- Shared in-flight title requests, preferred the originating catalog provider
+  and bounded the in-memory metadata cache. Locked addons can be retried
+  after launch without blocking the main window on Keychain.
+- Reused catalog results between Home, Spotlight and Discover. Multi-provider
+  searches now stay active until the last response arrives.
+- Read catalog and title responses in a single validation pass. Cinemeta
+  titles query other metadata addons only if the primary lookup fails.
+  Enabled enrichment services fill gaps without delaying playback.
+- Fixed missing subtitles in the embedded player. Customize text subtitles
+  in Settings or during playback with a live preview and reset. The default
+  is white Helvetica Neue Regular with a soft black shadow.
+- Added a bundled helper for authorized peer playback and optional
+  per-profile Real-Debrid, TorBox and Premiumize accounts. Peer playback
+  requires confirmation. Provider-only sources stay with their service.
+- Optimized macOS video conversion and scaling. Player events and new
+  frames wake the native window directly. Metal reuses textures, and minimized
+  playback skips video conversion and uploads.
+- Added a volume slider, buffering progress, independent audio and subtitle
+  timing controls, and a reset for each offset. Seeking is available only
+  when the source supports it.
+
 ## 0.4.0 — 2026-12-29
 
 ### Added

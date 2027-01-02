@@ -4,6 +4,8 @@ priv extern service DesktopHost {
     @target(os: "macos") fn window(host: u64) -> u64 = "blood_mac_nswindow";
     @target(os: "macos") fn selector(name: std.ffi.CStr) -> u64 = "sel_registerName";
     @target(os: "macos") fn flag(window: u64, sel: u64) -> u8 = "objc_msgSend";
+    @target(os: "macos") fn property(window: u64, sel: u64) -> u64 = "objc_msgSend";
+    @target(os: "macos") fn set(window: u64, sel: u64, value: u64) = "objc_msgSend";
     @target(os: "macos") fn push_pool() -> u64 = "objc_autoreleasePoolPush";
     @target(os: "macos") fn pop_pool(pool: u64) = "objc_autoreleasePoolPop";
     @target(os: "windows") fn hwnd(host: u64) -> u64 = "ui_win_hwnd_for_host";
@@ -26,28 +28,51 @@ priv extern service DesktopHost {
 }
 
 priv fn title_inset() -> f32 {
-    if std.os.target() is .MacOs || std.os.target() is .Windows { 36.0 } else { 0.0 }
+    if std.os.target() is .Windows { 36.0 } else { 0.0 }
 }
 
 priv fn player_height(height: f32, fullscreen: bool) -> f32 {
     if fullscreen { height } else { std.f32.max(0.0, height - title_inset()) }
 }
 
-priv fn dragged_origin(ox: f32, oy: f32, dx: f32, dy: f32) -> (f32, f32) {
-    (ox + dx, oy + if std.os.target() is .MacOs { -dy } else { dy })
+priv const FULL_SIZE_CONTENT: u64 = 1 << 15
+priv const FULL_SCREEN: u64 = 1 << 14
+
+// Keep the host's NSWindow and delegate; let AppKit own the entire title bar.
+priv fn native_title(host: u64) needs { DesktopHost } {
+    if !(std.os.target() is .MacOs) || host == 0 { return }
+    let pool = DesktopHost.push_pool()
+    defer DesktopHost.pop_pool(pool)
+    let window = DesktopHost.window(host)
+    if window == 0 { return }
+    let mask = DesktopHost.property(window, DesktopHost.selector(c"styleMask"))
+    DesktopHost.set(window, DesktopHost.selector(c"setToolbar:"), 0)
+    DesktopHost.set(window, DesktopHost.selector(c"setTitlebarAppearsTransparent:"), 0)
+    DesktopHost.set(window, DesktopHost.selector(c"setTitleVisibility:"), 0)
+    DesktopHost.set(window, DesktopHost.selector(c"setStyleMask:"), mask & ~FULL_SIZE_CONTENT)
 }
 
-priv fn minimized(host: u64) -> bool needs { DesktopHost } {
+// Query the host once per wake. A covered window still plays audio and advances time.
+@derive(Copy)
+priv struct WindowState { full: bool = false, minimized: bool = false, covered: bool = false }
+
+priv fn window_state(host: u64, playing: bool) -> WindowState needs { DesktopHost } {
+    if host == 0 { return WindowState {} }
     if std.os.target() is .MacOs {
         let pool = DesktopHost.push_pool()
         defer DesktopHost.pop_pool(pool)
         let window = DesktopHost.window(host)
-        return window != 0 && DesktopHost.flag(window, DesktopHost.selector(c"isMiniaturized")) != 0
-    } else if std.os.target() is .Windows {
+        if window == 0 { return WindowState {} }
+        return WindowState {
+            full: (DesktopHost.property(window, DesktopHost.selector(c"styleMask")) & FULL_SCREEN) != 0,
+            minimized: playing && DesktopHost.flag(window, DesktopHost.selector(c"isMiniaturized")) != 0,
+            covered: playing && (DesktopHost.property(window, DesktopHost.selector(c"occlusionState")) & 2) == 0,
+        }
+    } else if std.os.target() is .Windows && playing {
         let window = DesktopHost.hwnd(host)
-        return window != 0 && DesktopHost.iconic(window) != 0
+        return WindowState { minimized: window != 0 && DesktopHost.iconic(window) != 0 }
     }
-    false
+    WindowState {}
 }
 
 // Read just the 0.2.0 library on first launch. Leave the old defaults and Keychain entries intact.
@@ -154,15 +179,27 @@ priv fn pick_file(es: bool, captions: bool) -> Option<str> needs { ui.desktop.Ho
     files.get_cloned(0)
 }
 
-test "window drag offsets follow screen orientation" {
-    let (x, y) = dragged_origin(100.0, 200.0, 15.0, -25.0)
-    assert x == 115.0
-    assert y == if std.os.target() is .MacOs { 225.0 } else { 175.0 }
-    assert title_inset() == if std.os.target() is .MacOs || std.os.target() is .Windows { 36.0 } else { 0.0 }
+@target(os: "macos")
+test "native title bar leaves the content view and traffic lights under AppKit control" {
+    provide { ui.WindowHost, DesktopHost } {
+        let sh = ui.Window.open(320.0, 180.0, "Bloodio", .Dark, .Standard { start_hidden: true })
+        defer sh.close()
+        native_title(sh.host_handle())
+        let pool = DesktopHost.push_pool()
+        defer DesktopHost.pop_pool(pool)
+        let window = DesktopHost.window(sh.host_handle())
+        assert window != 0
+        let mask = DesktopHost.property(window, DesktopHost.selector(c"styleMask"))
+        assert (mask & 15) == 15 && (mask & FULL_SIZE_CONTENT) == 0
+        assert DesktopHost.property(window, DesktopHost.selector(c"titleVisibility")) == 0
+        assert DesktopHost.flag(window, DesktopHost.selector(c"titlebarAppearsTransparent")) == 0
+        assert DesktopHost.flag(window, DesktopHost.selector(c"isMovable")) != 0
+        assert !window_state(sh.host_handle(), false).full
+    }
 }
 
 test "video fits below the title strip and fills the full height in fullscreen" {
-    assert player_height(760.0, false) == if std.os.target() is .Linux { 760.0 } else { 724.0 }
+    assert player_height(760.0, false) == if std.os.target() is .Windows { 724.0 } else { 760.0 }
     assert player_height(760.0, true) == 760.0
     assert player_height(0.0, false) == 0.0
 }

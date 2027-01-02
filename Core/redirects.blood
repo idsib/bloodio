@@ -34,9 +34,8 @@ priv fn redirect(source: [u8], target: [u8]) -> bool {
         for i in 0..file.len() { if !std.text.is_ascii_alnum(file.byte(i)) { return false } }
         return true
     }
-    if from.starts_with("https://images.metahub.space/poster/small/tt") {
-        let tail = from.strip_prefix("https://images.metahub.space/poster/small/tt") ?? ""
-        return digits(tail.strip_suffix("/img") ?? "") && to == "https://live.metahub.space/poster/small/tt$tail"
+    if metahub_art(from) is .Some(path) {
+        return to == "https://live.metahub.space/$path"
     }
     let path = from.strip_prefix("https://v3-cinemeta.strem.io/catalog/") ?? ""
     let parts = (path.strip_suffix(".json") ?? "").split("/")
@@ -48,7 +47,15 @@ priv fn redirect(source: [u8], target: [u8]) -> bool {
     to == "https://cinemeta-catalogs.strem.io/$id/catalog/$path"
 }
 
-test "only matching public Cinemeta catalogs and poster paths can change host" {
+priv fn metahub_art(url: str) -> Option<str> {
+    let .Ok(path) = try url.strip_prefix("https://images.metahub.space/") else { return .None }
+    for prefix in ["poster/small/", "background/medium/", "logo/medium/"] {
+        if (try path.strip_prefix(prefix)) is .Ok(tail) && imdb(tail.strip_suffix("/img") ?? "") { return .Some(path.clone()) }
+    }
+    .None
+}
+
+test "only matching public Cinemeta catalogs and artwork paths can change host" {
     let origin = "https://v3-cinemeta.strem.io"
     let cdn = "https://cinemeta-catalogs.strem.io"
     let path = "/catalog/movie/top/genre=Sci-Fi&skip=50.json"
@@ -62,9 +69,16 @@ test "only matching public Cinemeta catalogs and poster paths can change host" {
         let route = "/catalog/series/top/${field}.json"
         assert !redirect("$origin$route", "$cdn/top$route")
     }
-    let poster = "/poster/small/tt1254207/img"
-    assert redirect("https://images.metahub.space$poster", "https://live.metahub.space$poster")
-    assert !redirect("https://images.metahub.space$poster", "https://live.metahub.space$poster#extra")
+    for kind in ["poster/small", "background/medium", "logo/medium"] {
+        let art = "https://images.metahub.space/$kind/tt1254207/img"
+        let live = "https://live.metahub.space/$kind/tt1254207/img"
+        assert redirect(art, live)
+        assert !redirect(art, "$live#extra") && !redirect("$art?secret", live)
+        assert !redirect(art, "https://live.metahub.space/$kind/tt12/img")
+    }
+    for path in ["poster/large/tt1/img", "background/medium/tt/img", "logo/medium/tt1/img?x", "config/tt1/img"] {
+        assert !redirect("https://images.metahub.space/$path", "https://live.metahub.space/$path")
+    }
     let episode = "https://episodes.metahub.space/tt0903747/1/1/w780.jpg"
     let still = "https://image.tmdb.org/t/p/w780/abc123.jpg"
     assert redirect(episode, still)

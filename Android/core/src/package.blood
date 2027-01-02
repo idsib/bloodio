@@ -1,0 +1,8 @@
+Package {
+    name: "app"
+    deps: [
+        Dep { name: "native", source: .Path { path: "../.blood-native/native" } }
+        Dep { name: "ui.tokens" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

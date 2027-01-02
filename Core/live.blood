@@ -29,5 +29,15 @@ priv fn live_network() -> u8 needs { std.sys.Process, std.sys.Env, std.sys.Clock
         }
         std.sys.Stdio.eprintln("Verified $kind browsing, pagination, search and metadata.")
     }
+    let s = App {}
+    s.providers.keys.insert("AniZip", "")
+    open_title(mut s, Card { kind: "series", name: "Fixture", id: "kitsu:12" })
+    let .Ok(work) = try s.queue.pop() else { return 20 }
+    if work.key != "AniZip" { return 20 }
+    let reply = fetch(work.request, curl, stop)
+    if reply.status != 200 { return 21 }
+    let .Ok(facts) = try provider_facts(work, reply.body.view_of()) else { return 22 }
+    if !imdb(facts.imdb) || facts.tvdb == 0 || facts.tmdb == 0 { return 23 }
+    std.sys.Stdio.eprintln("Verified public AniZip mappings for a Kitsu title.")
     0
 }

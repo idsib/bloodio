@@ -1,0 +1,7 @@
+d838841ad47523df83bec003e40031ca83ea9d2f7f4ede4497f55fed20022255  dist/bloodio-mobile-debug.apk
+6701
+Status: ok
+LaunchState: WARM
+TotalTime: 457
+WaitTime: 520
+6701

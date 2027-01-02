@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Restart the local compiler appliance provisioned on this Intel Mac.
+set -euo pipefail
+cd "$(dirname "$0")/../../.build/port-ref/vm"
+if pgrep -f '^\./vfkit .*rdinit=/port-init' >/dev/null; then echo 'Compiler VM already running'; exit 0; fi
+[[ -x vfkit && -f boot && -x share/compiler/blood && ! -e share/job ]]
+echo waiting >share/status
+cat >share/next <<'JOB'
+set -e
+mkdir -p /proc /sys
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mkdir -p /dev/shm
+mount -t tmpfs tmpfs /dev/shm
+export LD_LIBRARY_PATH=/port/libs
+blood --version
+JOB
+mv share/next share/job
+exec ./vfkit -c 4 -m 6048 -k "$PWD/noble-server-cloudimg-amd64-vmlinuz-generic" -i "$PWD/boot" -C "console=hvc0 rdinit=/port-init panic=1" -d virtio-serial,logFilePath="$PWD/guest.log" -d virtio-fs,sharedDir="$PWD/share",mountTag=port -d virtio-rng >vm.log 2>&1

@@ -1,0 +1,176 @@
+namespace app
+
+test "match only the requested show's episode identifiers" {
+    let episodes = entries(r#"{"meta":{"videos":[{"id":"tt01:1:2","title":"Pilot"},{"id":"tt02:1:2"},{"id":"tt01:1:../"}]}}"#, true, "tt01") ?? []
+    assert episodes.len() == 1 && episodes[0].value == "tt01:1:2"
+}
+
+test "streams exclude cleartext and non-video links" {
+    let links = entries(r#"{"streams":[{"url":"file:///a"},{"url":"http://invalid.example"},{"url":"https://media.example/movie.mp4"}]}"#, false, "") ?? []
+    assert links.len() == 1
+}
+
+test "switch profile isolates saved data and providers" {
+    let s = State {}
+    s.library.people.push(Profile { name: "Guest" })
+    s.library.people[0].searches.push("Demo")
+    s.addon = "private"
+    choose(mut s, 1)
+    assert s.addon.is_empty() && s.library.people[s.library.active].searches.is_empty()
+    assert s.library.people[0].searches.len() == 1
+}
+
+test "query encoded as a single catalog argument" {
+    assert catalog_path("movie", "a/b") == "/catalog/movie/top/search=a%2Fb.json"
+}
+
+test "resume metadata excludes streams and completed items" {
+    let s = State {}
+    s.detail = .Some(Card { kind: "movie", name: "Test", id: "tt01", videos: "[1]" })
+    s.video = "tt01"
+    progress(mut s, 55)
+    progress(mut s, 99)
+    let rows = s.library.people[0].recent
+    assert rows.len() == 1 && rows[0].seconds == 99 && rows[0].card.videos == "null"
+    progress(mut s, 0)
+    assert s.library.people[0].recent.is_empty()
+}
+
+test "autoplay orders seasons and excludes duplicates, specials and future airings" {
+    let rows = entries(r#"{"meta":{"videos":[{"id":"tt1:2:1"},{"id":"tt1:0:1"},{"id":"tt1:1:2"},{"id":"tt1:1:2"},{"id":"tt1:2:2","released":"2099-01-01T00:00:00Z"}]}}"#, true, "tt1") ?? []
+    assert rows.len() == 4 && following_id(rows, "tt1:1:2", 100) == "tt1:2:1"
+    assert following_id(rows, "tt1:2:1", 100).is_empty()
+    assert following_id(rows, "tt1:2:2", 100).is_empty()
+}
+
+test "pagination deduplicates titles and drops embedded stream data" {
+    let list: Vec<Card> = []
+    let card = Card { id: "tt12", name: "Test", kind: "movie", videos: "[1]" }
+    assert merge_cards(mut list, [card.clone()], "movie", 50) == 50
+    assert merge_cards(mut list, [card.clone()], "movie", 100) == 0
+    assert list.len() == 1 && list[0].videos == "null"
+    assert catalog_path("movie", "", 50) == "/top/catalog/movie/top/skip=50.json"
+}
+
+test "Kitsu verifies the title prefix and sorts episode numbers" {
+    let episodes = entries(r#"{"meta":{"videos":[{"id":"kitsu:123:10"},{"id":"kitsu:124:1"},{"id":"kitsu:123:2"}]}}"#, true, "kitsu:123") ?? []
+    assert episodes.len() == 2 && episodes[0].value == "kitsu:123:2"
+    assert completed(90, 100) && !completed(89, 100)
+}
+
+test "older profile data loads with autoplay and default avatar" {
+    let lib = std.json.decode<Library>(r#"{"people":[{"name":"Guest","saved":[],"recent":[],"searches":[]}],"active":0,"light":false}"#) ?? Library {}
+    assert lib.people[0].name == "Guest" && lib.autoplay && lib.people[0].avatar.is_none()
+}
+
+test "player settings use desktop speed range and valid bridge values" {
+    let s = State {}
+    assert rate(0) == "0.5" && rate(6) == "4"
+    assert options(s).starts_with("1,1,false,")
+    s.library.shadow = true
+    s.library.speed = 3
+    assert options(s).starts_with("1.5,1,true,")
+}
+
+test "inline suggestions validate, match and deduplicate like Desktop" {
+    let hints = SearchHints { term: "sun" }
+    for name in ["Sunrise","SUNRISE","Moon","Sunset","magnet:sun","https://sun.example"] { add_hint(mut hints,name,true) }
+    assert hints.names.len() == 2 && !title_query("a\nb")
+}
+
+test "add-on install, reconnect, configuration and removal are bounded" {
+    let s = State {}
+    let url = "https://example.invalid"
+    let doc = r#"{"id":"test","name":"Demo","version":"1","resources":["stream",{"name":"subtitles"}]}"#
+    install(mut s,url)
+    installed(mut s,doc)
+    install(mut s,url)
+    installed(mut s,doc)
+    assert s.library.addons.len() == 1 && s.addon == url
+    uninstall(mut s,url)
+    assert s.library.addons.len() == 1
+    s.manager.confirm = url.clone()
+    uninstall(mut s,url)
+    assert s.library.addons.is_empty() && s.addon.is_empty()
+    assert (try installed_info(url,r#"{"id":"demo","name":"Demo","version":"1","resources":["stream"],"behaviorHints":{"configurationRequired":true}}"#)).is_err()
+}
+
+test "subtitles deduplicate languages, reject local files and prioritize preferences" {
+    let list = captions(r#"{"subtitles":[{"url":"file:///a","lang":"de"},{"url":"https://example.invalid/a","lang":"fr"},{"url":"https://example.invalid/b","lang":"es"},{"url":"https://example.invalid/c","lang":"es"}]}"#, Preferences { subtitle: "es" }) ?? []
+    assert list.len() == 2 && list[0].lang == "es"
+}
+
+test "settings mirror desktop caption, bitrate and profile toggles" {
+    let s = State {}
+    setting(mut s, "color")
+    assert s.library.prefs.caption_color == 0xffff00
+    setting(mut s, "opacity")
+    assert s.library.prefs.caption_opacity == 80
+    setting(mut s, "box")
+    assert s.library.prefs.caption_background_opacity == 25
+    setting(mut s, "position")
+    assert s.library.prefs.caption_position == 85
+    setting(mut s, "font")
+    assert s.library.prefs.caption_font == 1
+    setting(mut s, "bitrate")
+    assert s.library.prefs.bitrate == 2
+    setting(mut s, "recommend")
+    assert !s.library.people[0].recommendations
+}
+
+test "language picker filters desktop languages and validates codes" {
+    let s = State {}
+    s.language_slot = 0
+    s.language_filter = "span"
+    let options = language_options(s)
+    assert options.contains("es")
+    choose_language(mut s, 0, "es")
+    assert s.library.prefs.subtitle == "es"
+    choose_language(mut s, 0, "bad\ncode")
+    assert s.library.prefs.subtitle == "es"
+    assert language_label(false, "es") == "Spanish" && language_label(true, "es") == "Español"
+}
+
+test "deleting profile requires confirmation and keeps one profile" {
+    let s = State {}
+    s.library.people.push(Profile { name: "Guest" })
+    s.library.active = 1
+    delete_profile(mut s)
+    assert s.library.people.len() == 2
+    s.profile_confirm = true
+    delete_profile(mut s)
+    assert s.library.people.len() == 1 && s.library.active == 0
+    s.profile_confirm = true
+    delete_profile(mut s)
+    assert s.library.people.len() == 1
+}
+
+test "blood-mp overlay clock batches ticks and rotates the home spotlight" {
+    let s = State {}
+    s.screen = "board"
+    s.section = "Home"
+    for i in 0..3u64 { s.movie.push(Card { id: "tt$i", kind: "movie", name: "T$i" }) }
+    let now = 0u64
+    for _ in 0..7u64 { now += 1000000000; clock_tick(mut s, now) }
+    assert s.hero == 1
+    let synced = now
+    now += 50000000
+    clock_tick(mut s, now)
+    assert s.spot_ticks == 0 && s.clock.last_render_ns == synced
+    for _ in 0..7u64 { now += 1000000000; clock_tick(mut s, now) }
+    assert s.hero == 2
+    for _ in 0..7u64 { now += 1000000000; clock_tick(mut s, now) }
+    assert s.hero == 0
+    s.section = "Library"
+    now += 1000000000
+    clock_tick(mut s, now)
+    assert s.spot_ticks == 0 && s.hero == 0
+}
+
+test "server options match desktop values and reject unsafe directories" {
+    let server = Server { values: .Some(ServerValues { server_version:"1", cache_root:"/cache", cache_size:.None, remote_https:.None, transcode_profile:.None, torrent:torrent_settings(0) }) }
+    assert server_change(server,1,1) == .Some(r#"{"cacheSize":2147483648}"#)
+    assert server_change(server,3,2) == .Some(std.json.encode(torrent_settings(2)))
+    server.root = "/cache/../other"
+    assert server_change(server,2,0).is_none()
+}

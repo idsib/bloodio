@@ -4,7 +4,7 @@ priv const CINEMETA: str = "https://v3-cinemeta.strem.io/manifest.json"
 priv const OPENSUBTITLES: str = "https://opensubtitles-v3.strem.io/manifest.json"
 priv const KITSU: str = "https://anime-kitsu.strem.fun/manifest.json"
 priv const GITHUB: str = "https://api.github.com/repos/idsib/bloodio/releases/latest"
-priv const VERSION: str = "0.4.0"
+priv const VERSION: str = "5.0.0"
 
 priv fn address(raw: str, server: bool = false) -> Option<std.url.Url> {
     if raw.len() > 16384 || raw.contains("\\") || raw.contains("\"") { return .None }
@@ -40,9 +40,19 @@ priv fn manifest_url(raw: str) -> Option<str> {
 }
 
 priv fn endpoint(base: str, data: str, query: str) -> Option<str> {
+    resolve_endpoint(base, plan(data, query) ?? "")
+}
+
+// Installed manifests have already passed bounded, full-document validation.
+priv fn resource_endpoint(addon: Addon, resource: str, kind: str, id: str) -> Option<str> {
+    if (resource != "meta" && resource != "stream") ||
+        !(supports(std.json.Cursor.new(addon.data), resource, kind, id) ?? false) { return .None }
+    resolve_endpoint(addon.url, request_path(resource, kind, id, std.bytes.Bytes.new()))
+}
+
+priv fn resolve_endpoint(base: str, route: str) -> Option<str> {
     let .Some(url) = address(base) else { return .None }
     if !url.path.ends_with("/manifest.json") { return .None }
-    let route = plan(data, query) ?? ""
     if route.is_empty() || route.len() > 8192 { return .None }
     let .Ok(target) = try url.resolve(route) else { return .None }
     if target.host != url.host || target.scheme != url.scheme || target.port != url.port { return .None }
@@ -117,6 +127,11 @@ priv fn curl_config(req: Request, url: std.url.Url) -> Option<str> {
         config.push("header = \"Range: ${req.range}\"\n")
     }
     if req.head || !req.range.is_empty() { config.push("header = \"Accept-Encoding: identity\"\n") }
+    else if req.policy == .Provider && url.path.ends_with(".json") &&
+        (url.host == "v3-cinemeta.strem.io" || url.host == "cinemeta-catalogs.strem.io") {
+        // curl decodes the response before the bounded stdout reader counts bytes.
+        config.push("compressed\n")
+    }
     if req.policy == .Account {
         if (url.host != "auth.trakt.tv" && url.host != "api.trakt.tv") || url.port.is_some() ||
             !token_chars(req.client) || req.client.len() < 8 || req.client.len() > 128 { return .None }
@@ -126,8 +141,16 @@ priv fn curl_config(req: Request, url: std.url.Url) -> Option<str> {
             config.push("header = \"Authorization: Bearer ${req.token}\"\n")
         }
     }
+    if req.policy == .Provider && !req.token.is_empty() {
+        if !token_chars(req.token) || url.host != "api4.thetvdb.com" || url.port.is_some() ||
+            !url.path.starts_with("/v4/") || url.path == "/v4/login" || !req.client.is_empty() { return .None }
+        config.push("header = \"Authorization: Bearer ${req.token}\"\n")
+    }
     if !req.body.is_empty() {
-        if req.policy != .Server && req.policy != .Account { return .None }
+        if req.policy == .Provider {
+            if req.body.len() > 16384 || url.host != "api4.thetvdb.com" || url.path != "/v4/login" ||
+                url.port.is_some() || url.query.is_some() || !req.token.is_empty() || !req.client.is_empty() { return .None }
+        } else if req.policy != .Server && req.policy != .Account { return .None }
         if !req.body.starts_with("{") { return .None }
         config.push("header = \"Content-Type: application/json\"\ndata-raw = ${std.json.encode(req.body)}\n")
     }
@@ -227,6 +250,7 @@ priv fn fetch(req: Request, curl: str, stop: std.sync.Atomic<bool>) -> Reply
         if stop.load(.Relaxed) { return Reply {} }
         let reply = transfer(req, url, curl, stop)
         if reply.status < 300 || reply.status >= 400 { return move reply }
+        if !req.token.is_empty() || !req.body.is_empty() { return Reply {} }
         let .Some(target) = address(reply.location) else { return Reply {} }
         if !follow(url, target, req.policy) { return Reply {} }
         url = move target
@@ -280,6 +304,38 @@ test "network policy keeps loopback, account tokens and configured addon paths s
     assert !follow(a, b, .Provider) && !follow(a, a, .Account) && follow(a, a, .Provider)
     assert curl_config(Request { url: a.text.clone(), policy: .Account, client: "testtest" }, a).is_none()
     assert !token_chars("a\nX: test")
+}
+
+test "Cinemeta JSON negotiates compression while range probes stay byte exact" {
+    for link in [CINEMETA, "https://v3-cinemeta.strem.io/meta/movie/tt1.json",
+        "https://cinemeta-catalogs.strem.io/top/catalog/movie/top.json"] {
+        let .Some(url) = address(link) else { assert false; return }
+        let req = Request { url: link.clone() }
+        assert (curl_config(req, url) ?? "").ends_with("compressed\n")
+        req.range = "bytes=0-65535"
+        let probe = curl_config(req, url) ?? ""
+        assert probe.contains("Accept-Encoding: identity") && !probe.contains("compressed")
+    }
+}
+
+test "TheTVDB login and bearer requests cannot escape the v4 API" {
+    let host = "https://api4.thetvdb.com"
+    let login = Request { url: "$host/v4/login", body: r#"{"apikey":"fixture"}"# }
+    let lookup = Request { url: "$host/v4/search/remoteid/tt1234", token: "fixture.token" }
+    let .Some(a) = address(login.url) else { assert false; return }
+    let .Some(b) = address(lookup.url) else { assert false; return }
+    assert (curl_config(login, a) ?? "").contains("data-raw")
+    assert (curl_config(lookup, b) ?? "").contains("Authorization: Bearer")
+    assert curl_config(lookup, a).is_none() && curl_config(login, b).is_none()
+    for bad in ["https://api4.thetvdb.com.other.test/v4/login", "$host:8443/v4/login", "$host/login", "$host/v4/login?key=x"] {
+        let .Some(url) = address(bad) else { assert false; return }
+        assert curl_config(login, url).is_none() && curl_config(lookup, url).is_none()
+    }
+    lookup.token = "bad\nheader"
+    assert curl_config(lookup, b).is_none()
+    login.body = "{"
+    for _ in 0..15 { login.body = "${login.body}${login.body}" }
+    assert curl_config(login, a).is_none()
 }
 
 test "network framing preserves binary bodies and enforces the post-transfer limit" {

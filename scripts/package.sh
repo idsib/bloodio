@@ -8,13 +8,13 @@ case $(uname -s) in
     dest=.build/portable/Bloodio
     rm -rf "$dest"
     mkdir -p "$dest"
-    cp .build/desktop/bloodio.rgba assets/branding/app-icon.png LICENSE docs/licenses/* "$dest/"
-    cp .build/desktop/Inter* "$dest/"
+    cp .build/desktop/{bloodio.rgba,Peer.NOTICE} assets/branding/app-icon.png LICENSE docs/licenses/* "$dest/"
+    cp -R .build/desktop/{Inter*,CaptionFonts,OpenSans.OFL,Roboto.OFL} "$dest/"
     if [[ $(uname -s) == Linux ]]; then
-      cp .build/desktop/{Bloodio,libwgpu_native.so} "$dest/"
+      cp .build/desktop/{Bloodio,bloodio-peer,libwgpu_native.so} "$dest/"
       bash scripts/linux/package.sh
     else
-      cp .build/desktop/{Bloodio.exe,libmpv-2.dll,LICENSE.LGPL} "$dest/"
+      cp .build/desktop/{Bloodio.exe,bloodio-peer.exe,libmpv-2.dll,LICENSE.LGPL} "$dest/"
       pwsh -NoProfile -File scripts/windows/package.ps1
     fi
     exit 0 ;;

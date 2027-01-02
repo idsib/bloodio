@@ -1,0 +1,5 @@
+<resources><style name="Theme.Bloodio" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#07070a</item>
+    <item name="android:colorAccent">#dc1f3a</item>
+    <item name="android:windowActionModeOverlay">true</item>
+</style></resources>
