@@ -152,6 +152,11 @@ priv fn configure_mpv(ctx: u64, p: PlayerPrefs, silent: bool, path: str, legacy_
             if result < 0 { return false }
         }
     }
+    // Only the synthetic local caption probe can enable font diagnostics.
+    if silent && path.is_empty() && legacy_box {
+        let _ = Media.option(ctx, c"terminal", c"yes")
+        let _ = Media.option(ctx, c"msg-level", c"all=no,sub=debug,osd=debug,ass=debug,libass=debug")
+    }
     if Media.init(ctx) < 0 { return false }
     // MPV_FORMAT_FLAG = 3, INT64 = 4, DOUBLE = 5, NODE = 6.
     Media.observe(ctx, 1, c"pause", 3) >= 0 && Media.observe(ctx, 2, c"time-pos", 5) >= 0 &&
@@ -181,8 +186,7 @@ priv fn open_mpv(p: PlayerPrefs, silent: bool, path: str = "", font_dir: str = "
         return .None
     }
     let .Some(dir) = scratch() else { Media.free(render); Media.destroy(ctx); return .None }
-    // Keep the legacy software renderer in RGB0 through paused track changes.
-    .Some(Mpv { ctx, render, dir, legacy_box, rgb_only: legacy_box })
+    .Some(Mpv { ctx, render, dir, legacy_box })
 }
 
 priv fn close_mpv(move m: Mpv) needs { std.sys.Fs, Media } {
@@ -265,7 +269,8 @@ priv fn render_frame(mut m: Mpv, width: u64, height: u64, hidden: bool = false, 
     data.write(w | (h << 32))
     data.write_at(1, w * 4)
     // Ask the converter to write alpha in the same pass. libass is faster on RGB0.
-    let direct = !subtitles && !m.rgb_only
+    // Keep the previous RGBA path on older system libmpv across paused track changes.
+    let direct = (!subtitles || m.legacy_box) && !m.rgb_only
     let params: [u64; 12] = [17, base, 18, if direct { c"rgba".as_ptr() } else { c"rgb0".as_ptr() },
         19, base + 8, 20, start, 12, base + 16, 0, 0]
     if Media.render(m.render, params) < 0 {

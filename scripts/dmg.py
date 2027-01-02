@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import shutil
+import time
 
 from ds_store import DSStore
 from mac_alias import Alias
@@ -29,7 +30,14 @@ def mounted(image, folder, readonly=False):
     try:
         yield folder
     finally:
-        check_call(["hdiutil", "detach", "-quiet", folder])
+        # Finder and signature validation can briefly retain the mounted app.
+        detach = ["hdiutil", "detach", "-quiet", folder]
+        for delay in (0.25, 0.5, 1, 2):
+            if run(detach).returncode == 0:
+                break
+            time.sleep(delay)
+        else:
+            check_call(detach)
 
 
 def layout(volume):
