@@ -60,7 +60,7 @@ priv fn test_clip(path: str, frames: u64) -> bool needs { std.sys.Fs } {
 }
 
 // The generated gradient has neither white nor yellow pixels, nor any solid black regions.
-priv fn caption_visible(m: Mpv, styled: bool = false) -> bool {
+priv fn caption_probe(m: Mpv, styled: bool = false) -> u8 {
     let left = m.width
     let right = 0u64
     let dark = 0u64
@@ -70,7 +70,7 @@ priv fn caption_visible(m: Mpv, styled: bool = false) -> bool {
     for y in start..start + m.height / 2 {
         for x in 0..m.width {
             let i = m.offset + 4 * (y * m.width + x)
-            if pixels[i + 3] != 255 { return false }
+            if pixels[i + 3] != 255 { return 34 }
             if pixels[i] < 64 && pixels[i + 1] < 64 && pixels[i + 2] < 64 { dark += 1 }
             // The test gradient never has both red and blue above 200 or green above 208.
             // Include antialiased glyph edges on distribution builds of libass.
@@ -81,7 +81,10 @@ priv fn caption_visible(m: Mpv, styled: bool = false) -> bool {
             }
         }
     }
-    ink >= 12 && left < right && left + right + 8 >= m.width && left + right <= m.width + 8 && (!styled || dark > 120)
+    if ink < 12 { return 35 }
+    if left >= right || left + right + 8 < m.width || left + right > m.width + 8 { return 36 }
+    if styled && dark <= 120 { return 37 }
+    0
 }
 
 priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Media, std.Unsafe } {
@@ -113,11 +116,11 @@ priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, 
             player_add_subtitle(mut s, sub)
             enqueue(mut s, Command { name: "seek", first: "1.1", second: "absolute+exact" })
             step = 2
-        } else if step == 2 && s.player.position >= 1.0 && !s.player.subs.is_empty() && s.player.sid != 0 && caption_visible(s.player.mpv) {
+        } else if step == 2 && s.player.position >= 1.0 && !s.player.subs.is_empty() && s.player.sid != 0 && caption_probe(s.player.mpv) == 0 {
             change_caption(mut s, .ShadowIntensity(60))
             change_caption(mut s, .ShadowBlur(45))
             step = 6
-        } else if step == 6 && rendered && s.player.paused && caption_visible(s.player.mpv) {
+        } else if step == 6 && rendered && s.player.paused && caption_probe(s.player.mpv) == 0 {
             change_caption(mut s, .Color(0xffff00))
             change_caption(mut s, .Font(2))
             change_caption(mut s, .Position(35))
@@ -126,10 +129,10 @@ priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, 
             change_caption(mut s, .Shadow)
             change_caption(mut s, .BackgroundOpacity(80))
             step = 3
-        } else if step == 3 && s.player.paused && rendered && caption_visible(s.player.mpv, true) {
+        } else if step == 3 && s.player.paused && rendered && caption_probe(s.player.mpv, true) == 0 {
             change_caption(mut s, .Reset)
             step = 4
-        } else if step == 4 && s.player.paused && rendered && caption_visible(s.player.mpv) {
+        } else if step == 4 && s.player.paused && rendered && caption_probe(s.player.mpv) == 0 {
             player_msg(mut s, .Toggle)
             step = 5
         }
@@ -139,6 +142,8 @@ priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, 
         if s.player.position < 1.0 { return 31 }
         if s.player.subs.is_empty() { return 32 }
         if s.player.sid == 0 { return 33 }
+        let code = caption_probe(s.player.mpv)
+        if code != 0 { return code }
     }
     if step != 5 || s.player.active || !s.notice.starts_with("Finished:") { return 20 + step }
     0

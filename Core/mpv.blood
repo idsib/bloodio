@@ -102,7 +102,7 @@ priv fn media_options(p: PlayerPrefs, silent: bool, path: str = "", legacy_box: 
         "load-scripts=no", "ytdl=no", "input-default-bindings=no", "input-vo-keyboard=no",
         "tls-verify=yes", "load-unsafe-playlists=no", "autoload-files=no",
         "sub-auto=no", "audio-file-auto=no", "resume-playback=no", "save-position-on-quit=no",
-        "sid=no", "sub-ass-override=strip", "embeddedfonts=no", "sub-italic=no",
+        "sid=no", if legacy_box { "sub-ass-override=force" } else { "sub-ass-override=strip" }, "embeddedfonts=no", "sub-italic=no",
         "sub-align-x=center", "sub-align-y=bottom", "volume=${p.volume}",
         // The UI renders without blocking for the target time. Ask mpv to wake us when the frame is due.
         "video-timing-offset=0", "cache-secs=${p.buffer}", if stream { "demuxer-readahead-secs=${p.buffer}" } else { "demuxer-readahead-secs=1" },
@@ -181,7 +181,8 @@ priv fn open_mpv(p: PlayerPrefs, silent: bool, path: str = "", font_dir: str = "
         return .None
     }
     let .Some(dir) = scratch() else { Media.free(render); Media.destroy(ctx); return .None }
-    .Some(Mpv { ctx, render, dir, legacy_box })
+    // Keep the legacy software renderer in RGB0 through paused track changes.
+    .Some(Mpv { ctx, render, dir, legacy_box, rgb_only: legacy_box })
 }
 
 priv fn close_mpv(move m: Mpv) needs { std.sys.Fs, Media } {
@@ -367,6 +368,8 @@ test "only direct HTTPS HLS paths enable restricted segment loading" {
 
 test "text subtitles use the regular system face and a soft shadow without a box" {
     let opts = media_options(PlayerPrefs { sub_size: 52 }, true)
+    let legacy = media_options(PlayerPrefs {}, true, "", true)
+    assert legacy.contains("sub-ass-override=force") && legacy.contains("sub-border-size=1")
     assert opts.contains("sub-font=Helvetica Neue")
     for opt in ["sub-font-size=52", "sub-bold=no", "sub-italic=no", "sub-ass-override=strip", "embeddedfonts=no",
         "sub-color=#FFFFFF", "sub-align-x=center", "sub-align-y=bottom", "sub-border-color=#00000000",

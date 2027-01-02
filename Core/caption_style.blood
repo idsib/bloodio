@@ -62,7 +62,7 @@ priv fn caption_options(c: CaptionStyle, size: u64, legacy: bool) -> [(str, str)
         ("sub-shadow-offset", if shadow { "2" } else { "0" }),
         ("sub-blur", if shadow && !box && blur > 0 { "${blur / 100}.${blur / 10 % 10}${blur % 10}" } else { "0" }),
         // A transparent outline keeps libass blur on the shadow and off the glyphs.
-        ("sub-border-size", if box && !legacy { "3" } else { "0.1" }),
+        ("sub-border-size", if box && !legacy { "3" } else if legacy && shadow { "1" } else { "0.1" }),
         ("sub-border-color", if box && !legacy { bg.clone() } else { "#00000000" }),
         if legacy { ("sub-back-color", move bg) }
         else { ("sub-border-style", if box { "opaque-box" } else { "outline-and-shadow" }) },
