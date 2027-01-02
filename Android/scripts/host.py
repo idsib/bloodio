@@ -12,6 +12,10 @@ assets=out/'assets'
 res=out/'res/drawable-nodpi'
 lib=out/'jni/arm64-v8a'
 for folder in [dest,assets,res,lib]:folder.mkdir(exist_ok=True,parents=True)
+sys.path.insert(0,str(root/'scripts'))
+import runtime
+runtime.CACHE.mkdir(parents=True,exist_ok=True)
+runtime.fonts(assets,captions_only=True)
 for name in ['BloodLayout.java','Accessibility.java']:shutil.copyfile(src/name,dest/name)
 engine=(src/'Engine.java').read_text().replace(' + ": " + trap()', '')
 (dest/'Engine.java').write_text(engine)

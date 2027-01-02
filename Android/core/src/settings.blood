@@ -228,7 +228,7 @@ priv fn caption_preview(s: State, mut v: native.View<Msg>) {
         v.col("sample-box", native.Style { background: bg, radius: 6.0, padding_x: 10.0, padding_y: 4.0 }) { v =>
             v.text("sample", tr(es,"The quick brown fox jumps over the lazy dog","El veloz murciélago hindú comía feliz cardo y trigo"), native.Style {
                 color: fg, font_size: 15.0 * factor, weight: if p.caption_bold { .Bold } else { .Regular },
-                shadow_color: if s.library.shadow { native.BLACK.fade(0.85) } else { native.CLEAR }, shadow_y: if s.library.shadow { 2.0 } else { 0.0 }, shadow_blur: if s.library.shadow { 4.0 } else { 0.0 } })
+                shadow_color: if s.library.shadow { native.BLACK.fade(p.shadow_intensity.to_f32()/100.0) } else { native.CLEAR }, shadow_y: if s.library.shadow { 2.0 } else { 0.0 }, shadow_blur: if s.library.shadow { p.shadow_blur.to_f32()/10.0 } else { 0.0 } })
         }
     }
 }
@@ -262,10 +262,14 @@ priv fn settings_player(s: State, mut v: native.View<Msg>, es: bool) {
     } else if s.player_tab == 3 {
         caption_preview(s, mut v)
         option(s, mut v, "font", tr(es,"Font","Fuente"), CAPTION_FONTS[p.caption_font % CAPTION_FONTS.len()].clone(), .Setting("font"))
-        note(s, mut v, "font-note", tr(es,"Android renders captions with its system sans-serif until the Desktop font families are bundled. Your choice is saved for parity.","Android muestra los subtítulos con su sans-serif del sistema hasta incluir las fuentes de escritorio. La elección se guarda por paridad."))
+        note(s, mut v, "font-note", tr(es,"Inter, Open Sans and Roboto are bundled. Other fonts use Android substitutes.","Inter, Open Sans y Roboto están incluidas. Android sustituye las demás fuentes."))
         option(s, mut v, "size", tr(es,"Size","Tamaño"), caption_size_label(s, s.library.caption_size), .CaptionSize)
         toggle(s, mut v, "bold", tr(es,"Bold","Negrita"), p.caption_bold)
         toggle(s, mut v, "shadow", tr(es,"Shadow","Sombra"), s.library.shadow)
+        if s.library.shadow {
+            option(s, mut v, "intensity", tr(es,"Shadow intensity","Intensidad de sombra"), "${p.shadow_intensity}%", .Setting("intensity"))
+            option(s, mut v, "blur", tr(es,"Shadow blur","Desenfoque de sombra"), "${p.shadow_blur}%", .Setting("blur"))
+        }
         option(s, mut v, "color", tr(es,"Text color","Color del texto"), color_name(es, p.caption_color), .Setting("color"))
         option(s, mut v, "opacity", tr(es,"Text opacity","Opacidad del texto"), "${p.caption_opacity}%", .Setting("opacity"))
         option(s, mut v, "background", tr(es,"Background color","Color de fondo"), color_name(es, p.caption_background), .Setting("background"))
@@ -283,7 +287,7 @@ priv fn settings_player(s: State, mut v: native.View<Msg>, es: bool) {
     } else {
         toggle(s, mut v, "fullscreen", tr(es,"Start in Fullscreen","Iniciar a pantalla completa"), p.fullscreen)
         toggle(s, mut v, "introdb", tr(es,"IntroDB skip buttons","Botones de salto de IntroDB"), p.introdb)
-        note(s, mut v, "intro-info", tr(es,"Desktop only for now: IntroDB (introdb.app) public timing lists are ODbL 1.0. This preference is saved for parity but skipping is not active on Android.","Solo en escritorio por ahora: las listas públicas de IntroDB (introdb.app) son ODbL 1.0. Esta preferencia se guarda por paridad pero el salto aún no está activo en Android."))
+        note(s, mut v, "intro-info", tr(es,"IntroDB · ODbL 1.0. Download public timings weekly without sending viewing activity.","IntroDB · ODbL 1.0. Descarga semanal de tiempos públicos sin enviar actividad."))
         v.row("autoplay-row", native.Style { gap: 8.0, wrap: true }) { v =>
             button(s, mut v, "autoplay", tr(es,"Autoplay next episode","Reproducir siguiente episodio"), .Autoplay, s.library.autoplay)
         }
@@ -443,7 +447,7 @@ priv fn settings_content(s: State, mut v: native.View<Msg>, page: str) {
         v.col("version-card", native.Style { gap: 10.0, padding: 18.0, radius: 18.0, background: surface(s) }) { v =>
             v.text("build", "Bloodio   ·   Android $version   ·   Build $build", native.Style { color: ink(s), font_size: 17.0, weight: .Bold })
             v.lines("local", tr(es,"Local build. Install updates manually with ADB.","Versión local. Instala las actualizaciones mediante ADB."),4,native.Style { color: muted(s), font_size: 14.0 })
-            v.lines("updates", tr(es,"Desktop updates are signed and verified in-app. Android release APKs are provided separately and updated manually.","Las actualizaciones de Escritorio están firmadas y verificadas en la aplicación. Los APK de Android se proporcionan aparte y se actualizan manualmente."),4,native.Style { color: muted(s), font_size: 13.0 })
+            v.lines("updates", tr(es,"Verify the package checksum before installation.","Verifica la suma de comprobación antes de instalar."),4,native.Style { color: muted(s), font_size: 13.0 })
         }
     }
 }

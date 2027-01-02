@@ -30,6 +30,77 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     private boolean resume=true,retried;
     private Uri source;
     private AlertDialog error;
+    private int shadowColor;
+    private android.widget.Button skip;
+    private java.util.concurrent.Future<?> lookup;
+    private static final java.util.concurrent.ExecutorService timings=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private ArrayList<IntroTimings> marks;
+    private IntroTimings showing;
+    private final Runnable tick=this::updateSkip;
+
+    private void updateSkip(){
+        view.removeCallbacks(tick);
+        if(skip==null || player==null)return;
+        long pos=player.getCurrentPosition(),duration=player.getDuration();
+        IntroTimings active=marks==null || isInPictureInPictureMode() || !player.isCurrentMediaItemSeekable()
+            ?null:IntroTimings.active(marks,pos,duration);
+        if(active!=showing){
+            showing=active;
+            skip.setVisibility(active==null?View.GONE:View.VISIBLE);
+            if(active!=null){
+                skip.setText(active.credits?"Skip credits":"Skip intro");
+                if(BuildConfig.FLAVOR.equals("tv") && !view.isControllerFullyVisible())skip.requestFocus();
+            }
+        }
+        if(marks==null || !player.isPlaying() || isInPictureInPictureMode())return;
+        long next=Long.MAX_VALUE;
+        for(IntroTimings t:marks){
+            if(t.start>pos)next=Math.min(next,t.start);
+            if(t.end>pos)next=Math.min(next,t.end);
+        }
+        if(next!=Long.MAX_VALUE)view.postDelayed(tick,Math.max(30L,(long)((next-pos)/player.getPlaybackParameters().speed)));
+    }
+    private void lookupEpisode(String episode){
+        if(skip==null)return;
+        if(lookup!=null)lookup.cancel(true);
+        marks=null;
+        updateSkip();
+        if(episode==null || episode.isEmpty())return;
+        ExoPlayer current=player;
+        lookup=timings.submit(()->{
+            try{
+                var result=IntroTimings.load(getCacheDir(),episode);
+                if(!result.isEmpty())runOnUiThread(()->{
+                    if(player==current && episode.equals(getIntent().getStringExtra("episode"))){
+                        marks=result;
+                        updateSkip();
+                    }
+                });
+            }catch(IOException ignored){}
+        });
+    }
+    @Override public void onEvents(Player p,Player.Events events){
+        if(skip!=null && events.containsAny(Player.EVENT_POSITION_DISCONTINUITY,Player.EVENT_IS_PLAYING_CHANGED,
+            Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,Player.EVENT_TIMELINE_CHANGED))updateSkip();
+    }
+    @Override public void onCues(androidx.media3.common.text.CueGroup group){
+        if(shadowColor==0 || group.cues.isEmpty() || view.getSubtitleView()==null)return;
+        float dp=getResources().getDisplayMetrics().density;
+        float blur=Math.max(.01f,Math.min(100,prefs.optInt("shadow_blur",24))*.1f)*dp;
+        var styled=new ArrayList<androidx.media3.common.text.Cue>(group.cues.size());
+        for(var cue:group.cues){
+            if(cue.text==null){styled.add(cue);continue;}
+            var text=new android.text.SpannableString(cue.text);
+            text.setSpan(new android.text.style.CharacterStyle(){
+                @Override public void updateDrawState(android.text.TextPaint paint){
+                    paint.setShadowLayer(blur,0,2*dp,shadowColor);
+                }
+            },0,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            styled.add(cue.buildUpon().setText(text).build());
+        }
+        view.getSubtitleView().setCues(styled);
+    }
+
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
@@ -59,12 +130,16 @@ public final class PlayerActivity extends Activity implements Player.Listener {
             boolean shadow=getIntent().getBooleanExtra("shadow",false);
             int fg=argb(prefs.optInt("caption_color",0xffffff),prefs.optInt("caption_opacity",100));
             int bg=argb(prefs.optInt("caption_background",0),prefs.optInt("caption_background_opacity",0));
-            // shortcut: Desktop caption families are not bundled yet, so Android's system sans-serif renders the saved index.
-            android.graphics.Typeface face=android.graphics.Typeface.create("sans-serif",
-                prefs.optBoolean("caption_bold",false)?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL);
-            captions.setStyle(new CaptionStyleCompat(fg,bg,0,
-                shadow?CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW:CaptionStyleCompat.EDGE_TYPE_NONE,
-                shadow?0xff000000:0,face));
+            boolean bold=prefs.optBoolean("caption_bold",false);
+            String font=switch(prefs.optInt("caption_font",0)){
+                case 2 -> "Inter"; case 3 -> "OpenSans"; case 4 -> "Roboto"; default -> null;
+            };
+            android.graphics.Typeface face=font==null
+                ? android.graphics.Typeface.create(prefs.optInt("caption_font")==5?"sans-serif-condensed":"sans-serif",
+                    bold?android.graphics.Typeface.BOLD:android.graphics.Typeface.NORMAL)
+                : android.graphics.Typeface.createFromAsset(getAssets(),"CaptionFonts/"+font+(bold?"-Bold.ttf":"-Regular.ttf"));
+            captions.setStyle(new CaptionStyleCompat(fg,bg,0,CaptionStyleCompat.EDGE_TYPE_NONE,0,face));
+            if(shadow)shadowColor=argb(0,prefs.optInt("shadow_intensity",75));
             int pos=prefs.optInt("caption_position",100);
             if(pos<100)captions.setBottomPaddingFraction(Math.max(0f,Math.min(0.4f,(100-pos)/100f*0.35f)));
         }
@@ -73,6 +148,18 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         view.setControllerShowTimeoutMs(2500);
         view.setShowPreviousButton(false);
         view.setShowNextButton(false);
+        if(prefs.optBoolean("introdb",false)){
+            skip=new android.widget.Button(this);
+            skip.setVisibility(View.GONE);
+            skip.setAllCaps(false);
+            skip.setOnClickListener(v->{
+                if(showing!=null && player!=null)player.seekTo(Math.min(showing.end,player.getDuration()));
+            });
+            var params=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.END);
+            params.bottomMargin=(int)(100*getResources().getDisplayMetrics().density);
+            params.setMarginEnd(params.bottomMargin/4);
+            view.addView(skip,params);
+        }
         setContentView(view);
         view.requestFocus();
     }
@@ -115,13 +202,14 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         player.setTrackSelectionParameters(selection.build());
         player.setVolume(Math.max(0f,Math.min(1f,prefs.optInt("volume",100)/100f)));
         session=new MediaSession.Builder(this,player).build();
-        player.addListener(this);
         view.setPlayer(player);
+        player.addListener(this);
         player.setMediaItem(item(),position);
         if(queue!=null)queue.attach(player,view);
         if(speed!=1f)player.setPlaybackSpeed(speed);
         player.setPlayWhenReady(resume);
         player.prepare();
+        lookupEpisode(getIntent().getStringExtra("episode"));
     }
     private static int argb(int rgb,int opacity){
         int alpha=Math.max(0,Math.min(100,opacity))*255/100;
@@ -159,6 +247,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         position=0;
         retried=false;
         player.removeMediaItems(0,player.getCurrentMediaItemIndex());
+        getIntent().putExtra("episode",item.mediaId);
+        lookupEpisode(item.mediaId);
         queue.advanced();
     }
     @Override public void onIsPlayingChanged(boolean playing){view.setKeepScreenOn(playing);}
@@ -186,6 +276,7 @@ public final class PlayerActivity extends Activity implements Player.Listener {
     @Override public void onPictureInPictureModeChanged(boolean pip,Configuration c){
         super.onPictureInPictureModeChanged(pip,c);
         view.setUseController(!pip);
+        updateSkip();
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         return (view!=null && view.dispatchMediaKeyEvent(e)) || super.dispatchKeyEvent(e);
@@ -211,6 +302,8 @@ public final class PlayerActivity extends Activity implements Player.Listener {
         remember();
         if(error!=null)error.dismiss();
         if(player!=null){
+            if(lookup!=null)lookup.cancel(true);
+            view.removeCallbacks(tick);
             player.removeListener(this);
             if(queue!=null)queue.detach();
             session.release();

@@ -2,6 +2,11 @@
 
 ## 5.0.0 — 2027-01-02
 
+- Fixed overlapping navigation controls in compact Windows layouts.
+- Android now applies bundled subtitle fonts and adjustable glyph shadows.
+  Optional IntroDB skip buttons follow episode changes in the Media3 queue.
+  Public timings are cached locally for a week.
+
 - Android now keeps search inline with live suggestions and restores catalog
   focus. Added launcher icon and TV banner previews, adaptive and monochrome
   icon resources, settings groups, encrypted profile storage, manifest

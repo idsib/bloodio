@@ -159,7 +159,8 @@ test "updates reject unexpected repositories, prereleases, duplicates, malformed
     let asset = "{\"name\":\"$name\",\"state\":\"uploaded\",\"size\":3,\"digest\":\"sha256:$digest\",\"browser_download_url\":\"$RELEASES/download/v2.10.0/$name\"}"
     let data = "{\"tag_name\":\"v2.10.0\",\"draft\":false,\"prerelease\":false,\"assets\":[$asset]}"
     let release = release_info(data, name)?
-    assert newer(release.version) && release.asset.is_some()
+    assert release.version == "2.10.0" && release.asset.is_some()
+    assert !newer(VERSION) && !newer("0.0.0") && newer("999999.999999.999999")
     assert release_info(data, "other")?.asset.is_none()
     for bad in [data.replace("idsib", "someone"), data.replace("false", "true"), data.replace("2.10.0", "2.10.0-rc"), data.replace(asset, "$asset,$asset"), data.replace(digest, "1234")] {
         assert (try release_info(bad, name)).is_err()

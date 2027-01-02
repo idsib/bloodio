@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
             case "device.back":back=token;return;
             case "media.progress":progress=token;return;
             case "media.queue":
-                if(queue!=null && Catalog.https(key))queue.offer(key,args.optString(1));
+                if(queue!=null && Catalog.https(key))queue.offer(key,args.optString(1),args.optString(2));
                 return;
             case "media.play":
                 if(Catalog.https(key))play(key,args.optLong(1,0),options(args,2));
@@ -141,6 +141,7 @@ public final class MainActivity extends Activity {
         extras.putInt("size",args.optInt(offset+1,1));
         extras.putBoolean("shadow",args.optBoolean(offset+2,false));
         extras.putString("prefs",args.optString(offset+3,"{}"));
+        extras.putString("episode",args.optString(offset+5));
         extras.putString("subtitles",args.optString(offset+4,"[]"));
         return extras;
     }

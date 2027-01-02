@@ -189,7 +189,7 @@ def macos():
     shutil.copy2(binary, OUT / "lib")
 
 
-def fonts():
+def fonts(OUT=OUT, *, captions_only=False):
     folder = OUT / "CaptionFonts"
     folder.mkdir(exist_ok=True)
     with zipfile.ZipFile(fetch("https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
@@ -198,7 +198,7 @@ def fonts():
             name = f"Inter-{weight}.ttf"
             if weight in ("Regular", "Bold"):
                 (folder / name).write_bytes(z.read("extras/ttf/" + name))
-            if platform.system() != "Darwin":
+            if not captions_only and platform.system() != "Darwin":
                 (OUT / name).write_bytes(z.read("extras/ttf/" + name))
         (OUT / "Inter.OFL").write_bytes(z.read("LICENSE.txt"))
     base = "https://raw.githubusercontent.com/googlefonts/opensans/6cbc400d4855abee59d85c4ed871d510399bce7b/"

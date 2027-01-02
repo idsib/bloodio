@@ -17,8 +17,8 @@ final class EpisodeQueue extends Binder {
         controls=v;
         update();
     }
-    void offer(String uri,String title){
-        next=new MediaItem.Builder().setUri(uri)
+    void offer(String uri,String title,String episode){
+        next=new MediaItem.Builder().setMediaId(episode).setUri(uri)
             .setMediaMetadata(new MediaMetadata.Builder().setTitle(title).build()).build();
         update();
     }

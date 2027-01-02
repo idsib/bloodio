@@ -40,7 +40,15 @@ public final class PlaybackTest extends Instrumentation {
                 if(manual.getCount()!=0)manual.countDown();
                 else automatic.countDown();
             });
+            String csv="imdb_id,is_movie,season,episode,segment,start_ms,end_ms,confidence\n"
+                +"tt1,f,1,1,intro,0,5000,1\ntt1,f,1,2,intro,2000,31000,1\ntt1,f,1,2,outro,88000,95000,1\n";
+            var marks=IntroTimings.parse(new ByteArrayInputStream(csv.getBytes(java.nio.charset.StandardCharsets.US_ASCII)),"tt1,f,1,2,");
+            if(marks.size()!=2 || IntroTimings.active(marks,4000,100000).end!=31000
+                || !IntroTimings.active(marks,90000,100000).credits || IntroTimings.active(marks,4000,70000)!=null)
+                throw new IOException();
             Bundle extras=new Bundle();
+            extras.putString("prefs","{\"caption_font\":2,\"caption_bold\":true}");
+            extras.putBoolean("shadow",true);
             extras.putBinder("queue",queue);
             Activity a=startActivitySync(new Intent(app,PlayerActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtras(extras).putExtra("source",file.toString()));
@@ -61,13 +69,13 @@ public final class PlaybackTest extends Instrumentation {
             String source=file.toString();
             runOnMainSync(()->{
                 Player p=((PlayerView)((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0)).getPlayer();
-                queue.offer(source,"Second");
+                queue.offer(source,"Second","tt1:1:2");
                 p.seekToNextMediaItem();
             });
             if(!manual.await(10,TimeUnit.SECONDS))throw new TimeoutException();
             runOnMainSync(()->{
                 Player p=((PlayerView)((ViewGroup)a.findViewById(android.R.id.content)).getChildAt(0)).getPlayer();
-                queue.offer(source,"Third");
+                queue.offer(source,"Third","tt1:1:3");
                 p.seekTo(11000);
             });
             if(!automatic.await(20,TimeUnit.SECONDS))throw new TimeoutException();

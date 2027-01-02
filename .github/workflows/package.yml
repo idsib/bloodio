@@ -25,8 +25,8 @@ jobs:
   apple:
     uses: ./.github/workflows/native.yml
     with:
-      # Use the other hosted image on retry if GitHub cannot assign a macOS 15 runner.
-      host: ${{ github.run_attempt == '1' && 'macos-15' || 'macos-26' }}
+      # Retry on macOS 15 when the newer Apple Silicon pool is unavailable.
+      host: ${{ github.run_attempt == '1' && 'macos-26' || 'macos-15' }}
       target: macOS-arm64
   intel:
     needs: apple

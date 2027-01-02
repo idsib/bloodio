@@ -660,7 +660,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 if row.video == s.video { start = row.seconds; break }
             }
             if !s.library.people[s.library.active].resume { start = 0 }
-            cmds.call("media", "play", "[${std.json.encode(s.links[i].value)},$start,${options(s)},${std.json.encode(s.subtitles)}]")
+            cmds.call("media", "play", "[${std.json.encode(s.links[i].value)},$start,${options(s)},${std.json.encode(s.subtitles)},${std.json.encode(s.video)}]")
         }
         .ResumeEpisodes(body) => {
             s.resume_lookup = false
@@ -673,7 +673,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             let links = entries(body, false, "") ?? []
             let .Some(i) = links.find_index { item => item.provider == s.provider } else { s.upcoming = ""; return }
             let .Some(j) = s.episodes.find_index { row => row.value == s.upcoming } else { return }
-            cmds.call("media", "queue", "[${std.json.encode(links[i].value)},${std.json.encode(s.episodes[j].label)}]")
+            cmds.call("media", "queue", "[${std.json.encode(links[i].value)},${std.json.encode(s.episodes[j].label)},${std.json.encode(s.upcoming)}]")
             s.following = move links
         }
         .Result(body) => {

@@ -174,3 +174,11 @@ test "server options match desktop values and reject unsafe directories" {
     server.root = "/cache/../other"
     assert server_change(server,2,0).is_none()
 }
+
+test "subtitle shadow controls persist independently of the caption background" {
+    let s = State {}
+    setting(mut s,"intensity")
+    setting(mut s,"blur")
+    let p = std.json.decode<Preferences>(std.json.encode(s.library.prefs)) ?? Preferences {}
+    assert p.shadow_intensity == 100 && p.shadow_blur == 50 && p.caption_background_opacity == 0
+}

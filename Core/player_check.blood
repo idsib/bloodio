@@ -64,6 +64,7 @@ priv fn caption_visible(m: Mpv, styled: bool = false) -> bool {
     let left = m.width
     let right = 0u64
     let dark = 0u64
+    let ink = 0u64
     let pixels = m.pixels.view_of()
     let start = if styled { 0u64 } else { m.height / 2 }
     for y in start..start + m.height / 2 {
@@ -71,13 +72,16 @@ priv fn caption_visible(m: Mpv, styled: bool = false) -> bool {
             let i = m.offset + 4 * (y * m.width + x)
             if pixels[i + 3] != 255 { return false }
             if pixels[i] < 64 && pixels[i + 1] < 64 && pixels[i + 2] < 64 { dark += 1 }
-            if pixels[i] > 232 && pixels[i + 1] > 232 && (if styled { pixels[i + 2] < 40 } else { pixels[i + 2] > 232 }) {
+            // The test gradient never has both red and blue above 200 or green above 208.
+            // Include antialiased glyph edges on distribution builds of libass.
+            if pixels[i] > 200 && pixels[i + 1] > 208 && (if styled { pixels[i + 2] < 50 } else { pixels[i + 2] > 200 }) {
+                ink += 1
                 left = std.num.min(left, x)
                 right = std.num.max(right, x)
             }
         }
     }
-    left < right && left + right + 8 >= m.width && left + right <= m.width + 8 && (!styled || dark > 120)
+    ink >= 12 && left < right && left + right + 8 >= m.width && left + right <= m.width + 8 && (!styled || dark > 120)
 }
 
 priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Media, std.Unsafe } {
@@ -130,6 +134,11 @@ priv fn player_check(font_dir: str = "") -> u8 needs { std.sys.Fs, std.sys.Env, 
             step = 5
         }
         std.time.sleep(std.time.Duration { ns: 8000000 })
+    }
+    if step == 2 {
+        if s.player.position < 1.0 { return 31 }
+        if s.player.subs.is_empty() { return 32 }
+        if s.player.sid == 0 { return 33 }
     }
     if step != 5 || s.player.active || !s.notice.starts_with("Finished:") { return 20 + step }
     0

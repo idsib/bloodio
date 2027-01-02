@@ -26,6 +26,8 @@ priv struct Preferences {
     introdb: bool = false
     volume: u64 = 100
     bitrate: u64 = 0
+    shadow_intensity: u64 = 75
+    shadow_blur: u64 = 24
     caption_font: u64 = 0
     caption_bold: bool = false
     caption_color: u32 = 0xffffff
@@ -146,6 +148,8 @@ priv fn setting(mut s: State, key: str) {
     else if key == "subtitle_alt" { p.subtitle_alt = cycle(p.subtitle_alt) }
     else if key == "buffer" { p.buffer = (p.buffer%3+1)%3 }
     else if key == "size" { s.library.caption_size = (s.library.caption_size%3+1)%3 }
+    else if key == "intensity" { p.shadow_intensity = if p.shadow_intensity >= 100 { 0 } else { p.shadow_intensity + 25 } }
+    else if key == "blur" { p.shadow_blur = if p.shadow_blur == 24 { 50 } else if p.shadow_blur == 0 { 24 } else if p.shadow_blur >= 100 { 0 } else { p.shadow_blur + 25 } }
     else if key == "shadow" { s.library.shadow = !s.library.shadow }
     else if key == "recommend" { s.library.people[i].recommendations = !s.library.people[i].recommendations }
     else if key == "preferred_only" { p.preferred_only = !p.preferred_only }

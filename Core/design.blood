@@ -230,7 +230,10 @@ priv fn icon(s: App, mut v: ui.View<Msg>, i: u64, size: f32, active: bool = fals
     v.decorative()
 }
 
-priv fn nav_top(height: f32) -> f32 { if height < 540.0 { 68.0 } else { NAV_TOP } }
+priv fn nav_top(height: f32) -> f32 {
+    let usable = height - title_inset()
+    if usable < 490.0 { 50.0 } else if usable < 540.0 { 68.0 } else { NAV_TOP }
+}
 
 priv fn nav_gap(height: f32) -> f32 {
     let spare = height - title_inset() - nav_top(height) - NAV_BOTTOM - NAV_SIDE * 6.0 - NAV_PAIR

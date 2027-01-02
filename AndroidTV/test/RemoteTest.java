@@ -92,8 +92,9 @@ public final class RemoteTest extends Instrumentation {
             key(KeyEvent.KEYCODE_DPAD_CENTER);
             require(read(()->v.isPlaying()?1:0)==1,"resume");
             key(KeyEvent.KEYCODE_BACK);
-            SystemClock.sleep(600);
-            require(home.hasWindowFocus(),"return from player");
+            long deadline=SystemClock.elapsedRealtime()+5000;
+            while(read(()->home.hasWindowFocus()?1:0)!=1 && SystemClock.elapsedRealtime()<deadline)SystemClock.sleep(80);
+            require(read(()->home.hasWindowFocus()?1:0)==1,"return from player");
             out.putString("result","PASS");
             status=Activity.RESULT_OK;
         } catch(Throwable t) {

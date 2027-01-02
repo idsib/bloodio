@@ -6,11 +6,12 @@
 movies, series and anime, keep a separate library for each profile, and
 play your files or HTTPS streams in an embedded [libmpv](https://mpv.io/installation/)
 window. Compatible Stremio addons can supply authorized streams. The
-[development build](docs/usage.md#find-something-to-play) also supports
+[desktop player](docs/usage.md#find-something-to-play) also supports
 one-click peer playback locally, through your server or via a debrid account.
 
-[Bloodio TV](AndroidTV/README.md) is a separate Android TV preview with
-remote navigation, catalog browsing and native video playback.
+[Android previews](Android/README.md) share Blood UI and Plasma on arm64
+phones, tablets, Android TV and Google TV. Use the mobile or TV debug APK
+for local testing. The [older TV prototype](AndroidTV/README.md) is separate.
 
 The desktop application is written in [Blood](https://blood-lang.org/).
 [BloodHeroUI](https://github.com/Porabuild/BloodHeroUI) supplies controls and
